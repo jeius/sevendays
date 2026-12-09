@@ -68,7 +68,7 @@ Eight routes on `apps/landing`:
 | `/book` | Booking form, single route, client-side steps (below). Deep-link params `?branch=&package=&service=` (ids, all optional) |
 | `/booking/:id` | Confirmation read-back via the public single-get: full summary from the server snapshot, "confirmation email sent" line, "need to change? call the branch" note |
 
-Glossary terms (Studio Service, generalized Add-on Service / Appointment, Services page, Deactivated (Studio Service)) are already drafted in both contexts' CONTEXT.md on the `docs/booking-flow-glossary` branch, that branch merges (or its content lands) before or with the build.
+Glossary terms (Studio Service, generalized Add-on Service / Appointment, Services page, Deactivated (Studio Service)) are already drafted in both contexts' CONTEXT.md on the `docs/booking-flow-glossary` branch; that branch merges (or its content lands) before or with the build.
 
 ### Schema changes (Drizzle migration via `db:generate`; never hand-edited)
 
@@ -76,7 +76,7 @@ Glossary terms (Studio Service, generalized Add-on Service / Appointment, Servic
 - **`studio_services`** (new): id, name, description, `price_cents`, `is_active` (default true), timestamps.
 - **`branch_studio_services`** (new junction): presence-row = the service is bookable at that branch (no boolean column). Unique pair.
 - **`studio_service_addon_services`** (new junction): presence-row = the add-on applies to that Studio Service booking. Unique pair.
-- **`appointments` generalized**: `service_package_id` becomes nullable; add nullable `studio_service_id`; a table CHECK enforces exactly-one of the two set. Snapshot column `package_price_cents` renames to **`booked_price_cents`** (`bookedPriceCents` in Drizzle/types), the table is young with zero production rows, so the rename is free now and never again.
+- **`appointments` generalized**: `service_package_id` becomes nullable; add nullable `studio_service_id`; a table CHECK enforces exactly-one of the two set. Snapshot column `package_price_cents` renames to **`booked_price_cents`** (`bookedPriceCents` in Drizzle/types); the table is young with zero production rows, so the rename is free now and never again.
 - Seed extensions (natural-key upsert, re-runnable, existing `db:seed` style): the four Studio Services (placeholder prices marked `TODO(seed)` like branch phones, active, bookable at all 3 branches, the prototype's "not Calamba" stub was demo-only), applicability rows (Makeup + Hairstyle apply to Portraits & ID photo only; the other three services get none), slug backfill for the 11 packages, `is_featured` on Basic, A, B, C. `db:verify-seed` extends to assert the new rows.
 - Zod schemas in `packages/types` mirror everything (extend, don't redefine): generalized create/read appointment shapes (nullable offering refs, exactly-one refine, `bookedPriceCents`), `StudioService` read shape with embedded `bookableBranchIds`, slug/`isFeatured` on package schemas.
 
@@ -159,5 +159,5 @@ Good tests here assert external behavior only (wire payloads, status codes, and 
 
 - **Spec residuals settled here** (they were fog on the map): rejection surfacing = typed reasons mapped to module-owned copy (above); peso/date display = the prototype's `peso` / `phDateTime` helpers promoted to shared landing helpers; confirmation-route caching = no special cache posture in M2, server-function read per request, TanStack Query defaults.
 - **Go-live reminders from Known Gaps**: branch phones are `TODO(seed)` placeholders (the email copy calls the branch, fine while testing, not fine for real customers), and the 8R/8x10 print-size merge confirmation still owes the client (its description text now surfaces publicly on the packages pages).
-- **Documentation duties at build time**: update `docs/progress.md` when the milestone lands; record an ADR for the generalized-appointment model + the email send topology (send-after-commit + idempotency) when the code lands, both are nontrivial architectural choices per AGENTS.md.
+- **Documentation duties at build time**: update `docs/progress.md` when the milestone lands; record an ADR for the generalized-appointment model + the email send topology (send-after-commit + idempotency) when the code lands; both are nontrivial architectural choices per AGENTS.md.
 - M1's pattern (spec issue + `docs/specs/` document, `ready-for-agent` label, build via the plan → build pipeline) is the handoff model for this spec.

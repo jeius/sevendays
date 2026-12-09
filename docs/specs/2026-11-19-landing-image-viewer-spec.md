@@ -63,7 +63,7 @@ A good test here pins externally observable contracts, not internals: what a cal
 ## Out of Scope
 
 - **Implementing the feature**, downstream: `/to-tickets` → SDD.
-- **The other `CoverPanel` surfaces** (packages plates, home featured strip, branch strip), they stay non-zoom; only the package-detail cover gains the viewer.
+- **The other `CoverPanel` surfaces** (packages plates, home featured strip, branch strip). They stay non-zoom; only the package-detail cover gains the viewer.
 - **Image-dimension work or responsive `srcSet` variants on the public gallery wire**, the same-URL cache win (D5) is the accepted posture instead.
 - **The admin (CMS) surfaces**, the viewer is landing-only.
 - **The map's sibling features**, the services cover photos (#330's spec, already sliced) and the create-button polish (#335's spec) are separately-shippable specs, not this one's work.

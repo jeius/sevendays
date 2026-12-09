@@ -55,7 +55,7 @@ BetterAuth 1.7 (`^1.7.5`) wired server-side into `apps/admin` over the shared `p
 `apps/admin/src/lib/auth.ts` exports a **factory**, not a module-scope instance (see runtime posture below):
 
 ```ts
-// Shape, not final code, the ticket owns the file.
+// Shape, not final code; the ticket owns the file.
 export function createAuth() {
   return betterAuth({
     database: drizzleAdapter(createDbClient(env.DATABASE_URL), { provider: 'pg' }),
@@ -99,7 +99,7 @@ workerd scopes sockets to the request that created them: a module-scope `postgre
 
 ### Login UI + shell gate (the UI-bearing ticket)
 
-- **`/login`**: a public route outside `_shell`, on the design system (`packages/ui` primitives: card, input, label, button, the Tier-1 pull-list already has them), petrol-wash body + white card per the M3 register. The ticket names its skill set per the AGENTS.md UI rule (`prototype` + `ui-ux-pro-max`, plus `design`/`design-system`/`ui-styling` as relevant) and gets **rendered variants the owner reacts to** before the build lands (spec #94 amendment, this is a new composition).
+- **`/login`**: a public route outside `_shell`, on the design system (`packages/ui` primitives: card, input, label, button, the Tier-1 pull-list already has them), petrol-wash body + white card per the M3 register. The ticket names its skill set per the AGENTS.md UI rule (`prototype` + `ui-ux-pro-max`, plus `design`/`design-system`/`ui-styling` as relevant) and gets **rendered variants the owner reacts to** before the build lands (spec #94 amendment; this is a new composition).
 - **`_shell` gate**: the existing pathless layout's `beforeLoad` calls the session server-fn; no session → `redirect({ to: '/login', search: { redirect: location.href } })`. The login round-trip consumes `redirect` to return to the aimed URL (stories 4/14). The v2-stub screens stay stubs: the gate changes nothing about their content.
 - **Sign-out**: an affordance in the shell's user card (M3's variant-A top bar/sidebar already reserves the slot); calls `authClient.signOut()` and redirects to `/login`.
 - Signed-in identity (name/email) renders from the session the gate already fetched, no extra API call.

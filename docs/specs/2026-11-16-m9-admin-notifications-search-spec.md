@@ -126,7 +126,7 @@ Named fences with graduation triggers: none built in v1; each graduates only by 
 
 ## Out of Scope
 
-Per the map's Out of scope section, all owner-ruled at charting: SMS notifications (entirely); designing or building v2's appointments notifications + the email channel (v2's booking milestone owns them, this spec writes the fences only); landing/customer-facing notification surfaces (this effort is admin-only). Additionally: no API, schema, migration, `packages/types`, or `api-client` work of any kind (the soft ceiling, D11); no pagination/browse-all in search (the sidebar navigates); no new `packages/ui` primitives (the dropdown composes the shared `popover` + `input`; the `command` pull is dead, D7).
+Per the map's Out of scope section, all owner-ruled at charting: SMS notifications (entirely); designing or building v2's appointments notifications + the email channel (v2's booking milestone owns them; this spec writes the fences only); landing/customer-facing notification surfaces (this effort is admin-only). Additionally: no API, schema, migration, `packages/types`, or `api-client` work of any kind (the soft ceiling, D11); no pagination/browse-all in search (the sidebar navigates); no new `packages/ui` primitives (the dropdown composes the shared `popover` + `input`; the `command` pull is dead, D7).
 
 ## Further Notes
 

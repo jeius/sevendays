@@ -54,7 +54,7 @@ All decisions below were owner-ruled in the 2026-11-22 grilling session (Q1–Q1
 
 **Item 1: the em-dash sweep**
 
-- Scope: every author-written tracked file, apps, packages, scripts, e2e, docs, and the author-written root files (AGENTS.md, PRODUCT.md, CONTEXT-MAP.md, and similar). Excluded: `.agents/skills/**` (vendored third-party skill content), `graphify-out/**` (generated; the next graph update re-derives it from cleaned sources), and git history (tree-state only, no history rewrite).
+- Scope: every author-written tracked file: apps, packages, scripts, e2e, docs, and the author-written root files (AGENTS.md, PRODUCT.md, CONTEXT-MAP.md, and similar). Excluded: `.agents/skills/**` (vendored third-party skill content), `graphify-out/**` (generated; the next graph update re-derives it from cleaned sources), and git history (tree-state only, no history rewrite).
 - Method: hybrid. Product-facing copy and UI strings are rewritten by hand for natural prose; comments and docs take a scripted default replacing space + U+2014 + space with `, `, with a fix-up pass over cases where a comma reads wrong (parentheticals become parentheses or colons; list intros become colons). Spaced hyphens (` - `) are not used as replacements.
 - Rendered placeholder glyphs (the em dash used as an empty-value symbol, e.g. the booking summary's empty scheduled time) are replaced with proper placeholders (`-` or a real word, picked per spot).
 - En dashes (`–`) are kept: they appear almost exclusively in numeric ranges and are correct typography, not an AI tell. Only em dashes are swept.

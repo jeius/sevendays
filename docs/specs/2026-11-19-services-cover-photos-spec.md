@@ -14,7 +14,7 @@ Staff-settable cover photos for studio services, end to end, riding the exact me
 - **`studio_services` gains a nullable cover key** (generated migration); the admin save runs the whole **tri-state cover law** (absent = keep, null = clear, staging string = bind/replace, the #214 law).
 - **Every read resolves** `coverImageUrl` server-side; raw keys never leave the API.
 - **The studio-services editor gains the Cover field** ported from the branch editor's composition.
-- **The landing consumes the cover everywhere services render**; today's stand-ins demote to the **documented no-cover fallback** (owner ruling, the home stays photo-led with zero admin work).
+- **The landing consumes the cover everywhere services render**; today's stand-ins demote to the **documented no-cover fallback** (owner ruling: the home stays photo-led with zero admin work).
 
 ## User Stories
 

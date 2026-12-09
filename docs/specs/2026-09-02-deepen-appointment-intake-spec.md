@@ -55,7 +55,7 @@ Deepen the Appointment intake module behind its existing interface. `createAppoi
 - **Wire-shape additions**, `details: { reason }` on the 400 payload is deferred until a real consumer exists (M2's typed client error could want it; adding later is backward-compatible). The module's typed `reason` stays ready.
 - **The other three routes** (Branches, Service Packages, Add-on Services), their silent catches and acquisition idioms are candidate D (one acquisition/error seam via middleware).
 - **The list side's stitch/ordering design**, `listAppointments` keeps its behavior; the shared projection constant lands with this spec, but stitch/ordering patterns are candidate B.
-- **Availability/Slot capacity** (M3), this spec makes the write transactional so M3's invariants *can* land inside it; it does not add them.
+- **Availability/Slot capacity** (M3); this spec makes the write transactional so M3's invariants *can* land inside it; it does not add them.
 - **Logging generalization, 404/405 envelope shape, Env consolidation**, candidate D and the M2 pre-flight restructure (ADR-0006) own those.
 - **Schema or migration changes**, none.
 

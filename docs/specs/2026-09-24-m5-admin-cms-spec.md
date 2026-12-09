@@ -158,7 +158,7 @@ The prototype's applied render (branch `prototype/131-admin-cms-compositions`, r
 
 ### The seed demoted to bootstrap/dev-only
 
-`db:seed` never runs against production content once the CMS owns the catalog: its name-keyed upserts would duplicate renamed rows. The script stays for fresh environments and dev resets; the runbook says so. (Ruling #6, made effective by this milestone's write model rather than by code, the seed needs no change, only its contract.)
+`db:seed` never runs against production content once the CMS owns the catalog: its name-keyed upserts would duplicate renamed rows. The script stays for fresh environments and dev resets; the runbook says so. (Ruling #6, made effective by this milestone's write model rather than by code; the seed needs no change, only its contract.)
 
 ### Environments and setup (owner-operated runbook, one-time)
 

@@ -10,7 +10,7 @@ ADR-0001 left every workspace on one shared Biome base with the barrel-file rule
 `packages/*` barrels are the architecture. But apps and packages have different
 consumption models: apps are bundled (Vite builds landing/admin, wrangler bundles
 api), while `types`/`db`/`ui` are consumed as source and can keep barrels as their
-public API, the consuming app's bundler tree-shakes the graph. A census confirmed
+public API; the consuming app's bundler tree-shakes the graph. A census confirmed
 the split is free: the bundle-perf rules produce **0 findings in apps** and **13 in
 packages** (5 barrels, 7 `export *`, 1 namespace import, the deliberate API
 surface). Separately, the base preset was manually relaxed from `all` to

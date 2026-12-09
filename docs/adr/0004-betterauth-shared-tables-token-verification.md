@@ -19,4 +19,4 @@ BetterAuth's own tables live in `packages/db` (single shared Postgres). `apps/ad
 
 - `apps/api` gains a lightweight auth middleware doing one indexed DB lookup per mutating request; acceptable at this scale, but it couples api request latency to the DB (already true: every mutating route touches it anyway).
 - BetterAuth's schema becomes load-bearing for two apps; regenerating it means a coordinated migration + deploy of both.
-- If api and admin ever drift to different databases, this design breaks loudly, that's a feature.
+- If api and admin ever drift to different databases, this design breaks loudly; that's a feature.

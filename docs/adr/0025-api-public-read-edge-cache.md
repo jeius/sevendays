@@ -11,7 +11,7 @@ The first attempt at relief, Hyperdrive (#260), was blocked by a Cloudflare plat
 
 ## Decision
 
-**A read-through cache at the API's service layer over the five public reads, ABOVE ADR-0011's per-request client, the two compose.** The five surfaces are branches, service-packages (list + detail), gallery, testimonials, and site-settings. A cache hit short-circuits before `acquireDb` even constructs the per-request client (the middleware mounts first on the v1 chain); a miss falls through to the unchanged read path. ADR-0011's client is untouched.
+**A read-through cache at the API's service layer over the five public reads, ABOVE ADR-0011's per-request client; the two compose.** The five surfaces are branches, service-packages (list + detail), gallery, testimonials, and site-settings. A cache hit short-circuits before `acquireDb` even constructs the per-request client (the middleware mounts first on the v1 chain); a miss falls through to the unchanged read path. ADR-0011's client is untouched.
 
 **Storage is the Workers Cache API** (free, no daily caps, per-colo) under the synthetic key origin `https://read-cache.sevendays.internal`. Stored copies carry `Cache-Control: public, max-age=60`; **served responses carry no cache directives**: a miss and a hit are byte-identical on the wire. The TTL is the **correctness backstop**, not the freshness policy, and 60 s is the top of the owner's 30–60 s range, fewest dials. Only GET, only the five allowlisted surfaces, only query-string-free requests, only 200s are stored or served; everything else (appointments, `/api/v1/admin`, auth, the submissions POST) passes through untouched.
 
@@ -21,7 +21,7 @@ The first attempt at relief, Hyperdrive (#260), was blocked by a Cloudflare plat
 
 Every **committed admin mutation request** (non-GET, 2xx/3xx, the audit row's gate, M6 #185) evicts per the entity→read segment map. The **package family spans `service-packages` + `print-sizes` + `attires`** (the public package read embeds both lookups (the trim rules), so a print-size or attire mutation changes package responses too) and sweeps the list key plus **every current slug's detail key**. The `media` presign binds nothing (binds live inside entity saves). Never-cached: appointments, `/api/v1/admin`, the submissions POST, auth.
 
-The contract is **best-effort throughout**: cache I/O never fails a request. The TTL covers what eviction cannot: cross-colo misses (`delete` is colo-local), eviction failures, and the renamed/deleted slugs whose stale detail entries are unenumerable (the Cache API has no list), a **≤60 s bound, the documented edge**.
+The contract is **best-effort throughout**: cache I/O never fails a request. The TTL covers what eviction cannot: cross-colo misses (`delete` is colo-local), eviction failures, and the renamed/deleted slugs whose stale detail entries are unenumerable (the Cache API has no list). The bound is **≤60 s, the documented edge**.
 
 ## Alternatives Considered
 
