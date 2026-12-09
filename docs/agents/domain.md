@@ -31,7 +31,7 @@ Multi-context repo (presence of `CONTEXT-MAP.md` at the root):
 └── packages/                  ← shared libraries, no contexts of their own
 ```
 
-Shared packages (`db`, `types`, `ui`, `config`) are not domains — decisions that affect them land in the root `docs/adr/`.
+Shared packages (`db`, `types`, `ui`, `config`) are not domains: decisions that affect them land in the root `docs/adr/`.
 
 ## Use the glossary's vocabulary
 

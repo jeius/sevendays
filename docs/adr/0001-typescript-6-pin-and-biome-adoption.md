@@ -7,7 +7,7 @@
 
 The repo had four different `typescript` specifiers across six manifests (`^5.7.0` in `apps/api`, `^6.0.2`/`^6.0.4` elsewhere) and split tooling: ESLint (with `@tanstack/eslint-config`) for lint, Prettier for format, with per-app configs. Meanwhile TypeScript 7.0 (the Go-based compiler) became npm `latest`, and Biome 2.5 matured into a single fast binary covering lint + format.
 
-Two forces: (a) consolidate tooling — three config systems for the same job is overhead a solo maintainer doesn't need; (b) decide the TS line deliberately — TS 7 is a new compiler generation with breaking changes (strict-by-default, ES5 dropped, classic Node resolution removed), and adopting it "because it's latest" is not a reasoned position for a repo whose apps depend on TanStack Start + Vite 8 + Cloudflare Workers toolchains.
+Two forces: (a) consolidate tooling: three config systems for the same job is overhead a solo maintainer doesn't need; (b) decide the TS line deliberately: TS 7 is a new compiler generation with breaking changes (strict-by-default, ES5 dropped, classic Node resolution removed), and adopting it "because it's latest" is not a reasoned position for a repo whose apps depend on TanStack Start + Vite 8 + Cloudflare Workers toolchains.
 
 ## Decision
 
@@ -18,15 +18,15 @@ Two forces: (a) consolidate tooling — three config systems for the same job is
 
 ## Alternatives Considered
 
-- **TypeScript 7.0 (npm latest)** — rejected for now: Go-compiler generation change with breaking changes; the value is speed, and this repo's typecheck is ~3s. Revisit when app toolchains support it.
-- **Nested `extends: "//"` root-inheritance pattern** — rejected: we want the base config versioned in `packages/config` like the tsconfig base, not implicit root inheritance.
-- **Keep `@tanstack/eslint-config` alongside Biome** — rejected: two lint runs for a handful of router-specific rules is not worth the dual toolchain; accepted loss.
-- **Keep Prettier for Markdown/YAML** — rejected: Biome doesn't format those, but the IDE's markdown formatter covers them; repo tooling stays single-tool.
+- **TypeScript 7.0 (npm latest)**, rejected for now: Go-compiler generation change with breaking changes; the value is speed, and this repo's typecheck is ~3s. Revisit when app toolchains support it.
+- **Nested `extends: "//"` root-inheritance pattern**, rejected: we want the base config versioned in `packages/config` like the tsconfig base, not implicit root inheritance.
+- **Keep `@tanstack/eslint-config` alongside Biome**, rejected: two lint runs for a handful of router-specific rules is not worth the dual toolchain; accepted loss.
+- **Keep Prettier for Markdown/YAML**, rejected: Biome doesn't format those, but the IDE's markdown formatter covers them; repo tooling stays single-tool.
 
 ## Consequences
 
 - Lint + format run in one tool (~150ms for the repo), one config system, one suppression comment syntax (`biome-ignore`).
 - Maximal ruleset means Biome minor-version bumps can introduce new findings; upgrades are no longer invisible (pinned exact version makes this explicit).
 - Nursery rules are unstable by definition; `useSortedClasses` may change behavior between versions.
-- TanStack ESLint plugin rules (router file conventions) are no longer enforced by CI tooling — the router CLI (`tsr generate`) remains the correctness mechanism.
+- TanStack ESLint plugin rules (router file conventions) are no longer enforced by CI tooling: the router CLI (`tsr generate`) remains the correctness mechanism.
 - pnpm 11 build-script policy now lives in `allowBuilds` in `pnpm-workspace.yaml`; the old `onlyBuiltDependencies` in `package.json` was ignored by pnpm 11 and was removed.
