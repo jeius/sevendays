@@ -19,7 +19,7 @@
 - **Preserve everything else non-ASCII.** The residual file carries 3 en dashes (U+2013), 7 right single quotes, 12 arrows, 8 multiplication signs, 6 approximation signs, 2 peso signs, and 1 checkmark. They survive byte-identical.
 - **Floors do not move.** This ticket touches CI config and docs only; no package test file changes, no suite counts change.
 - **Checklist ticks in `docs/*.md` use `- [✅]`, never plain `[x]`.** No new checklist item is expected here; if one is added, use that form.
-- **Branch law.** Branch `em-dash-ci-gate` off `main` (`47e8894` at plan time, 2026-12-12). Three commits, one PR titled `Handover polish: the em-dash CI gate (#354)` with `Closes #354`.
+- Branch **`em-dash-ci-gate`** off current `main` (`47e8894` at plan time, 2026-12-12). One PR titled `Handover polish: the em-dash CI gate (#354)` with `Closes #354`; the planned commits plus any sanctioned generated-graph refresh land on the branch.
 - **Run from the repo root.** The script enumerates `git ls-files` from the current working directory.
 
 ## Scope Fences
@@ -31,7 +31,7 @@
 - Any sweep-script or package code. The tool, its alias, and its self-test are already correct.
 - `.github/workflows/e2e.yml`, deploy job logic, secrets, or branch protection. Required-check configuration is owner-side; no in-repo ruleset exists.
 - Re-sweeping apps, packages, docs, or root files. Those closed in #349 to #353.
-- The v1 pick mechanics. Note for the picks runbook: if this workflow change is picked to `v1`, the sweep script and its `package.json` alias must be picked with it, or the `v1` CI step has no tool to run.
+- The v1 pick mechanics. The workflow triggers on v1, but the gate is not active there yet: v1 at `2a14a72` has neither the new steps nor the sweep script, and 20 em-dash lines across 13 non-excluded files still carry U+2014. A pick must bring the sweep script, the `package.json` alias, and a clean baseline before enabling the gate; a workflow-only pick would fail v1 CI and block its deploy.
 - Database rows, git history, en dashes, and any non-ASCII typography.
 
 ## Review Focus
@@ -230,7 +230,7 @@ git commit -m "ci: run the em-dash gate on every PR and main (#354)"
 ```md
 ## 2026-12-12 #354: the em-dash CI gate
 
-Handover polish item 1's enforcement leg (spec #348): `scripts/em-dash-sweep.mjs`'s repo-wide `check` now runs in CI's `check` job on every push and PR to `main` and `v1`, before dependency install, so a reintroduced em dash fails in seconds and blocks both deploy jobs that need `check`. The job also runs the tool's `--self-test`, which pins the two exclusion prefixes (`graphify-out/`, `.agents/skills/`), en-dash preservation, binary skipping, and the fix contract. Plan-time recon found one residual unswept tracked document (the #350 plan, 102 lines / 156 occurrences); this ticket cleared it with prose rewrites and `\u2014` escapes for quoted evidence, so the repo-wide check is clean. No package or test floors moved.
+Handover polish item 1's enforcement leg (spec #348): `scripts/em-dash-sweep.mjs`'s repo-wide `check` now runs in CI's `check` job on every push and PR to `main`, before dependency install, so a reintroduced em dash fails in seconds and blocks both deploy jobs that need `check`. The job also runs the tool's `--self-test`, which pins the two exclusion prefixes (`graphify-out/`, `.agents/skills/`), binary skipping, and the fix contract. Plan-time recon found one residual unswept tracked document (the #350 plan, 102 lines / 156 occurrences); this ticket cleared it with prose rewrites and `\u2014` escapes for quoted evidence, so the repo-wide check is clean. The workflow still triggers on `v1`, but the gate activates there only after the v1 pick brings the sweep tool and the `package.json` alias and a clean baseline: v1 at `2a14a72` still carries 20 em-dash lines across 13 non-excluded files, so a workflow-only pick would fail its CI and block its deploy. No package or test floors moved.
 ```
 
 - [ ] **Step 2: Graphify.** Run `graphify update .` (AST-only, no API cost). CI YAML and docs are outside the AST; expect no change. Commit `graphify-out` only if the command actually modifies it.
@@ -263,13 +263,14 @@ Closes #354. Spec #348 item 1, enforcement leg.
 - The same job runs the tool's `--self-test`, pinning the exact exclusion prefixes (`graphify-out/`, `.agents/skills/`), en-dash preservation, binary skipping, and the fix contract.
 - Failure path demonstrated locally: a planted intent-to-add dash and a lookalike path were both caught and named; the lookalike proves the exclusion is prefix-exact, not substring.
 - Plan-time recon found one residual unswept tracked file (the #350 plan, 102 lines / 156 occurrences). It is cleared here, with quoted evidence preserved as `\u2014` escapes; the repo-wide check is now clean.
+- A separate `chore(graphify)` commit refreshes the stale generated graph (51 files under `graphify-out/**`, including the conventional dated backup); it is isolated and can be dropped independently.
 
 Local evidence:
 - clean: `EM DASH: clean, 0 hits (repo-wide)`
 - planted: `EM DASH: 2 line(s) in 2 file(s) still carry U+2014:` naming `docs/gate-probe.md:1` and `graphify-out-lookalike.md:1`
 - self-test: exit 0, `pathless fix exits 2; fixtures discarded.`
 
-No package source or test floor changed. v1 pick note: if this workflow change is picked, pick the sweep script and the `package.json` alias with it.
+No package source or test floor changed. v1 rollout note: the workflow triggers on v1, but the gate activates there only after the v1 pick brings the sweep script, the `package.json` alias, and a clean baseline. v1 at `2a14a72` still has 20 em-dash lines across 13 non-excluded files, so a workflow-only pick would fail v1 CI and block its deploy.
 EOF
 )
 ```
