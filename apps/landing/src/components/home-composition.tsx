@@ -9,6 +9,7 @@ import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { ArrowRight, ArrowUpRight, CalendarPlus, Maximize2, Pause, Play } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { ABOUT_ANCHOR_IDS } from '../lib/about-anchors';
 import { selectFeaturedPackages } from '../lib/featured';
 import { bookAriaLabel, peso } from '../lib/format';
 import { buildHomeReelFrames } from '../lib/home-reel';
@@ -406,6 +407,7 @@ export function HomeComposition({
             </h2>
             <Link
               to='/about'
+              hash={ABOUT_ANCHOR_IDS.gallery}
               className='text-sm font-medium text-brand-200 underline underline-offset-4 hover:text-white'
             >
               More of the work on About
@@ -521,6 +523,7 @@ export function HomeComposition({
             </h2>
             <Link
               to='/about'
+              hash={ABOUT_ANCHOR_IDS.testimonials}
               className='text-sm font-medium text-brand-700 underline underline-offset-4 hover:text-brand-800 dark:text-brand-300 dark:hover:text-brand-200'
             >
               More kind words, and share your own
