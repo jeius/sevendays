@@ -33,7 +33,9 @@ export function SiteHeader({ settings }: { settings: SiteSettings }) {
             <img src={settings.logoImageUrl ?? '/photos/sd.png'} alt='' aria-hidden='true' />
           </span>
           <span className='flex items-baseline gap-2.5'>
-            <span className='font-sans font-medium text-xl tracking-tight text-white'>{settings.brandName}</span>
+            <span className='font-sans font-medium text-xl tracking-tight text-white'>
+              {settings.brandName}
+            </span>
             <span className='hidden font-mono text-[10px] text-brand-300 uppercase tracking-[0.18em] md:inline'>
               {settings.brandTagline}
             </span>

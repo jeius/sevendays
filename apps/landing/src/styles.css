@@ -3,9 +3,6 @@
 @import "@sevendays/ui/tokens.css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist-mono";
-@import "@fontsource-variable/bodoni-moda/opsz.css";
-@import "@fontsource-variable/bodoni-moda/opsz-italic.css";
-@import "@fontsource-variable/bricolage-grotesque";
 @import "@fontsource/instrument-serif";
 @import "@fontsource/instrument-serif/400-italic.css";
 @import "@fontsource-variable/instrument-sans";
@@ -202,26 +199,10 @@ pre code {
   outline-offset: -3px;
 }
 
-/* PROTOTYPE: homepage redesign typography voices & photography motion grammars.
-   Keeps every color token intact while proposing 3 distinct typographic voices. */
-.font-display-a {
-  font-family: "Bodoni Moda Variable", Georgia, serif;
-  font-variation-settings: "opsz" 72;
-}
-
-.font-display-b {
-  font-family: "Bricolage Grotesque Variable", var(--font-sans);
-}
-
-.font-display-c {
-  font-family: "Instrument Serif", Georgia, serif;
-}
-
-.font-sans-c {
-  font-family: var(--font-sans);
-}
-
-[data-home-prototype] ::selection {
+/* The production home composition's photography motion grammars (#366);
+   the display voice is the Tailwind `font-serif` utility (Instrument
+   Serif) on large titles, no custom display classes remain. */
+[data-home-composition] ::selection {
   background: color-mix(in oklab, var(--brand-primary) 26%, transparent);
   color: inherit;
 }

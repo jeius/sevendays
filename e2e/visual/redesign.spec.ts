@@ -120,16 +120,13 @@ const MASK_SELECTORS: Record<Surface, readonly string[]> = {
   home: [
     // The home services strip is masked at its STATIC outer section
     // (`data-strip='services'`, apps/landing/src/components/
-    // home-image-led.tsx), NEVER at the moving track: `animations:
-    // 'disabled'` only freezes CSS motion, so a translating track's bbox
-    // (and with it the mask box itself) would land differently per capture
-    // (the #225 home-dark finding: ratio 0.03 around the mask edges). The
-    // section's bbox is layout-stable, so the mask paints the whole marquee
-    // area regardless of where the track sits inside it. (A
-    // `reducedMotion: 'reduce'` emulation was tried and reverted in fix
-    // round 2: the redesign's IntersectionObserver reveals honor
-    // motion-reduce too, so every reveal-bearing surface rendered
-    // differently than its baseline.)
+    // home-composition.tsx): the production strip is a static expanding
+    // flex row (no moving track to chase), and the section's bbox is
+    // layout-stable, so the mask paints the whole strip area regardless
+    // of hover-expansion state inside it. (A `reducedMotion: 'reduce'`
+    // emulation was tried and reverted in fix round 2: the redesign's
+    // IntersectionObserver reveals honor motion-reduce too, so every
+    // reveal-bearing surface rendered differently than its baseline.)
     "section[data-strip='services']",
     "section[data-strip='gallery'] > div",
     "section[data-strip='testimonials'] > div",
@@ -171,9 +168,9 @@ const SENTINELS: Record<(typeof SURFACES)[number][0], () => string | null> = {
     if (!document.querySelector("[data-strip='featured']")) {
       return "the featured plates strip is absent ([data-strip='featured']): the packages read never rendered";
     }
-    return document.querySelector("[data-strip='gallery'] figure")
+    return document.querySelector("[data-strip='gallery'] img")
       ? null
-      : "the gallery mosaic rendered no photo figures ([data-strip='gallery'] figure): the gallery read never rendered";
+      : "the gallery wall rendered no photo tiles ([data-strip='gallery'] img): the gallery read never rendered";
   },
   'packages-index': () =>
     document.querySelector("a[href^='/packages/']")
