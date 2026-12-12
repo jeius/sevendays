@@ -174,7 +174,7 @@ export function HomeImageLed({
           <p className='text-brand-300 font-mono text-xs font-bold uppercase tracking-[0.16em]'>
             {settings.brandName} {settings.brandTagline}
           </p>
-          <h1 className='mt-4 max-w-2xl font-serif text-5xl font-bold text-white md:text-6xl'>
+          <h1 className='mt-4 max-w-2xl font-serif text-5xl font-normal text-white md:text-6xl'>
             {settings.homeTitle}
           </h1>
           <p className='mt-5 max-w-prose text-lg text-white/90'>{settings.homeDescription}</p>
@@ -206,7 +206,7 @@ export function HomeImageLed({
           home (ruled; captions render on about's wall, #224). */}
       <section className='border-line-soft border-b' data-strip='gallery'>
         <div className='mx-auto max-w-5xl px-6 py-16'>
-          <h2 className='font-semibold font-serif text-3xl text-brand-ink dark:text-foreground'>
+          <h2 className='font-normal font-serif text-3xl text-brand-ink dark:text-foreground'>
             {settings.kickerGallery}
           </h2>
           {gallery.photos.length > 0 ? (
@@ -240,7 +240,7 @@ export function HomeImageLed({
       {services.length > 0 && (
         <section className='border-line-soft border-y bg-wash-a' data-strip='services'>
           <div className='mx-auto max-w-5xl px-6 pt-16'>
-            <h2 className='font-semibold font-serif text-3xl text-brand-ink dark:text-foreground'>
+            <h2 className='font-normal font-serif text-3xl text-brand-ink dark:text-foreground'>
               {settings.kickerServices}
             </h2>
           </div>
@@ -292,7 +292,7 @@ export function HomeImageLed({
           closes), paginated with a page-change reveal. */}
       <section className='border-line-soft border-y bg-wash-b' data-strip='testimonials'>
         <div className='mx-auto max-w-5xl px-6 py-16'>
-          <h2 className='font-semibold font-serif text-3xl text-brand-ink dark:text-foreground'>
+          <h2 className='font-normal font-serif text-3xl text-brand-ink dark:text-foreground'>
             {settings.kickerTestimonials}
           </h2>
           {lead ? (
@@ -304,7 +304,7 @@ export function HomeImageLed({
                 className='mt-8 grid gap-8 motion-safe:animate-[reveal_500ms_ease-out_both] md:grid-cols-5'
               >
                 <figure className='md:col-span-3'>
-                  <blockquote className='font-semibold font-serif text-3xl text-brand-ink leading-snug dark:text-foreground'>
+                  <blockquote className='font-normal font-serif text-3xl text-brand-ink leading-snug dark:text-foreground'>
                     “{lead.quote}”
                   </blockquote>
                   <figcaption className='mt-4'>

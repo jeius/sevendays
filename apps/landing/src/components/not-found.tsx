@@ -17,7 +17,7 @@ export function NotFound() {
     <div className='min-h-full bg-white dark:bg-brand-ink'>
       <div className='mx-auto flex max-w-5xl flex-col items-start gap-6 px-6 py-24 md:py-32'>
         {/* Owner-ratified as rendered, 2026-10-20 (#223 round). */}
-        <h1 className='max-w-2xl font-bold font-serif text-4xl text-brand-ink md:text-5xl dark:text-foreground'>
+        <h1 className='max-w-2xl font-normal font-serif text-4xl text-brand-ink md:text-5xl dark:text-foreground'>
           This page never developed.
         </h1>
         <p className='max-w-xl text-muted-foreground'>

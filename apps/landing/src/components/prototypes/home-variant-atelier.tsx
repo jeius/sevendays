@@ -23,7 +23,7 @@ import { inclusionPhrase } from '../inclusions-list';
 import { PhotoViewer } from '../photo-viewer';
 
 // PROTOTYPE Variant C: "Atelier" (Modular Bento, Expanding Services & Live Filter).
-// Typography: Instrument Serif (display/headings) + Host Grotesk Variable + Geist Mono.
+// Typography: Instrument Serif (display/headings) + Instrument Sans + Geist Mono.
 // Motion thesis: Synchronized hero studio reel with explicit pause control,
 // elastic-free flex expansion on the services strip, and filtered gallery reveals.
 export function HomeVariantAtelier({

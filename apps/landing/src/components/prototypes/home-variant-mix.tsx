@@ -15,8 +15,8 @@ import { PhotoViewer } from '../photo-viewer';
 // PROTOTYPE Variant D: Darkroom base + Atelier services strip.
 // Base is Variant B ("Darkroom": Cinematic Viewfinder & Exhibition Scroll),
 // with its Services section replaced by Variant C's verbatim expanding
-// accordion strip (font-display-c / font-sans-c utilities are global).
-// Typography: Instrument Serif (display/headings) + Host Grotesk Variable + Geist Mono.
+// accordion strip (font-display-c / font-sans utilities are global).
+// Typography: Instrument Serif (display/headings) + Instrument Sans Variable + Geist Mono.
 // Motion thesis: Optical rack-focus entrance in the hero viewfinder, active
 // IntersectionObserver sticky-rail tracking on package plates, and subtle
 // opposing-column drift on the dark-floor gallery wall (reduced-motion safe).
@@ -152,7 +152,7 @@ export function HomeVariantMix({
   };
 
   return (
-    <div data-home-prototype='D' className='font-sans-c'>
+    <div data-home-prototype='D' className='font-sans'>
       {/* 1. Hero: Full-Viewport Viewfinder with Rack-Focus Entrance */}
       <section className='relative -mt-14 flex min-h-[82vh] items-end overflow-hidden bg-brand-ink pt-24 pb-14 md:pb-20'>
         <div
@@ -342,7 +342,7 @@ export function HomeVariantMix({
                       </div>
                       <div className='p-6 md:p-8'>
                         <div className='flex flex-wrap items-baseline justify-between gap-4'>
-                          <h3 className='font-display-c text-2xl font-normal tracking-[-0.02em] text-brand-ink md:text-3xl dark:text-foreground'>
+                          <h3 className='font-sans text-2xl font-medium tracking-[-0.02em] text-brand-ink md:text-3xl dark:text-foreground'>
                             {pkg.name}
                           </h3>
                           {price && (
@@ -481,7 +481,7 @@ export function HomeVariantMix({
                   />
                   <div className='relative mt-auto flex w-full flex-col gap-3 p-5'>
                     <div>
-                      <h3 className='font-display-c text-2xl font-normal leading-tight text-white'>
+                      <h3 className='font-sans text-2xl font-medium leading-tight text-white'>
                         {service.name}
                       </h3>
                       {price && <p className='mt-1 font-mono text-xs text-brand-200'>{price}</p>}
@@ -521,7 +521,7 @@ export function HomeVariantMix({
                 key={activeTestimonial.id}
                 className='animate-plate-dissolve rounded-2xl border border-line-soft bg-card p-8 md:p-10 lg:col-span-7'
               >
-                <blockquote className='font-display-c text-2xl font-normal italic leading-snug text-brand-ink md:text-3xl dark:text-foreground'>
+                <blockquote className='font-sans text-2xl font-normal italic leading-snug text-brand-ink md:font-serif md:text-3xl md:font-normal dark:text-foreground'>
                   “{activeTestimonial.quote}”
                 </blockquote>
                 <figcaption className='mt-6 font-mono text-xs font-semibold uppercase tracking-wider text-brand-700 dark:text-brand-300'>

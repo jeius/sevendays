@@ -1,8 +1,8 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "@sevendays/ui/tokens.css";
-@import "@fontsource-variable/figtree";
-@import "@fontsource-variable/roboto-slab";
+@import "@fontsource-variable/instrument-sans";
+@import "@fontsource/instrument-serif";
 @import "@fontsource-variable/geist-mono";
 @source "../../../packages/ui/src";
 

@@ -38,15 +38,15 @@ importers:
       '@dnd-kit/utilities':
         specifier: 3.2.2
         version: 3.2.2(react@19.2.8)
-      '@fontsource-variable/figtree':
-        specifier: ^5.3.0
-        version: 5.3.0
       '@fontsource-variable/geist-mono':
         specifier: ^5.3.0
         version: 5.3.0
-      '@fontsource-variable/roboto-slab':
-        specifier: ^5.3.0
-        version: 5.3.0
+      '@fontsource-variable/instrument-sans':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/instrument-serif':
+        specifier: ^5.3.1
+        version: 5.3.1
       '@posthog/react':
         specifier: ^1.10.5
         version: 1.10.5(@types/react@19.2.18)(posthog-js@1.422.5(@types/react@19.2.18)(react@19.2.8))(react@19.2.8)
@@ -250,18 +250,12 @@ importers:
       '@fontsource-variable/bricolage-grotesque':
         specifier: ^5.3.1
         version: 5.3.1
-      '@fontsource-variable/figtree':
-        specifier: ^5.3.0
-        version: 5.3.0
       '@fontsource-variable/geist-mono':
         specifier: ^5.3.0
         version: 5.3.0
-      '@fontsource-variable/host-grotesk':
+      '@fontsource-variable/instrument-sans':
         specifier: ^5.3.1
         version: 5.3.1
-      '@fontsource-variable/roboto-slab':
-        specifier: ^5.3.0
-        version: 5.3.0
       '@fontsource/instrument-serif':
         specifier: ^5.3.1
         version: 5.3.1
@@ -1388,17 +1382,11 @@ packages:
   '@fontsource-variable/bricolage-grotesque@5.3.1':
     resolution: {integrity: sha512-fa9c5GsthD47je1Lx62e/n5/fFnVwnpi5pzVgWGeCwhuNuJF6Bcw8Uoocj+QdJwxeER1QyiOF4rMlc4kuEGVhQ==}
 
-  '@fontsource-variable/figtree@5.3.0':
-    resolution: {integrity: sha512-VRVodD7OiG7apQwE8/2fMjaqpY/a0qRJqL5HtYj8CKIVps+9amaFcdfKmDIf7iqYQx6iPLlArVXAfKeIZmVcNQ==}
-
   '@fontsource-variable/geist-mono@5.3.0':
     resolution: {integrity: sha512-vBbuwDEo9AkrqADMXOrlAR3DFcJi4/JxeuU43FoiQERnNwsfXNnvxvReZG02cQKmyk4DZkZdBZX3oTDvy2zBAw==}
 
-  '@fontsource-variable/host-grotesk@5.3.1':
-    resolution: {integrity: sha512-tIMo3xWZ8VIZTXdnD7RGBTb4AuiyGOeoyaMLAbPu1bH1hM4mH9HZTHRv3rvg6HsJ3TTHTpKqdKafV+tmN74GAg==}
-
-  '@fontsource-variable/roboto-slab@5.3.0':
-    resolution: {integrity: sha512-eByKAjLM9td0qsXCOZhlUGfhsjen//epd6/cAJOg+o73RtYBijrI1jz+lTp2X0ebwTCLmKB1+Kt/QiRMgmNPTw==}
+  '@fontsource-variable/instrument-sans@5.3.1':
+    resolution: {integrity: sha512-wzGCv+XcXpLmEGHols6perKNHgP9yzf4Qvrr2Q7z10wb2SxAHmYJDsVzXSGhBrabKMalfFHBC0zOIL6MiGkK9A==}
 
   '@fontsource/instrument-serif@5.3.1':
     resolution: {integrity: sha512-Z1xRLMeqGfl774ebhwMG7LeOjheQVb/y8vonL7stYirkT/tKA506JJr2Pa0gwHBaiYMMf6CN+cw9bpPhBKdhHQ==}
@@ -6625,13 +6613,9 @@ snapshots:
 
   '@fontsource-variable/bricolage-grotesque@5.3.1': {}
 
-  '@fontsource-variable/figtree@5.3.0': {}
-
   '@fontsource-variable/geist-mono@5.3.0': {}
 
-  '@fontsource-variable/host-grotesk@5.3.1': {}
-
-  '@fontsource-variable/roboto-slab@5.3.0': {}
+  '@fontsource-variable/instrument-sans@5.3.1': {}
 
   '@fontsource/instrument-serif@5.3.1': {}
 

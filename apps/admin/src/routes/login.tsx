@@ -78,7 +78,7 @@ function AdminLockup() {
         </span>
       )}
       <span className='flex items-baseline gap-2.5'>
-        <span className='text-lg leading-tight font-semibold text-white'>{lockup.brandName}</span>
+        <span className='text-lg leading-tight font-medium text-white font-sans'>{lockup.brandName}</span>
         <span className='font-mono text-[0.65rem] tracking-widest text-brand-300 uppercase'>
           Admin
         </span>
