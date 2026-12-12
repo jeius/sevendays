@@ -62,7 +62,7 @@ function AboutPage() {
   return (
     <div>
       <section className='mx-auto max-w-5xl px-6 pt-12'>
-        <h1 className='font-bold font-serif text-4xl text-brand-ink dark:text-foreground'>
+        <h1 className='font-normal font-serif text-4xl text-brand-ink dark:text-foreground'>
           {settings.aboutTitle}
         </h1>
         {settings.aboutDescription && (
@@ -91,7 +91,7 @@ function AboutPage() {
           first, tabs derived (#142's behavior; the CDP-asserted seams
           data-gallery-tabs / data-portfolio-grid stand). */}
       <section className='mx-auto mt-12 max-w-5xl border-line-soft border-t px-6 pt-12'>
-        <h2 className='font-semibold font-serif text-2xl text-brand-ink dark:text-foreground'>
+        <h2 className='font-medium font-sans text-2xl text-brand-ink dark:text-foreground'>
           Portfolio
         </h2>
         {isEmpty || !hasPortfolioPhotos(gallery) ? (
@@ -135,7 +135,7 @@ function AboutPage() {
           two-column serif read with mono attributions, then the
           submissions CTA closing the page. */}
       <section className='mx-auto mt-12 max-w-5xl border-line-soft border-t px-6 pt-12 pb-12'>
-        <h2 className='font-semibold font-serif text-2xl text-brand-ink dark:text-foreground'>
+        <h2 className='font-medium font-sans text-2xl text-brand-ink dark:text-foreground'>
           Kind words
         </h2>
         {isEmpty || testimonials.length === 0 ? (
@@ -144,7 +144,7 @@ function AboutPage() {
           <div className='mt-6 columns-1 gap-6 md:columns-2 [&>figure]:mb-6 [&>figure]:break-inside-avoid'>
             {testimonials.map((t) => (
               <figure key={t.id} className='border-line-soft border-l-2 pl-4'>
-                <blockquote className='font-serif text-brand-ink leading-relaxed dark:text-foreground'>
+                <blockquote className='font-normal font-sans text-brand-ink leading-relaxed dark:text-foreground'>
                   “{t.quote}”
                 </blockquote>
                 <figcaption className='mt-2 font-bold font-mono text-brand-700 text-xs uppercase tracking-wider dark:text-brand-300'>
@@ -158,7 +158,7 @@ function AboutPage() {
             only door to /share-your-story, v1's only public write surface. */}
         <div className='mt-10 flex flex-col items-start justify-between gap-4 rounded-xl border border-line-soft bg-card p-6 shadow-sm sm:flex-row sm:items-center'>
           <div>
-            <h3 className='font-semibold font-serif text-brand-ink text-xl dark:text-foreground'>
+            <h3 className='font-medium font-sans text-brand-ink text-xl dark:text-foreground'>
               Shot with us recently?
             </h3>
             <p className='mt-1 text-muted-foreground text-sm'>

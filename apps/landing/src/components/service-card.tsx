@@ -82,7 +82,7 @@ export function ServiceCard({
       />
       <div className='relative flex flex-col gap-2 p-6'>
         <div className='flex flex-wrap items-baseline justify-between gap-x-3'>
-          <h3 className='font-bold font-serif text-white text-xl'>{service.name}</h3>
+          <h3 className='font-medium font-sans text-white text-xl'>{service.name}</h3>
           {/* The unpriced law: nothing renders where the price would be. */}
           {price && <p className='font-mono text-brand-300 text-sm'>{price}</p>}
         </div>

@@ -97,7 +97,7 @@ export function AdminSidebar({ user }: AdminSidebarProps) {
             </span>
           )}
           <div className='group-data-[collapsible=icon]:hidden'>
-            <p className='text-sm leading-tight font-semibold'>{lockup.brandName}</p>
+            <p className='text-sm leading-tight font-medium font-sans'>{lockup.brandName}</p>
             <p className='text-sidebar-foreground/60 font-mono text-[0.65rem] tracking-widest uppercase'>
               Admin
             </p>

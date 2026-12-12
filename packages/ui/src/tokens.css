@@ -79,10 +79,12 @@
   --sidebar-border: var(--brand-gray-cool);
   --sidebar-ring: var(--brand-focus-ring);
 
-  /* Typefaces (all three self-hosted via Fontsource, the families carry
-       the "Variable" suffix; no font CDN anywhere) */
-  --font-sans: "Figtree Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-serif: "Roboto Slab Variable", Georgia, serif;
+  /* Typefaces (the three-family system: Instrument Serif display +
+       Instrument Sans body + Geist Mono labels/mono; all self-hosted via
+       Fontsource, no font CDN anywhere; Figtree, Roboto Slab, and Host
+       Grotesk retired) */
+  --font-sans: "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Instrument Serif", Georgia, serif;
   --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, monospace;
 }
 

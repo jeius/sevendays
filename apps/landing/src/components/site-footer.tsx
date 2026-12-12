@@ -54,7 +54,9 @@ export function SiteFooter({
               <img src={settings.logoImageUrl ?? '/photos/sd.png'} alt='' aria-hidden='true' />
             </span>
             <span className='flex items-baseline gap-2.5'>
-              <span className='font-bold font-serif text-xl text-white'>{settings.brandName}</span>
+              <span className='font-sans font-medium text-xl tracking-tight text-white'>
+                {settings.brandName}
+              </span>
               {/* The Round-1 ruling: the header's kicker treatment in the
                   footer too, desktop-only (md+). */}
               <span className='hidden font-mono text-[10px] text-brand-300 uppercase tracking-[0.18em] md:inline'>

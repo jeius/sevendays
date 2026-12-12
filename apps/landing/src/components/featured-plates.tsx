@@ -32,7 +32,7 @@ export function FeaturedPlates({
   return (
     <section className='mx-auto max-w-5xl px-6 pt-16' data-strip='featured'>
       {/* One voice per section (owner ruling): the serif heading alone. */}
-      <h2 className='font-semibold font-serif text-3xl text-brand-ink dark:text-foreground'>
+      <h2 className='font-normal font-serif text-3xl text-brand-ink dark:text-foreground'>
         {heading}
       </h2>
       <div className='pt-8 pb-16'>
@@ -70,7 +70,7 @@ export function FeaturedPlates({
                     flip && 'md:order-1'
                   )}
                 >
-                  <h3 className='font-semibold font-serif text-2xl text-brand-ink dark:text-foreground'>
+                  <h3 className='font-medium font-sans text-2xl text-brand-ink dark:text-foreground'>
                     {p.name}
                   </h3>
                   {/* The unpriced law: peso(null) renders nothing, no
