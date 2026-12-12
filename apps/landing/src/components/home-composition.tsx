@@ -29,7 +29,7 @@ import { PhotoViewer } from './photo-viewer';
 // rack-focus entrance in the hero viewfinder, a 5s reel cycle with
 // segmented progress (pause/resume, reduced-motion safe), an
 // IntersectionObserver sticky-rail tracking the package plates, and subtle
-// opposing-column drift on the gallery wall — every motion honors
+// opposing-column drift on the gallery wall; every motion honors
 // prefers-reduced-motion.
 export interface HomeCompositionProps {
   settings: SiteSettings;
