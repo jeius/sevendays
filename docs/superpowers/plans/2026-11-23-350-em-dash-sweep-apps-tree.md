@@ -1,10 +1,10 @@
-# Plan: #350 — Handover polish: sweep the apps tree
+# Plan: #350, Handover polish: sweep the apps tree
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** The em-dash sweep's second leg (spec #348 item 1, after #349's tool + packages/scripts/e2e): the whole `apps/` tree, em-dash-free. Every product-facing copy string and UI-visible em dash is hand-rewritten for natural prose (the home testimonials CTA label and the hero alt text among them), every rendered placeholder glyph (the em dash meaning "no value", e.g. the booking summary's empty scheduled time) becomes a proper placeholder, the api's email and error copy moves with its pins, and everything else (comments, docs-in-app, test titles, dev-facing strings) goes through the #349 sweep script's fix mode plus a fix-up pass until the scoped check is green.
 
-**Architecture:** No new code. Five edit classes ride existing surfaces: (1) hand-rewritten copy strings in the landing, admin, and api, each with its pin/echo sites updated in the same task (the #349 Task-2 lockstep law); (2) placeholder-glyph tokens (`'—'` / `>—<`) replaced per spot; (3) the #349 sweep script's fix mode over `apps/` for the spaced dash; (4) a fix-up pass over the hand classes (line-end dashes, double-space dashes, comma artifacts); (5) the full gate + records. The sweep tool (`scripts/em-dash-sweep.mjs`, `pnpm em-dash`) already exists from #349; nothing about it changes.
+**Architecture:** No new code. Five edit classes ride existing surfaces: (1) hand-rewritten copy strings in the landing, admin, and api, each with its pin/echo sites updated in the same task (the #349 Task-2 lockstep law); (2) placeholder-glyph tokens (`'\u2014'` / `>\u2014<`) replaced per spot; (3) the #349 sweep script's fix mode over `apps/` for the spaced dash; (4) a fix-up pass over the hand classes (line-end dashes, double-space dashes, comma artifacts); (5) the full gate + records. The sweep tool (`scripts/em-dash-sweep.mjs`, `pnpm em-dash`) already exists from #349; nothing about it changes.
 
 **Tech Stack:** zero new dependencies; the #349 sweep script (check/fix modes); vitest floors unchanged everywhere (pins edit in place, no tests added or removed); pnpm + Turborepo; `gh` CLI.
 
@@ -19,7 +19,7 @@
 ## Controller pre-flight (live-run, record before Task 1)
 
 - **Floors (must not move anywhere in this ticket; live-run each, 2026-11-23 numbers from the plan-time worktree):** landing 19 files / 152 passed; admin 34 files / 364 passed; types 18 files / 197 passed; api-client 5 files / 45 passed; db 4 files / 30 passed + 0 skipped **with `TEST_DATABASE_URL` set** (the with-var form; ruling #349-R4); api 34 files / 482 passed + 3 skipped (run with `TEST_DATABASE_URL` set; the suite boots a DB connection and fails without the var, proven at plan time). Any drift means something merged: reconcile before starting.
-- **Dash census (re-run and record; drift means something merged):** `git ls-files apps | xargs grep -oP '—' | wc -l` → **2271 occurrences across 333 tracked files** (landing 98, admin 140, api 95; measured 2026-11-23 on main `573f608`). Class split: **2133** spaced (` — `, fix mode's share); **109** line-end (`—$`, hand class); **3** double-space (hand class: `apps/admin/src/components/global-search.tsx:269`, `apps/admin/src/components/notification.tsx:181`, `apps/landing/scripts/verify/cms-reflection.mjs:15`); **22** code-glyph tokens (18 quoted `'—'` + 4 `<span>—</span>` children; Tasks 1-2 replace them); **7** `'—'` quotes inside comments/JSDoc (hand-updated to quote the new placeholder).
+- **Dash census (re-run and record; drift means something merged):** `git ls-files apps | xargs grep -oP '\x{2014}' | wc -l` → **2271 occurrences across 333 tracked files** (landing 98, admin 140, api 95; measured 2026-11-23 on main `573f608`). Class split: **2133** spaced (` \u2014 `, fix mode's share); **109** line-end (`\u2014$`, hand class); **3** double-space (hand class: `apps/admin/src/components/global-search.tsx:269`, `apps/admin/src/components/notification.tsx:181`, `apps/landing/scripts/verify/cms-reflection.mjs:15`); **22** code-glyph tokens (18 quoted `'\u2014'` + 4 `<span>\u2014</span>` children; Tasks 1-2 replace them); **7** `'\u2014'` quotes inside comments/JSDoc (hand-updated to quote the new placeholder).
 - **En-dash inventory:** **23** en dashes across **17** tracked files under `apps/` (e.g. `apps/landing/src/components/booking/step-progress.tsx:7` `0–100`, the admin screens' range comments). They survive every task byte-identical; verify the file count after Task 4.
 - **Test DB:** `docker start sevendays-test-db-5433` if down. The db and api suites run with `TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5433/sevendays_test`. Port 5432 belongs to another project; never fall back.
 - **The verify scripts' two copy checks:** `apps/landing/scripts/verify/booking-wizard.mjs:188` asserts `card?.includes('already passed in the Philippines')`, a dash-free fragment of `booking.ts:187`'s message: the rewrite in Task 1 keeps that substring, so the check survives with no edit. `apps/landing/scripts/verify/content-pages.mjs:185,194` compare the walk-in trigger's `aria-label` (`'Walk-ins welcome'` / `'By appointment'`), which Task 1 does not touch (only the tooltip sentence changes). No verify-script edit beyond the Task 1 echo and Task 4's log-separator fix-up.
@@ -68,7 +68,7 @@
 
 ---
 
-## Task 1 — the landing: product copy, placeholder glyphs, pins, echo
+## Task 1, the landing: product copy, placeholder glyphs, pins, echo
 
 Product copy is hand-rewritten FIRST so Task 4's fix mode never touches it. Every changed string updates its quoting sites in the same commit: the landing pin suites and the one verify-script echo.
 
@@ -90,32 +90,32 @@ Product copy is hand-rewritten FIRST so Task 4's fix mode never touches it. Ever
 
 | Site | Before (verbatim) | After (verbatim) |
 | --- | --- | --- |
-| `home-image-led.tsx:372` | `More kind words — and share your own` | `More kind words, and share your own` |
-| `home-image-led.tsx:378` | `Client words are on their way — check back soon.` | `Client words are on their way; check back soon.` |
-| `home-copy.ts:8` (HERO_PHOTO_ALT) | `Photographer holding a Canon DSLR by the studio window — the studio’s own photo` | `Photographer holding a Canon DSLR by the studio window (the studio’s own photo)` |
-| `about.tsx:165` | `Share a few words about your session — we'd love to hear it.` | `Share a few words about your session; we'd love to hear it.` |
-| `services.tsx:74` | `Call or visit a branch — we will confirm availability.` | `Call or visit a branch; we will confirm availability.` |
-| `branches.tsx:46` | `Our branches are being set up — check back soon.` | `Our branches are being set up; check back soon.` |
-| `packages/index.tsx:53` | `No packages to show right now — check back soon.` | `No packages to show right now; check back soon.` |
-| `error-component.tsx:22` | `An unexpected error interrupted the page. Try again — or reach the studio directly and we'll take it from there.` | `An unexpected error interrupted the page. Try again, or reach the studio directly and we'll take it from there.` |
-| `book.tsx:56` | `'Last — your details'` | `'Last: your details'` |
-| `book.tsx:172` | `Choose a branch first — services are bookable per branch.` | `Choose a branch first: services are bookable per branch.` |
-| `book.tsx:241` | `Skip — no add-ons` | `Skip (no add-ons)` |
-| `book.tsx:261` | `That time has already passed — pick a later slot.` | `That time has already passed; pick a later slot.` |
-| `book.tsx:348` | `Notes (optional — tell the studio anything useful)` | `Notes (optional: tell the studio anything useful)` |
-| `booking.ts:187` | `That date and time has already passed in the Philippines (PHT). Please pick a later slot — all times shown are Philippine time.` | `That date and time has already passed in the Philippines (PHT). Please pick a later slot; all times shown are Philippine time.` |
-| `booking.ts:252` | `Please enter your email — your confirmation goes there.` | `Please enter your email; your confirmation goes there.` |
-| `testimonial-form.ts:35` | `Tell us a little more — at least 20 characters.` | `Tell us a little more: at least 20 characters.` |
-| `testimonial-form.ts:40` | `Your story didn't send — please try again.` | `Your story didn't send; please try again.` |
-| `branch-card.tsx:153` | `Walk-ins welcome — come by anytime.` | `Walk-ins welcome: come by anytime.` |
-| `branch-card.tsx:154` | `By appointment — call ahead or book online.` | `By appointment: call ahead or book online.` |
+| `home-image-led.tsx:372` | `More kind words \u2014 and share your own` | `More kind words, and share your own` |
+| `home-image-led.tsx:378` | `Client words are on their way \u2014 check back soon.` | `Client words are on their way; check back soon.` |
+| `home-copy.ts:8` (HERO_PHOTO_ALT) | `Photographer holding a Canon DSLR by the studio window \u2014 the studio’s own photo` | `Photographer holding a Canon DSLR by the studio window (the studio’s own photo)` |
+| `about.tsx:165` | `Share a few words about your session \u2014 we'd love to hear it.` | `Share a few words about your session; we'd love to hear it.` |
+| `services.tsx:74` | `Call or visit a branch \u2014 we will confirm availability.` | `Call or visit a branch; we will confirm availability.` |
+| `branches.tsx:46` | `Our branches are being set up \u2014 check back soon.` | `Our branches are being set up; check back soon.` |
+| `packages/index.tsx:53` | `No packages to show right now \u2014 check back soon.` | `No packages to show right now; check back soon.` |
+| `error-component.tsx:22` | `An unexpected error interrupted the page. Try again \u2014 or reach the studio directly and we'll take it from there.` | `An unexpected error interrupted the page. Try again, or reach the studio directly and we'll take it from there.` |
+| `book.tsx:56` | `'Last \u2014 your details'` | `'Last: your details'` |
+| `book.tsx:172` | `Choose a branch first \u2014 services are bookable per branch.` | `Choose a branch first: services are bookable per branch.` |
+| `book.tsx:241` | `Skip \u2014 no add-ons` | `Skip (no add-ons)` |
+| `book.tsx:261` | `That time has already passed \u2014 pick a later slot.` | `That time has already passed; pick a later slot.` |
+| `book.tsx:348` | `Notes (optional \u2014 tell the studio anything useful)` | `Notes (optional: tell the studio anything useful)` |
+| `booking.ts:187` | `That date and time has already passed in the Philippines (PHT). Please pick a later slot \u2014 all times shown are Philippine time.` | `That date and time has already passed in the Philippines (PHT). Please pick a later slot; all times shown are Philippine time.` |
+| `booking.ts:252` | `Please enter your email \u2014 your confirmation goes there.` | `Please enter your email; your confirmation goes there.` |
+| `testimonial-form.ts:35` | `Tell us a little more \u2014 at least 20 characters.` | `Tell us a little more: at least 20 characters.` |
+| `testimonial-form.ts:40` | `Your story didn't send \u2014 please try again.` | `Your story didn't send; please try again.` |
+| `branch-card.tsx:153` | `Walk-ins welcome \u2014 come by anytime.` | `Walk-ins welcome: come by anytime.` |
+| `branch-card.tsx:154` | `By appointment \u2014 call ahead or book online.` | `By appointment: call ahead or book online.` |
 
 Note: `error-component.tsx` wraps the sentence across lines 22-23 (`...directly and` / `we'll take it from there.`); the dash sits on line 22 and the replacement keeps the existing wrap. The home-copy.ts and settings strings use typographic apostrophes (`’`) byte-exact; keep them.
 
 - [ ] **Step 1: The 19 copy strings.** Apply the table above with exact old_string → new_string edits (the surrounding JSX/operators are untouched). After the edits, verify none of the old fragments remain anywhere:
 
 ```bash
-git grep -n 'More kind words —\|on their way —\|window — the studio\|session — we\|branch — we will\|set up — check\|right now — check\|again — or reach\|Last — your\|first — services\|Skip — no\|passed — pick\|optional — tell\|slot — all times\|email — your confirmation\|more — at least\|send — please\|welcome — come by\|appointment — call ahead' -- apps/landing
+git grep -n 'More kind words '$'\u2014''\|on their way '$'\u2014''\|window '$'\u2014'' the studio\|session '$'\u2014'' we\|branch '$'\u2014'' we will\|set up '$'\u2014'' check\|right now '$'\u2014'' check\|again '$'\u2014'' or reach\|Last '$'\u2014'' your\|first '$'\u2014'' services\|Skip '$'\u2014'' no\|passed '$'\u2014'' pick\|optional '$'\u2014'' tell\|slot '$'\u2014'' all times\|email '$'\u2014'' your confirmation\|more '$'\u2014'' at least\|send '$'\u2014'' please\|welcome '$'\u2014'' come by\|appointment '$'\u2014'' call ahead' -- apps/landing
 ```
 
 Expected: hits only in the three not-yet-edited pin/echo files (`booking-contact.test.ts:43`, `testimonial-form.test.ts:19`, `packages-pages.mjs:208`), which Steps 3-4 update. Any other hit is a missed copy site: add it to the table, apply the editorial law, and record it for the owner flag before continuing.
@@ -126,9 +126,9 @@ Expected: hits only in the three not-yet-edited pin/echo files (`booking-contact
 
 Before (lines 30-33):
 ```ts
-/** Branch display name joined from the branches read; '—' when unresolvable. */
+/** Branch display name joined from the branches read; '\u2014' when unresolvable. */
 export function branchNameFor(record: AppointmentWithAddons, branches: BranchRead[]): string {
-  return branches.find((b) => b.id === record.branchId)?.name ?? '—';
+  return branches.find((b) => b.id === record.branchId)?.name ?? '\u2014';
 }
 ```
 
@@ -143,19 +143,19 @@ export function branchNameFor(record: AppointmentWithAddons, branches: BranchRea
 Before (lines 40-54):
 ```ts
 /**
- * Offering display name joined from the sibling reads; '—' when the
- * offering is unresolvable (e.g. a package deactivated after booking —
+ * Offering display name joined from the sibling reads; '\u2014' when the
+ * offering is unresolvable (e.g. a package deactivated after booking \u2014
  * the lists are active-only). Exactly-one is a table CHECK, so one of the
  * two refs is always set.
  */
 export function offeringNameFor(record: AppointmentWithAddons, catalog: ReadCatalog): string {
   if (record.servicePackageId) {
-    return catalog.packages.find((p) => p.id === record.servicePackageId)?.name ?? '—';
+    return catalog.packages.find((p) => p.id === record.servicePackageId)?.name ?? '\u2014';
   }
   if (record.studioServiceId) {
-    return catalog.services.find((s) => s.id === record.studioServiceId)?.name ?? '—';
+    return catalog.services.find((s) => s.id === record.studioServiceId)?.name ?? '\u2014';
   }
-  return '—';
+  return '\u2014';
 }
 ```
 
@@ -184,10 +184,10 @@ Before:
 ```ts
   const offeringName = offering
     ? offering.kind === 'package'
-      ? (catalog.packages.find((p) => p.id === offering.id)?.name ?? '—')
-      : (catalog.services.find((s) => s.id === offering.id)?.name ?? '—')
-    : '—';
-  const branchName = catalog.branches.find((b) => b.id === branchId)?.name ?? '—';
+      ? (catalog.packages.find((p) => p.id === offering.id)?.name ?? '\u2014')
+      : (catalog.services.find((s) => s.id === offering.id)?.name ?? '\u2014')
+    : '\u2014';
+  const branchName = catalog.branches.find((b) => b.id === branchId)?.name ?? '\u2014';
 ```
 
 After:
@@ -204,7 +204,7 @@ After:
 
 Before (line 29):
 ```tsx
-            {wizard.scheduledAt ? phDateTime(wizard.scheduledAt.toISOString()) : '—'} (PHT)
+            {wizard.scheduledAt ? phDateTime(wizard.scheduledAt.toISOString()) : '\u2014'} (PHT)
 ```
 
 After:
@@ -220,10 +220,10 @@ After:
 
 Before (lines 170-173):
 ```ts
-  it("falls back to '—' when the branch is unresolvable", () => {
+  it("falls back to '\u2014' when the branch is unresolvable", () => {
     expect(
       branchNameFor(record({ branchId: '99999999-9999-4999-8999-999999999999' }), [B1, B2])
-    ).toBe('—');
+    ).toBe('\u2014');
 ```
 
 After:
@@ -236,8 +236,8 @@ After:
 
 Before (lines 191-192):
 ```ts
-  it("falls back to '—' when the offering has left the active-only lists", () => {
-    expect(offeringNameFor(record(), { packages: [], services: [] })).toBe('—');
+  it("falls back to '\u2014' when the offering has left the active-only lists", () => {
+    expect(offeringNameFor(record(), { packages: [], services: [] })).toBe('\u2014');
 ```
 
 After:
@@ -250,7 +250,7 @@ In `booking-contact.test.ts` (line 43, the pinned zod message):
 
 Before:
 ```ts
-      email: 'Please enter your email — your confirmation goes there.',
+      email: 'Please enter your email \u2014 your confirmation goes there.',
 ```
 
 After:
@@ -262,7 +262,7 @@ In `testimonial-form.test.ts` (line 19, the pinned min-quote message):
 
 Before:
 ```ts
-      quote: 'Tell us a little more — at least 20 characters.',
+      quote: 'Tell us a little more \u2014 at least 20 characters.',
 ```
 
 After:
@@ -274,7 +274,7 @@ After:
 
 Before:
 ```js
-    listText.includes('No packages to show right now — check back soon.') ===
+    listText.includes('No packages to show right now \u2014 check back soon.') ===
       (packages.length === 0)
 ```
 
@@ -297,7 +297,7 @@ Expected: landing 19 files / 152 passed (floors unmoved), typecheck green, biome
 
 ---
 
-## Task 2 — the admin: product copy, placeholder glyphs, pins
+## Task 2, the admin: product copy, placeholder glyphs, pins
 
 Same law as Task 1, on the admin tree: staff-visible copy hand-rewritten, glyph tokens replaced per spot, the two lib pins updated in lockstep. One copy string lives in two source files (the rejection description: the submissions tab renders it, the notification-state module carries the confirm-dialog meta); both move together.
 
@@ -322,45 +322,45 @@ Same law as Task 1, on the admin tree: staff-visible copy hand-rewritten, glyph 
 
 | Site | Before (verbatim) | After (verbatim) |
 | --- | --- | --- |
-| `addons-screen.tsx:761`, `package-editor.tsx:846`, `studio-services-screen.tsx:817` (same string ×3) | `No price — bookable on inquiry.` | `No price: bookable on inquiry.` |
-| `audit-log-screen.tsx:165` | `Who changed what, when — every CMS write, newest first.` | `Who changed what, when: every CMS write, newest first.` |
-| `audit-log-screen.tsx:226` | `No audit rows yet — they start with the first CMS write.` | `No audit rows yet; they start with the first CMS write.` |
-| `settings-screen.tsx:17` | `The site’s words and marks — editable without a deploy.` | `The site’s words and marks, editable without a deploy.` |
-| `submissions-tab.tsx:279` | `Fix or trim the words first if needed — accepting publishes it as a testimonial at the end of the list.` | `Fix or trim the words first if needed; accepting publishes it as a testimonial at the end of the list.` |
-| `submissions-tab.tsx:318` + `notification-state.ts:91` (same string ×2) | `The submission stays on record as rejected — nothing publishes, and the sender is never told.` | `The submission stays on record as rejected; nothing publishes, and the sender is never told.` |
-| `login_.reset.tsx:124` | `Could not reset the password — the link may have expired. Request a new one.` | `Could not reset the password: the link may have expired. Request a new one.` |
-| `_shell.appointments.tsx:13` | `The bookings worklist — list, branch/status filters, status updates. The full worklist arrives with v2.` | `The bookings worklist: list, branch/status filters, status updates. The full worklist arrives with v2.` |
-| `_shell.gallery.tsx:34` | `The /about portfolio — upload in batches, organize by category.` | `The /about portfolio: upload in batches, organize by category.` |
-| `login.tsx:132` | `The studio's appointments, catalog, and branches — behind one door.` | `The studio's appointments, catalog, and branches sit behind one door.` |
-| `account-tab.tsx:190` | `Signs this account out of every session, on every device — including this one.` | `Signs this account out of every session, on every device, including this one.` |
-| `users-tab.tsx:691` | `Owners hold user management and the Audit Log — grant only when the account should manage the team.` | `Owners hold user management and the Audit Log; grant only when the account should manage the team.` |
-| `users-tab.tsx:706` and `users-tab.tsx:729` (same string ×2) | `At least 12 characters. Hand the password over in person — it is not emailed.` | `At least 12 characters. Hand the password over in person; it is not emailed.` |
-| `package-editor.tsx:957`, `studio-services-screen.tsx:902`, `branches-screen.tsx:802` (same string ×3) | `Cover ready — save to bind it.` | `Cover ready: save to bind it.` |
-| `site-tab.tsx:364` | `Logo ready — save to bind it.` | `Logo ready: save to bind it.` |
-| `storage-media.tsx:45` | `Free tier: 10 GB-month storage — a cost signal, not a quota.` | `Free tier: 10 GB-month storage, a cost signal, not a quota.` |
-| `storage-media.tsx:70` | `Free tier: 1M Class A ops / month — a cost signal, not a quota.` | `Free tier: 1M Class A ops / month, a cost signal, not a quota.` |
-| `storage-media.tsx:86` | `Free tier: 10M Class B ops / month — a cost signal, not a quota.` | `Free tier: 10M Class B ops / month, a cost signal, not a quota.` |
-| `trend-chart.tsx:42` (aria-label template) | `` `${ariaLabel} — latest ${String(data.at(-1)?.value ?? 0)}, peak ${String(Math.max(...data.map((datum) => datum.value)))}` `` | `` `${ariaLabel}: latest ${String(data.at(-1)?.value ?? 0)}, peak ${String(Math.max(...data.map((datum) => datum.value)))}` `` |
-| `gallery-screen.tsx:750` (aria-label template) | `` `Categories — current filter: ${railFilterName}` `` | `` `Categories (current filter: ${railFilterName})` `` |
-| `submissions-state.ts:48` | `Tell us a little more — at least 20 characters.` | `Tell us a little more: at least 20 characters.` |
-| `submissions-state.ts:50` | `That’s a little long — at most 600 characters.` | `That’s a little long: at most 600 characters.` |
-| `submissions-state.ts:51` | `That name is a little long — at most 80 characters.` | `That name is a little long: at most 80 characters.` |
+| `addons-screen.tsx:761`, `package-editor.tsx:846`, `studio-services-screen.tsx:817` (same string ×3) | `No price \u2014 bookable on inquiry.` | `No price: bookable on inquiry.` |
+| `audit-log-screen.tsx:165` | `Who changed what, when \u2014 every CMS write, newest first.` | `Who changed what, when: every CMS write, newest first.` |
+| `audit-log-screen.tsx:226` | `No audit rows yet \u2014 they start with the first CMS write.` | `No audit rows yet; they start with the first CMS write.` |
+| `settings-screen.tsx:17` | `The site’s words and marks \u2014 editable without a deploy.` | `The site’s words and marks, editable without a deploy.` |
+| `submissions-tab.tsx:279` | `Fix or trim the words first if needed \u2014 accepting publishes it as a testimonial at the end of the list.` | `Fix or trim the words first if needed; accepting publishes it as a testimonial at the end of the list.` |
+| `submissions-tab.tsx:318` + `notification-state.ts:91` (same string ×2) | `The submission stays on record as rejected \u2014 nothing publishes, and the sender is never told.` | `The submission stays on record as rejected; nothing publishes, and the sender is never told.` |
+| `login_.reset.tsx:124` | `Could not reset the password \u2014 the link may have expired. Request a new one.` | `Could not reset the password: the link may have expired. Request a new one.` |
+| `_shell.appointments.tsx:13` | `The bookings worklist \u2014 list, branch/status filters, status updates. The full worklist arrives with v2.` | `The bookings worklist: list, branch/status filters, status updates. The full worklist arrives with v2.` |
+| `_shell.gallery.tsx:34` | `The /about portfolio \u2014 upload in batches, organize by category.` | `The /about portfolio: upload in batches, organize by category.` |
+| `login.tsx:132` | `The studio's appointments, catalog, and branches \u2014 behind one door.` | `The studio's appointments, catalog, and branches sit behind one door.` |
+| `account-tab.tsx:190` | `Signs this account out of every session, on every device \u2014 including this one.` | `Signs this account out of every session, on every device, including this one.` |
+| `users-tab.tsx:691` | `Owners hold user management and the Audit Log \u2014 grant only when the account should manage the team.` | `Owners hold user management and the Audit Log; grant only when the account should manage the team.` |
+| `users-tab.tsx:706` and `users-tab.tsx:729` (same string ×2) | `At least 12 characters. Hand the password over in person \u2014 it is not emailed.` | `At least 12 characters. Hand the password over in person; it is not emailed.` |
+| `package-editor.tsx:957`, `studio-services-screen.tsx:902`, `branches-screen.tsx:802` (same string ×3) | `Cover ready \u2014 save to bind it.` | `Cover ready: save to bind it.` |
+| `site-tab.tsx:364` | `Logo ready \u2014 save to bind it.` | `Logo ready: save to bind it.` |
+| `storage-media.tsx:45` | `Free tier: 10 GB-month storage \u2014 a cost signal, not a quota.` | `Free tier: 10 GB-month storage, a cost signal, not a quota.` |
+| `storage-media.tsx:70` | `Free tier: 1M Class A ops / month \u2014 a cost signal, not a quota.` | `Free tier: 1M Class A ops / month, a cost signal, not a quota.` |
+| `storage-media.tsx:86` | `Free tier: 10M Class B ops / month \u2014 a cost signal, not a quota.` | `Free tier: 10M Class B ops / month, a cost signal, not a quota.` |
+| `trend-chart.tsx:42` (aria-label template) | `` `${ariaLabel} \u2014 latest ${String(data.at(-1)?.value ?? 0)}, peak ${String(Math.max(...data.map((datum) => datum.value)))}` `` | `` `${ariaLabel}: latest ${String(data.at(-1)?.value ?? 0)}, peak ${String(Math.max(...data.map((datum) => datum.value)))}` `` |
+| `gallery-screen.tsx:750` (aria-label template) | `` `Categories \u2014 current filter: ${railFilterName}` `` | `` `Categories (current filter: ${railFilterName})` `` |
+| `submissions-state.ts:48` | `Tell us a little more \u2014 at least 20 characters.` | `Tell us a little more: at least 20 characters.` |
+| `submissions-state.ts:50` | `That’s a little long \u2014 at most 600 characters.` | `That’s a little long: at most 600 characters.` |
+| `submissions-state.ts:51` | `That name is a little long \u2014 at most 80 characters.` | `That name is a little long: at most 80 characters.` |
 
 The two aria-label rewrites keep every interpolation and class byte-identical; only the separator changes. The `settings-screen.tsx`, `submissions-state.ts:50`, and `home-copy.ts` strings use typographic apostrophes; keep them exact.
 
 - [ ] **Step 1: The copy strings.** Apply the table above. After the edits, verify the old fragments are gone:
 
 ```bash
-git grep -n 'price — bookable\|when — every CMS\|yet — they start\|marks — editable\|if needed — accepting\|rejected — nothing\|password — the link\|worklist — list\|portfolio — upload\|branches — behind one door\|device — including\|Log — grant\|in person — it is not\|ready — save to bind\|storage — a cost\|month — a cost\|ariaLabel} —\|Categories — current\|more — at least 20\|long — at most' -- apps/admin
+git grep -n 'price '$'\u2014'' bookable\|when '$'\u2014'' every CMS\|yet '$'\u2014'' they start\|marks '$'\u2014'' editable\|if needed '$'\u2014'' accepting\|rejected '$'\u2014'' nothing\|password '$'\u2014'' the link\|worklist '$'\u2014'' list\|portfolio '$'\u2014'' upload\|branches '$'\u2014'' behind one door\|device '$'\u2014'' including\|Log '$'\u2014'' grant\|in person '$'\u2014'' it is not\|ready '$'\u2014'' save to bind\|storage '$'\u2014'' a cost\|month '$'\u2014'' a cost\|ariaLabel} '$'\u2014''\|Categories '$'\u2014'' current\|more '$'\u2014'' at least 20\|long '$'\u2014'' at most' -- apps/admin
 ```
 
 Expected: hits only in the two not-yet-edited pin files (`submissions-state.test.ts:70`, `notification-state.test.ts:85`), which Step 3 updates. Any other hit is a missed copy site: add it to the table and apply the editorial law before continuing.
 
 - [ ] **Step 2: The admin placeholder glyphs.** Per the glyph law (`-` default; the one real-word cell):
 
-`format.ts` (lines 6, 22, 33, 39: `if (iso === null) return '—';` / `if (value === null) return '—';` ×3): every `return '—';` token becomes `return '-';` (4 sites).
+`format.ts` (lines 6, 22, 33, 39: `if (iso === null) return '\u2014';` / `if (value === null) return '\u2014';` ×3): every `return '\u2014';` token becomes `return '-';` (4 sites).
 
-`storage-media.tsx` (lines 33, 54: the ternary consequents `? '—'`): each becomes `? '-'`.
+`storage-media.tsx` (lines 33, 54: the ternary consequents `? '\u2014'`): each becomes `? '-'`.
 
 `users-tab.tsx`:
 - line 93 JSDoc + line 95 return, moved together. Before:
@@ -368,7 +368,7 @@ Expected: hits only in the two not-yet-edited pin files (`submissions-state.test
 /** The UA string trims to 48 chars + ellipsis; a missing one renders the em-dash. */
 function userAgentLine(userAgent: string | null): string {
   if (userAgent === null || userAgent === '') {
-    return '—';
+    return '\u2014';
   }
 ```
 After:
@@ -379,29 +379,29 @@ function userAgentLine(userAgent: string | null): string {
     return '-';
   }
 ```
-- line 480 (the self-row actions cell): `<span className='text-muted-foreground'>—</span>` → `<span className='text-muted-foreground'>-</span>`
-- line 579: `{session.ipAddress ?? '—'}` → `{session.ipAddress ?? '-'}`
+- line 480 (the self-row actions cell): `<span className='text-muted-foreground'>\u2014</span>` → `<span className='text-muted-foreground'>-</span>`
+- line 579: `{session.ipAddress ?? '\u2014'}` → `{session.ipAddress ?? '-'}`
 
-`audit-log-screen.tsx:253`: `{row.summary ?? <span className='text-muted-foreground'>—</span>}` → `{row.summary ?? <span className='text-muted-foreground'>-</span>}`
+`audit-log-screen.tsx:253`: `{row.summary ?? <span className='text-muted-foreground'>\u2014</span>}` → `{row.summary ?? <span className='text-muted-foreground'>-</span>}`
 
 `branches-screen.tsx:551` (the real-word exception). Before:
 ```tsx
-                              <span className='text-muted-foreground'>—</span>
+                              <span className='text-muted-foreground'>\u2014</span>
 ```
 After:
 ```tsx
                               <span className='text-muted-foreground'>By appointment</span>
 ```
 
-`package-editor.tsx:203`: `?? '—'}` → `?? '-'}` (the print-size code fallback).
+`package-editor.tsx:203`: `?? '\u2014'}` → `?? '-'}` (the print-size code fallback).
 
-`relation-badges.tsx:18`: `return <span className='text-muted-foreground'>—</span>;` → `return <span className='text-muted-foreground'>-</span>;`
+`relation-badges.tsx:18`: `return <span className='text-muted-foreground'>\u2014</span>;` → `return <span className='text-muted-foreground'>-</span>;`
 
 - [ ] **Step 3: The admin pins.** In `submissions-state.test.ts` (line 70, quoting the min-quote constant):
 
 Before:
 ```ts
-      'Tell us a little more — at least 20 characters.',
+      'Tell us a little more \u2014 at least 20 characters.',
 ```
 
 After:
@@ -414,7 +414,7 @@ In `notification-state.test.ts` (lines 84-85, quoting the rejection description)
 Before:
 ```ts
       description:
-        'The submission stays on record as rejected — nothing publishes, and the sender is never told.',
+        'The submission stays on record as rejected \u2014 nothing publishes, and the sender is never told.',
 ```
 
 After:
@@ -436,7 +436,7 @@ Expected: admin 34 files / 364 passed (floors unmoved), typecheck green, biome c
 
 ---
 
-## Task 3 — the api: visitor and staff copy, the email template, the pins, the echo
+## Task 3, the api: visitor and staff copy, the email template, the pins, the echo
 
 The api's four product-facing strings: the public rate-limit message, the confirmation email's subject and body sentence (the only visitor-emailed copy in the repo), and the media commit's 409 detail. Their pins (api suites) and the verify-script echo move in lockstep. The api's developer-facing guard strings (`auth.ts:65`, `db.ts:37`, `media.ts:54`, `audit.ts:47`) stay for Task 4's fix mode + fix-up per the method law.
 
@@ -455,15 +455,15 @@ The api's four product-facing strings: the public rate-limit message, the confir
 
 | Site | Before (verbatim) | After (verbatim) |
 | --- | --- | --- |
-| `testimonial-submissions.ts:33` | `You're sending too fast — please wait a minute and try again.` | `You're sending too fast; please wait a minute and try again.` |
-| `confirmation-email.ts:87` (the body sentence inside the template) | `is scheduled for ${when} — please keep an eye on this email for any changes.` | `is scheduled for ${when}. Please keep an eye on this email for any changes.` |
-| `confirmation-email.ts:98` (the subject template) | `` `Booking scheduled: ${input.offeringName} — ${when}` `` | `` `Booking scheduled: ${input.offeringName}, ${when}` `` |
-| `media.ts:137` and `media.ts:176` (same string ×2) | `Upload not found — the PUT may have failed, expired, or been already committed.` | `Upload not found: the PUT may have failed, expired, or been already committed.` |
+| `testimonial-submissions.ts:33` | `You're sending too fast \u2014 please wait a minute and try again.` | `You're sending too fast; please wait a minute and try again.` |
+| `confirmation-email.ts:87` (the body sentence inside the template) | `is scheduled for ${when} \u2014 please keep an eye on this email for any changes.` | `is scheduled for ${when}. Please keep an eye on this email for any changes.` |
+| `confirmation-email.ts:98` (the subject template) | `` `Booking scheduled: ${input.offeringName} \u2014 ${when}` `` | `` `Booking scheduled: ${input.offeringName}, ${when}` `` |
+| `media.ts:137` and `media.ts:176` (same string ×2) | `Upload not found \u2014 the PUT may have failed, expired, or been already committed.` | `Upload not found: the PUT may have failed, expired, or been already committed.` |
 
 - [ ] **Step 1: The four strings.** Apply the table (the email body edit touches only the sentence fragment inside the `<p>`; the surrounding template is untouched). Verify:
 
 ```bash
-git grep -n 'fast — please\|} — please keep\|} — \${when}\|not found — the PUT\|Package — \|PHT) — please' -- apps/api apps/landing/scripts
+git grep -n 'fast '$'\u2014'' please\|} '$'\u2014'' please keep\|} '$'\u2014'' \${when}\|not found '$'\u2014'' the PUT\|Package '$'\u2014'' \|PHT) '$'\u2014'' please' -- apps/api apps/landing/scripts
 ```
 
 Expected: hits only in the not-yet-edited pin/echo files (`testimonial-submissions.test.ts:93`, `confirmation-email.test.ts:43,53`, `appointments.test.ts:727`, `admin-packages.test.ts:556`, `confirmation-emails.mjs:111`), which Steps 2-3 update. Any other hit is a missed copy site: add it to the table and apply the editorial law before continuing.
@@ -472,7 +472,7 @@ Expected: hits only in the not-yet-edited pin/echo files (`testimonial-submissio
 
 Before:
 ```ts
-      error: "You're sending too fast — please wait a minute and try again.",
+      error: "You're sending too fast \u2014 please wait a minute and try again.",
 ```
 
 After:
@@ -485,7 +485,7 @@ In `confirmation-email.test.ts` (lines 42-44, the exact subject; lines 52-54, th
 Before:
 ```ts
     expect(buildConfirmationEmail(base()).subject).toBe(
-      'Booking scheduled: Combined Package — Dec 25, 2026, 9:30 AM (PHT)'
+      'Booking scheduled: Combined Package \u2014 Dec 25, 2026, 9:30 AM (PHT)'
     );
 ```
 
@@ -499,7 +499,7 @@ After:
 Before:
 ```ts
     expect(html).toContain(
-      'Your Combined Package at Calamba Branch is scheduled for Dec 25, 2026, 9:30 AM (PHT) — please keep an eye on this email for any changes.'
+      'Your Combined Package at Calamba Branch is scheduled for Dec 25, 2026, 9:30 AM (PHT) \u2014 please keep an eye on this email for any changes.'
     );
 ```
 
@@ -514,7 +514,7 @@ In `appointments.test.ts` (line 727, the subject-prefix matcher):
 
 Before:
 ```ts
-        subject: expect.stringContaining('Booking scheduled: Combined Package — '),
+        subject: expect.stringContaining('Booking scheduled: Combined Package \u2014 '),
 ```
 
 After:
@@ -527,7 +527,7 @@ In `admin-packages.test.ts` (lines 555-557):
 Before:
 ```ts
     expect(body.error).toBe(
-      'Upload not found — the PUT may have failed, expired, or been already committed.'
+      'Upload not found \u2014 the PUT may have failed, expired, or been already committed.'
     );
 ```
 
@@ -542,7 +542,7 @@ After:
 
 Before:
 ```js
-      subject: `Booking scheduled: ${offeringName} — ${when}`,
+      subject: `Booking scheduled: ${offeringName} \u2014 ${when}`,
 ```
 
 After:
@@ -563,7 +563,7 @@ Expected: api 34 files / 482 passed + 3 skipped (floors unmoved), typecheck gree
 
 ---
 
-## Task 4 — the mechanical sweep + the fix-up pass
+## Task 4, the mechanical sweep + the fix-up pass
 
 Tasks 1-3 removed every product copy dash, so fix mode's comma can only land on comments, dev-facing strings, and test titles. The hand classes it deliberately leaves get the fix-up pass until the scoped check is green.
 
@@ -571,9 +571,9 @@ Tasks 1-3 removed every product copy dash, so fix mode's comma can only land on 
 
 **Interfaces:**
 - Consumes: Tasks 1-3's hand rewrites; the #349 tool unchanged.
-- Produces: `node scripts/em-dash-sweep.mjs check apps` exit 0 — this ticket's acceptance verdict, and the same command #354 wires repo-wide once every sweep lands.
+- Produces: `node scripts/em-dash-sweep.mjs check apps` exit 0: this ticket's acceptance verdict, and the same command #354 wires repo-wide once every sweep lands.
 
-**Reconciliation ledger (from the 2026-11-23 census, 2271 total):** 2133 spaced occurrences (of which 3 are the double-space sites), 109 line-end lines, 25 quoted `'—'` tokens (18 code + 7 comment quotes), 4 `<span>—</span>` children. Tasks 1-3 hand-removed 53 spaced dashes (52 copy strings + 1 JSDoc line cleaned early in Task 1); Tasks 1-2 replaced 25 glyph tokens (18 code quotes + 4 spans + 3 comment quotes). Expected fix-mode result: **≈2080 replacements across ≈290 files**, then the leftover list (exit 1 is the contract, not a failure) naming the 109 line-end lines, the ` , `-class artifacts, and the 4 remaining comment glyph-quotes. Reconciliation law: fix-mode replacements + the 53 hand-removed spaced dashes + the 25 Task-1/2 glyph tokens + the 109 line-end lines + the 4 remaining comment quotes must account for all 2271 census occurrences (the 3 double-space sites ride inside the fix count). A big gap means the census drifted: reconcile before continuing.
+**Reconciliation ledger (from the 2026-11-23 census, 2271 total):** 2133 spaced occurrences (of which 3 are the double-space sites), 109 line-end lines, 25 quoted `'\u2014'` tokens (18 code + 7 comment quotes), 4 `<span>\u2014</span>` children. Tasks 1-3 hand-removed 53 spaced dashes (52 copy strings + 1 JSDoc line cleaned early in Task 1); Tasks 1-2 replaced 25 glyph tokens (18 code quotes + 4 spans + 3 comment quotes). Expected fix-mode result: **≈2080 replacements across ≈290 files**, then the leftover list (exit 1 is the contract, not a failure) naming the 109 line-end lines, the ` , `-class artifacts, and the 4 remaining comment glyph-quotes. Reconciliation law: fix-mode replacements + the 53 hand-removed spaced dashes + the 25 Task-1/2 glyph tokens + the 109 line-end lines + the 4 remaining comment quotes must account for all 2271 census occurrences (the 3 double-space sites ride inside the fix count). A big gap means the census drifted: reconcile before continuing.
 
 - [ ] **Step 1: Run the batch.** From the repo root:
 
@@ -585,7 +585,7 @@ Expected: per-file `fixed N:` lines totalling ≈2080, then the leftover list an
 
 - [ ] **Step 2: Artifact greps + fix-ups, in order.**
 
-(a) Comment-opener artifacts (`// — foo` / `* — foo` / `/* — foo` headers comma-ized):
+(a) Comment-opener artifacts (`// \u2014 foo` / `* \u2014 foo` / `/* \u2014 foo` headers comma-ized):
 
 ```bash
 git grep -nE '^//, |^\s*\*, |/\*, ' -- apps
@@ -624,14 +624,14 @@ After (drop the decoration; plain prose continuation):
 (c) Line-end dashes (109 lines):
 
 ```bash
-git grep -nE '—$' -- apps
+git grep -nE ''$'\u2014''$' -- apps
 ```
 
 Fix each by merging with its continuation line, splitting with a period/colon, or a semicolon, per the editorial law. Worked examples. `apps/admin/src/components/addons/addons-screen.tsx:171`:
 
 Before:
 ```ts
-  // async Save contract (#218) closes the shell ONLY on a resolved-true —
+  // async Save contract (#218) closes the shell ONLY on a resolved-true \u2014
 ```
 After (merged with the continuation):
 ```ts
@@ -642,7 +642,7 @@ After (merged with the continuation):
 
 Before:
 ```ts
-  // pages whose own loaders are healthy never inherit a chrome failure —
+  // pages whose own loaders are healthy never inherit a chrome failure \u2014
 ```
 After:
 ```ts
@@ -652,7 +652,7 @@ After:
 (d) The remaining comment glyph-quotes (4 of the census's 7; Tasks 1-2 updated 3):
 
 ```bash
-git grep -n "'—'" -- apps
+git grep -n "'"$'\u2014'"'" -- apps
 ```
 
 Expected: only comment/JSDoc quotes remain. Each quotes the OLD placeholder: update it to quote the spot's NEW placeholder (`'-'`, or the real word) so the comment describes what the code renders. (If a hit is code, not a comment, it is a missed Task 1-2 glyph: apply the glyph law here instead.)
@@ -674,7 +674,7 @@ Expected: only comment/JSDoc quotes remain. Each quotes the OLD placeholder: upd
 | `booking-e2e.mjs:36` | `E2E verification booking, safe to discard.` | `E2E verification booking: safe to discard.` |
 | `cms-reflection.mjs:116` | `no active attire in the live catalog, cannot build the scratch inclusion` | `no active attire in the live catalog: cannot build the scratch inclusion` |
 
-Also apply the colon upgrade anywhere else the diff shows a string literal whose comma splices (the diff skim in Step 4 catches stragglers). Test titles take the mechanical comma unless it splices (`booking.test.ts:391` `...totalCents — never a ₱0 stand-in` → `...totalCents, never a ₱0 stand-in` reads correctly as-is).
+Also apply the colon upgrade anywhere else the diff shows a string literal whose comma splices (the diff skim in Step 4 catches stragglers). Test titles take the mechanical comma unless it splices (`booking.test.ts:391` `...totalCents \u2014 never a ₱0 stand-in` → `...totalCents, never a ₱0 stand-in` reads correctly as-is).
 
 - [ ] **Step 3: The scoped check is green.**
 
@@ -715,7 +715,7 @@ Expected: api 34 files / 482 passed + 3 skipped; landing 19 files / 152; admin 3
 
 ---
 
-## Task 5 — the full gate + the records + the PR
+## Task 5, the full gate + the records + the PR
 
 **Files:**
 - Modify: `docs/progress.md` (one entry, em-dash-free prose)
@@ -782,5 +782,5 @@ The PR body carries the owner flag verbatim; #350 closes on merge per the house 
 - Counts re-derived from live probes, not memory: 2271 occurrences / 333 files (git ls-files + grep, 2026-11-23); class split 2133 spaced (incl. 3 double-space) + 109 line-end + 25 quoted glyphs + 4 spans = 2271; 53 hand-removed spaced (52 copy + 1 JSDoc) + 25 Task-1/2 glyph tokens + ≈2080 fix replacements + 109 + 4 = 2271; en dashes 23 across 17 files; floors live-run at plan time in the worktree (landing 19/152, admin 34/364, types 18/197, api-client 5/45, db 4/30 with-var, api 482 passed + 3 skipped with-var; the api without-var boot failure was observed, hence the pre-flight's with-var law).
 - Boundary check: no test mocks added or changed; every pin edit quotes the constant's real value through its real assertion (`toEqual`/`toBe`/`toContain`/`stringContaining` as found in the tree); the two verify-script checks that read changed copy are dispositioned explicitly (the booking-wizard fragment survives; the content-pages aria-labels are untouched).
 - The unanswered-at-plan-time owner ratification is disclosed in three places (Global Constraints, the progress entry, the PR body) rather than silently assumed, per the #349 precedent.
-- Post-append amendments: (1) the format heal is the three apps' scoped `fix` scripts, not the blanket `pnpm fix` (#349's Task-4 shape), inheriting the #353 plan's ruling that root biome's write pass auto-fixes pre-existing `apps/admin` findings — the sweep diff stays sweep-only; (2) the Global Constraints' plan-file disposition line was rewritten after siblings #352/#353 EXECUTED+MERGED (`b46108b`, `62eb630`) mid-writing: the plan file is the one expected dash-carrying docs file at merge time, sweepable per #352's landed wholesale interpretation or scoped out at #354 — flagged in the PR body, not resolved unilaterally here; (3) Task 5 gains the merge-main-first reconciliation and the progress.md append-order care.
+- Post-append amendments: (1) the format heal is the three apps' scoped `fix` scripts, not the blanket `pnpm fix` (#349's Task-4 shape), inheriting the #353 plan's ruling that root biome's write pass auto-fixes pre-existing `apps/admin` findings. The sweep diff stays sweep-only; (2) the Global Constraints' plan-file disposition line was rewritten after siblings #352/#353 EXECUTED+MERGED (`b46108b`, `62eb630`) mid-writing: the plan file is the one expected dash-carrying docs file at merge time, sweepable per #352's landed wholesale interpretation or scoped out at #354, flagged in the PR body, not resolved unilaterally here; (3) Task 5 gains the merge-main-first reconciliation and the progress.md append-order care.
 - Scope-fence reconciliation: the "both apps" vs `apps/api` wording conflict is recorded in Branch law with the four facts that settle it (the #349 fence, the census arithmetic, the absence of another api ticket, the AC's own api clause).

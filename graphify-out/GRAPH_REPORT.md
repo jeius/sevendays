@@ -1,17 +1,17 @@
-# Graph Report - em-dash-sweep-apps  (2026-11-28)
+# Graph Report - em-dash-ci-gate  (2026-12-12)
 
 ## Corpus Check
-- 1055 files · ~1,778,674 words
+- 1059 files · ~1,784,875 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 72 file(s) not represented in the graph (top: .csv 53, (none) 9, .example 5)
 
 ## Summary
-- 10409 nodes · 19989 edges · 620 communities (559 shown, 61 thin omitted)
-- Extraction: 87% EXTRACTED · 13% INFERRED · 0% AMBIGUOUS · INFERRED: 2689 edges (avg confidence: 0.94)
+- 10453 nodes · 20026 edges · 608 communities (545 shown, 63 thin omitted)
+- Extraction: 87% EXTRACTED · 13% INFERRED · 0% AMBIGUOUS · INFERRED: 2694 edges (avg confidence: 0.94)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `211e2518`
+- Built from commit: `820c5c8a`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -31,7 +31,7 @@
 - packages/config package.json scripts
 - scripts
 - packages/types package.json
-- The ship-provisioning runbook (#191) Implementation Plan
+- fetch-background.py
 - landing/src/routeTree.gen.ts
 - appointment-read.ts
 - Shared TS config: base.json
@@ -97,7 +97,7 @@
 - postgres
 - book.tsx
 - cms-reflection.mjs
-- Implementation Decisions
+- testimonial-submission.ts
 - admin/vite.config.ts
 - sidebar.tsx
 - typescript/base.json
@@ -121,13 +121,13 @@
 - ui-styling: Tailwind utilities reference
 - design-system: slide search core
 - brand: guidelines starter template
-- test_core.py
+- design_system.py
 - @tanstack/react-start
 - design skill docs
-- cip/core.py
+- csv
 - ui-styling: canvas design system
 - organization-best-practices skill
-- lib/auth.ts
+- Pre-handover Polish Round Spec
 - $type
 - ui-ux-pro-max: prerequisites
 - packages/api-client package.json
@@ -150,8 +150,8 @@
 - preload-manual: Use Manual Preloading Strategically
 - search-middleware: Use Search Param Middleware
 - ui-styling: shadcn accessibility
+- TestDomainDetection
 - requireSession
-- session-cache.test.ts
 - design-system: HTML token validator
 - ssr-selective: Apply Selective SSR When Beneficial
 - M9 — Admin Notifications & Search Spec
@@ -162,13 +162,13 @@
 - err-retry-config: Configure Retry Logic Appropriately
 - mut-error-handling: Handle Mutation Errors Gracefully
 - mut-loading-states: Use isPending for Mutation Loading States
-- audit.functions.ts
+- TestSearchDomains
 - brand: asset approval checklist
 - design: logo prompt engineering
 - Two-factor auth best practices skill
 - brand: color palette management
 - design: CIP deliverable guide
-- design: logo search scripts
+- err-not-found: Handle Not-Found Routes Properly
 - design-system: states & variants
 - perf-notify-change-props: Limit Re-renders with notifyOnChangeProps
 - ui-styling skill overview
@@ -189,7 +189,7 @@
 - ctx-before-load: Extend Context in beforeLoad
 - ADR-0004: API verifies BetterAuth sessions via shared tables, not cookies
 - design: routing by task type
-- design-system: slide generator
+- featured.test.ts
 - ctx-dependency-injection: Use Context for Dependency Injection
 - ui-styling: shadcn theming
 - TestTailwindConfigGenerator
@@ -202,7 +202,7 @@
 - design: logo types & style guide
 - pnpm CI/CD Setup
 - pnpm: patches
-- Roadmap
+- Verified pre-plan facts (probed against the real toolchain 2026-09-05)
 - Root AGENTS.md conventions
 - brand: consistency checklist
 - design: CIP mockup prompts
@@ -219,7 +219,7 @@
 - tanstack-query: quick reference
 - tanstack-router: quick reference
 - tanstack-start: quick reference
-- ADR-0005: Hourly slot grid with per-slot capacity for booking availability
+- File Structure
 - ShadcnInstaller
 - 50
 - vitest/SKILL.md
@@ -251,13 +251,13 @@
 - preload-stale-time: Configure Preload Stale Time
 - .test_full_configuration_typescript
 - testimonial.ts
-- sheet.tsx
+- shared.tsx
 - Commands
 - vitest: lifecycle hooks
 - Snapshot Testing
 - Domain: Appointment context
 - admin README: production build
-- Branch
+- StudioServiceWithBranches
 - Progress log & DB topology ADRs
 - Catalog docs: packages
 - Plan: M1.2 constraints
@@ -273,7 +273,7 @@
 - slides: layout patterns
 - deploy-adapters: Choose Appropriate Deployment Adapter
 - search-defaults: Provide Sensible Defaults for Search Params
-- Seed the v1 branch — the one filter-repo pass (booking-free artifact line) (#80) Implementation Plan
+- landing/src/instrument.ts
 - vitest: concurrency
 - ADR template & domain-docs guide
 - ADR-0008: Integration tests against real Postgres
@@ -311,7 +311,7 @@
 - ui-styling: tailwind config gen tests
 - Plan: M2 E2E verification facts
 - Plan: M1.5 file structure
-- testimonial-submission.ts
+- testimonial-form.ts
 - brand: visual identity
 - brand: context injection script
 - design: CIP style guide
@@ -323,7 +323,7 @@
 - tanstack-query rule: placeholder data
 - tanstack-query rule: infinite page params
 - tanstack-query rule: select transform
-- err-server-errors: Handle Server Function Errors
+- ship-content-carry.mjs
 - tanstack-router rule: ensureQueryData
 - tanstack-router rule: parallel loading
 - tanstack-router rule: Link component
@@ -368,8 +368,8 @@
 - Spec: acquisition/error seam
 - Plan: M1.1 constraints
 - Plan: frame grouping & attire
-- Global Constraints
-- Plan: M2 preflight-5 facts
+- File Structure
+- backfill-positions.mjs
 - brand: tokens sync script
 - css
 - tanstack-integration rule: QueryClient context
@@ -427,16 +427,16 @@
 - button
 - inf-loading-guards: Check isFetchingNextPage Before Fetching More
 - zod@^4.5.1
-- TestNativeDesktopStackFreshness
+- probe-pooler-transaction.mjs
 - api-client biome.json
 - hasExactlyOneAppointmentOffering
-- TestStyleTaxonomy
+- verify-appointment-row.d.mts
 - inf-max-pages: Consider maxPages for Large Datasets
 - mut-rollback-context: Provide Rollback Context from onMutate
 - perf-placeholder-data: Use placeholderData for Instant UI
 - perf-structural-sharing: Leverage Structural Sharing
 - Building For Production
-- Global Constraints
+- @hono/zod-validator@^0.4.0
 - Plan: #353 (Handover polish: sweep the author-written root files)
 - dependencies
 - studio-service.ts
@@ -447,19 +447,14 @@
 - slides: create guide
 - pf-route-prefetch: Prefetch Data During Route Transitions
 - ssr-client-per-request: Create QueryClient Per Request
-- AppType
-- Milestone 4 — Admin Auth (v1-track) (spec)
+- File Structure
+- @sevendays/db@workspace:*
 - submissions-tab.tsx
-- Global Constraints
-- Global Constraints
+- @sevendays/types@workspace:*
 - logo/search.py
 - @fontsource-variable/figtree@^5.3.0
-- ADR-0027: Session-verify amortization — both halves, the ruled 60 s bound
-- File Structure
 - print-size.ts
 - .validate_config
-- Task 2: The api pins, the cover-commit media_failure, the actorId length, the corrected comment
-- save
 - posthog-js@^1.422.5
 - vitest: generation notes
 - ADR-0012: exactly-one booked offering
@@ -477,7 +472,7 @@
 - shadcn@^4.21.0
 - tailwindcss@^4.3.3
 - @tanstack/react-devtools@latest
-- unwrap.ts
+- unwrap
 - @tanstack/react-query@^5.102.8
 - Verify script: confirmation emails
 - ssr-stale-time-server: Set Higher staleTime on Server
@@ -485,7 +480,7 @@
 - App READMEs (admin & landing)
 - ADR-0013: one appointments table
 - tw-animate-css@^1.4.0
-- ADR-0014: email send topology
+- appointments.test.ts
 - Plan: #80 seed v1 branch
 - Global Constraints
 - zod@^4.5.1
@@ -495,28 +490,26 @@
 - v1 export audit script
 - package-editor.tsx
 - scripts
-- Plan: #78 export audit file structure
+- bookableBranchNames
 - global-search.ts
 - Ledger
 - studio-services-screen.tsx
 - ADR-0017: Shared UI package — the shadcn monorepo pattern
 - Plan: #82 pick discipline
 - radius
-- about.tsx
+- buttonVariants
 - CreateAppointmentArgs
 - notFound
 - Phase A — the dedicated stack (no client dependency)
-- v1 triage classifier script
 - @sevendays/types@workspace:*
 - metrics.functions.ts
 - cf.ts
-- M5 Prototype: Admin CMS Compositions (wayfinder #131) Implementation Plan
-- createApiClient
+- Global Constraints
 - design-tokens-starter.json
 - Global Constraints
 - ADR-0018: Two-role staff model — the admin gate stays owner-held
 - badRequest
-- Plan: #334 — Service covers: teaser variant pass + owner reaction
+- landing/src/routes/__root.tsx
 - connect
 - ref_tanstack_react_router
 - Plan: #341 — Image viewer: teaser variant pass + owner reaction
@@ -526,16 +519,13 @@
 - mock-api.ts
 - src/media.ts
 - admin/src/lib/api.server.ts
-- shared.tsx
-- admin/src/lib/nav.ts
+- Global Constraints
 - read-cache.test.ts
-- Staff provisioning & password reset (v1)
 - Global Constraints
 - ADR-0022: Standalone Playwright as the browser-E2E and visual-regression foundation
-- admin-studio-services.ts
 - ADR-0023: The observability data path — admin server functions own the analytics queries
 - Plan: #338 — Create-button polish: teaser variant pass + owner reaction
-- ref_zod
+- types/src/index.ts
 - load-deferred-data: Split Critical and Non-Critical Data
 - Global Constraints
 - r2.ts
@@ -550,7 +540,6 @@
 - ship-media-copy.mjs
 - ADR-0021: Reset emails — a second email class over the API's Resend seam, via the service binding
 - measure-theme-pairs.mjs
-- File Structure
 - admin-entities.ts
 - probes.ts
 - @sevendays/db
@@ -561,7 +550,7 @@
 - org-route-tree-structure: Follow Hierarchical Route Tree Patterns
 - chart.tsx
 - pino
-- e2e — the browser-test foundation (ADR-0022, M6 #189)
+- README.md
 - admin/src/vite-env.d.ts
 - landing/src/vite-env.d.ts
 - Global Constraints
@@ -591,11 +580,11 @@
 - ADR-0025: Read-through edge cache on the API's public catalog reads
 - Plan: #337 — Create-button polish: Plus on every CMS create action + the New service rename
 - Global Constraints
-- Plan: #248 — Post-flight T8: branch Maps button (nullable coordinates, manual admin input, new-tab pin)
+- Plan: #248, Post-flight T8: branch Maps button (nullable coordinates, manual admin input, new-tab pin)
 - card
 - admin/src/router.tsx
 - ADR-0026: Region placement of the api worker — the SIN hint
-- users-tab.tsx
+- users-state.ts
 - Global Constraints
 - split-critical-path: Keep Critical Config in Main Route File
 - Create Button Polish Spec
@@ -621,7 +610,6 @@
 - @tanstack/react-devtools@latest
 - @tanstack/react-query@^5.102.8
 - @tanstack/react-router@latest
-- stub-screen.tsx
 - linter
 - lucide-react@^1.37.0
 
@@ -638,16 +626,16 @@
 10. `TestimonialsScreen()` - 58 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `Content pass — what never enters `v1` even on a v1-path` --references--> `createAppointment()`  [INFERRED]
+- `Global Constraints` --references--> `RejectionReason`  [INFERRED]
+  docs/superpowers/plans/2026-09-08-m2-03-service-path-intake.md → apps/landing/src/lib/booking.ts
+- `Task 5: /about, skeleton polish, slots intact` --references--> `AboutPage()`  [INFERRED]
+  docs/superpowers/plans/2026-09-15-98-landing-surfaces-both-variants.md → apps/landing/src/routes/about.tsx
+- `Content pass: what never enters `v1` even on a v1-path` --references--> `createAppointment()`  [INFERRED]
   docs/agents/v1-picks.md → apps/api/src/services/appointments.ts
-- `Task 3: Adopt the builders in the API test fixtures` --references--> `printSize()`  [INFERRED]
-  docs/superpowers/plans/2026-09-04-catalog-row-shaping-module.md → apps/admin/src/lib/package-expanded-row.test.ts
-- `Verified pre-plan facts (probed against the real toolchain 2026-09-04)` --references--> `validatedQuery()`  [INFERRED]
-  docs/superpowers/plans/2026-09-04-m2-preflight-2-api-client.md → apps/api/src/services/validator.ts
-- `Global Constraints` --references--> `unwrap()`  [INFERRED]
-  docs/superpowers/plans/2026-09-05-m2-preflight-4-admin-query-ssr.md → packages/api-client/src/unwrap.ts
-- `Task 2: Consolidated end-to-end re-verification pass (landing + admin)` --references--> `createApiClient()`  [INFERRED]
-  docs/superpowers/plans/2026-09-05-m2-preflight-5-closeout.md → packages/api-client/src/index.ts
+- `Ledger` --references--> `AuditTx`  [INFERRED]
+  docs/agents/v1-picks.md → apps/api/src/services/audit.ts
+- `Testing Decisions` --references--> `ApiClientError`  [INFERRED]
+  docs/specs/2026-09-07-m2-booking-flow-spec.md → packages/api-client/src/error.ts
 
 ## Import Cycles
 - None detected.
@@ -663,11 +651,11 @@
 - **Toolchain Consolidation (TS 6 pin, Biome tiers, Vitest per-workspace)** — docs_adr_0001_typescript_6_pin_and_biome_adoption_doc, docs_adr_0002_tiered_biome_configs_doc, docs_adr_0003_vitest_4_per_workspace_configs_doc, docs_tech_stack_doc, docs_progress_doc [INFERRED 0.85]
 - **Sevendays ADR Series (ADR-0000 template through ADR-0011)** — docs_adr_0000_template_doc, docs_adr_0001_typescript_6_pin_and_biome_adoption_doc, docs_adr_0002_tiered_biome_configs_doc, docs_adr_0003_vitest_4_per_workspace_configs_doc, docs_adr_0004_betterauth_shared_tables_token_verification_adr_0004_api_verifies_betterauth_sessions_via_shared_tables_not_cookies, docs_adr_0005_hourly_slot_grid_capacity_doc, docs_adr_0006_shared_api_client_hono_rpc_doc, docs_adr_0007_database_connection_topology_doc, docs_adr_0008_integration_tests_vs_real_postgres_adr_0008_integration_tests_against_real_postgres, docs_adr_0009_normalized_catalog_lookups_doc, docs_adr_0010_url_path_versioning_adr_0010_url_path_versioning, docs_adr_0011_per_request_db_client_adr_0011_per_request_database_client [INFERRED 0.95]
 
-## Communities (620 total, 61 thin omitted)
+## Communities (608 total, 63 thin omitted)
 
 ### Community 0 - "Sevendays Service Catalog"
-Cohesion: 0.17
-Nodes (16): ADR-0009: Normalized catalog lookups for Print sizes, Attires, and Inclusions, Alternatives Considered, Attire Junction (package_inclusion_attires), Consequences, Context, Decision, ADR-0009: Normalized catalog lookups for Print sizes, Attires, Inclusions, Frames Table (+8 more)
+Cohesion: 0.14
+Nodes (19): Real-Postgres Integration Tests, ADR-0009: Normalized catalog lookups for Print sizes, Attires, and Inclusions, Alternatives Considered, Attire Junction (package_inclusion_attires), Consequences, Context, Decision, ADR-0009: Normalized catalog lookups for Print sizes, Attires, Inclusions (+11 more)
 
 ### Community 1 - "with"
 Cohesion: 0.05
@@ -698,8 +686,8 @@ Cohesion: 0.14
 Nodes (19): devDependencies, @cloudflare/workers-types@^5, postgres@^3.4.9, @sevendays/config@workspace:*, @types/node@^26.4.0, typescript@^6.0.3, vitest@^4.1.11, wrangler@^4.127.1 (+11 more)
 
 ### Community 8 - "admin/src/routeTree.gen.ts"
-Cohesion: 0.05
-Nodes (40): Route, Route, Route, Route, Route, Route, Route, ApiAdminGalleryPhotosIdThumbRoute (+32 more)
+Cohesion: 0.04
+Nodes (49): StubScreen(), StubScreenProps, getRouter(), @tanstack/react-router, Register, Route, Route, Route (+41 more)
 
 ### Community 9 - "dependencies"
 Cohesion: 0.06
@@ -711,7 +699,7 @@ Nodes (28): dependencies, class-variance-authority@^0.7.1, cn@^0.3.0, dotenv-cli
 
 ### Community 11 - "ref_vitest"
 Cohesion: 0.05
-Nodes (83): app, ADR-0006, ADR-0016, v1, db, url, authed(), bearer() (+75 more)
+Nodes (78): app, ADR-0006, ADR-0016, db, url, authed(), bearer(), db (+70 more)
 
 ### Community 12 - "packages/config package.json scripts"
 Cohesion: 0.06
@@ -725,13 +713,13 @@ Nodes (17): scripts, build, build:packages, check, clean, dev, em-dash, fix (+9 
 Cohesion: 0.08
 Nodes (29): devDependencies, @sevendays/config@workspace:*, @types/node@^26.4.0, typescript@^6.0.3, vitest@^4.1.11, zod@^4.5.1, exports, @sevendays/config (+21 more)
 
-### Community 15 - "The ship-provisioning runbook (#191) Implementation Plan"
-Cohesion: 0.29
-Nodes (6): Recon state this plan starts from (verified live 2026-10-11, pre-plan), Task 4: The media runbook, fresh-bucket steps + the corrected M6 pointer, Task 5: The docs rotation, Task 6: The PR, the close-out, the v1 pick (expected SPLIT, scripts picked, docs dropped), the ledger row, The ship-provisioning runbook (#191) Implementation Plan, What this runbook does not do
+### Community 15 - "fetch-background.py"
+Cohesion: 0.16
+Nodes (9): generate_css_for_background(), get_background_image(), get_curated_images(), get_overlay_css(), get_pexels_search_url(), load_backgrounds_config(), load_brand_colors(), main() (+1 more)
 
 ### Community 16 - "landing/src/routeTree.gen.ts"
-Cohesion: 0.05
-Nodes (37): PostHogProvider(), PostHogProviderProps, RootDocument(), RouterContext, ErrorComponent(), PostHogProvider(), PostHogProviderProps, siteSettingsQueries (+29 more)
+Cohesion: 0.07
+Nodes (27): ErrorComponent(), getRouter(), @tanstack/react-router, Register, Route, Route, Route, AboutRoute (+19 more)
 
 ### Community 17 - "appointment-read.ts"
 Cohesion: 0.24
@@ -774,12 +762,12 @@ Cohesion: 0.12
 Nodes (15): compilerOptions, declaration, declarationMap, noEmit, outDir, rootDir, exclude, extends (+7 more)
 
 ### Community 27 - "package.ts"
-Cohesion: 0.09
-Nodes (27): Task 5: packages/types, the atomic package-save payload + the canonical read shape, frameSchema, PackageFrame, PackageInclusion, packageInclusionKindSchema, packageInclusionSchema, ADR-0009, createServicePackageSchema (+19 more)
+Cohesion: 0.08
+Nodes (29): Execution amendments (recorded at close-out, 2026-09-25), frameSchema, PackageFrame, PackageInclusion, packageInclusionKindSchema, packageInclusionSchema, ADR-0009, createServicePackageSchema (+21 more)
 
 ### Community 28 - "ui/package.json"
 Cohesion: 0.06
-Nodes (41): dependencies, @base-ui/react@^1.8.0, class-variance-authority@^0.7.1, cn@^0.3.0, lucide-react@^1.37.0, next-themes@^0.4.6, sonner@^2.0.8, devDependencies (+33 more)
+Nodes (39): dependencies, @base-ui/react@^1.8.0, class-variance-authority@^0.7.1, cn@^0.3.0, lucide-react@^1.37.0, sonner@^2.0.8, devDependencies, react@^19.2.0 (+31 more)
 
 ### Community 29 - "Biome base: formatter"
 Cohesion: 0.14
@@ -790,8 +778,8 @@ Cohesion: 0.12
 Nodes (15): jsxQuoteStyle, javascript, formatter, linter, rules, useSortedClasses, noBarrelFile, noNamespaceImport (+7 more)
 
 ### Community 31 - "createAuth"
-Cohesion: 0.23
-Nodes (18): handleCreateSave(), createAuth(), banAdminUser, createAdminUser, fetchAdminUsers, fetchAdminUserSessions, listSummaries(), pluginErrorToResult() (+10 more)
+Cohesion: 0.11
+Nodes (26): handleCreateSave(), auth, ADR-0011, ADR-0027, createAuth(), ensureSession, ADR-0011, ADR-0011 (+18 more)
 
 ### Community 32 - "compilerOptions"
 Cohesion: 0.29
@@ -854,8 +842,8 @@ Cohesion: 0.29
 Nodes (6): extends, files, includes, @sevendays/config/biome/base, @sevendays/config/biome/node, root
 
 ### Community 47 - "lookups-screen.tsx"
-Cohesion: 0.04
-Nodes (97): editButton(), handleEditorSave(), openCreate(), openEdit(), handleEditorSave(), openCreate(), openAttireEdit(), openSizeEdit() (+89 more)
+Cohesion: 0.06
+Nodes (65): editButton(), openCreate(), openEdit(), handleEditorSave(), openCreate(), openAttireEdit(), openSizeEdit(), handleEditorSave() (+57 more)
 
 ### Community 48 - "Implementation Decisions"
 Cohesion: 0.14
@@ -878,8 +866,8 @@ Cohesion: 0.53
 Nodes (4): Four-Act Exit Verification Runbook (pre-flight + acts 1-4), M1.5 M1 Exit Verification + Close-Out Implementation Plan, rehearsal-fixture.mjs Compose-Only Rehearsal, GitHub Issue #7 — M1.5 exit verification + close-out
 
 ### Community 53 - "ref_postgres"
-Cohesion: 0.05
-Nodes (27): Task 1: `packages/db`, branches gain the nullable `cover_image_key` + migration 0010, Task 1: `packages/db`, the singleton `site_settings` table + migration 0011, Task 1: `packages/db`, the `testimonial_submissions` table + migration 0012, fail(), failures, pass(), sql, violations() (+19 more)
+Cohesion: 0.13
+Nodes (8): Task 1: `packages/db`, the singleton `site_settings` table + migration 0011, Task 1: `packages/db`, the `testimonial_submissions` table + migration 0012, sql, sql, defaultMigrationsFolder, migrateDatabase(), ADR-0008, loadProbe()
 
 ### Community 54 - "ci.yml"
 Cohesion: 0.14
@@ -898,8 +886,8 @@ Cohesion: 0.33
 Nodes (5): compilerOptions, jsx, jsxImportSource, extends, $schema
 
 ### Community 58 - "check-env.mjs"
-Cohesion: 0.15
-Nodes (7): destinationDir, workspaceDirs, workspaceRoot, dbDir, dbEnvPath, devVarsPath, repoDir
+Cohesion: 0.12
+Nodes (14): destinationDir, workspaceDirs, workspaceRoot, dbDir, dbEnvPath, devVarsPath, repoDir, CLUSTER (+6 more)
 
 ### Community 59 - "attire.ts"
 Cohesion: 0.53
@@ -918,8 +906,8 @@ Cohesion: 0.06
 Nodes (44): read_rows(), TestAccessibilityGuidance, TestChartsTypographyAndIcons, TestCurrentReactGuidance, TestSemanticColors, TestGeneratedCatalogContract, _catalog_date(), _check_app_interface_contract() (+36 more)
 
 ### Community 63 - "ref_vitest"
-Cohesion: 0.12
-Nodes (11): publicTableNames(), BODY, sendMock, ADR-0014, ADR-0021, ADR-0003, Task 2: Derive the truncate table list from the exported schema, Task 1: `packages/db`, the `audit_log` table, migration 0008, live apply (TDD through the truncate pin) (+3 more)
+Cohesion: 0.26
+Nodes (4): ADR-0003, baseConfig, sharedConfig, uiConfig
 
 ### Community 64 - "addon-service.ts"
 Cohesion: 0.53
@@ -930,8 +918,8 @@ Cohesion: 0.24
 Nodes (14): CreateGalleryCategoryInput, createGalleryCategorySchema, createGalleryPhotoSchema, galleryCategoryOrderSchema, galleryCategorySchema, galleryPhotoOrderSchema, galleryPhotoSchema, galleryReadSchema (+6 more)
 
 ### Community 66 - "Global Constraints"
-Cohesion: 0.18
-Nodes (11): A4 The fresh bucket (docs/media-bucket-runbook.md § Fresh bucket at ship), A5 Secrets + vars, the complete `v1` GitHub environment write-up, A6 The deploy under the scoped roles (the dry-run gate), A7 The CI re-point, the `v1` environment's deploy identity, B2 Domains + DNS (once the zone is Active), B3 The var flips + the cutover commit + the redeploy, B4 The production smoke, the runbook's last step, Global Constraints (+3 more)
+Cohesion: 0.11
+Nodes (17): A4 The fresh bucket (docs/media-bucket-runbook.md § Fresh bucket at ship), A5 Secrets + vars, the complete `v1` GitHub environment write-up, A6 The deploy under the scoped roles (the dry-run gate), A7 The CI re-point, the `v1` environment's deploy identity, B2 Domains + DNS (once the zone is Active), B3 The var flips + the cutover commit + the redeploy, B4 The production smoke, the runbook's last step, Global Constraints (+9 more)
 
 ### Community 67 - "ui/biome.json"
 Cohesion: 0.33
@@ -951,11 +939,11 @@ Nodes (11): env, runs-on, environment, if, name, needs, runs-on, TEST_DATABASE_U
 
 ### Community 71 - "appointments.test.ts"
 Cohesion: 0.08
-Nodes (28): captureError(), ErrorCapture, resetErrorCapture(), setErrorCapture(), logError(), ResendRejectionError, authedListHeaders(), createViaApi() (+20 more)
+Nodes (24): captureError(), ErrorCapture, resetErrorCapture(), setErrorCapture(), logError(), ResendRejectionError, db, insertPhoto() (+16 more)
 
 ### Community 72 - "Plan: #350 — Handover polish: sweep the apps tree"
-Cohesion: 0.20
-Nodes (9): Branch law, Controller pre-flight (live-run, record before Task 1), Global Constraints, Plan: #350 — Handover polish: sweep the apps tree, Scope fences, Task 1 — the landing: product copy, placeholder glyphs, pins, echo, Task 3 — the api: visitor and staff copy, the email template, the pins, the echo, Task 4 — the mechanical sweep + the fix-up pass (+1 more)
+Cohesion: 0.18
+Nodes (10): Branch law, Controller pre-flight (live-run, record before Task 1), Global Constraints, Plan: #350, Handover polish: sweep the apps tree, Scope fences, Self-review record (written after the final append, 2026-11-23), Task 1, the landing: product copy, placeholder glyphs, pins, echo, Task 3, the api: visitor and staff copy, the email template, the pins, the echo (+2 more)
 
 ### Community 73 - "types biome.json"
 Cohesion: 0.40
@@ -983,23 +971,19 @@ Nodes (9): services, POSTGRES_DB, POSTGRES_PASSWORD, POSTGRES_USER, env, image, 
 
 ### Community 79 - "book.tsx"
 Cohesion: 0.06
-Nodes (52): FlipInput, addonTotalCents(), API_REASON_MAP, applicableAddonsFor(), BookingCatalog, BookingDetails, BookingSearchInit, branchChoicesFor() (+44 more)
+Nodes (48): addonTotalCents(), API_REASON_MAP, applicableAddonsFor(), BookingCatalog, BookingDetails, BookingSearchInit, branchChoicesFor(), branchFilterServiceId() (+40 more)
 
 ### Community 80 - "cms-reflection.mjs"
 Cohesion: 0.22
 Nodes (13): Client Config (auth-client.ts), api(), call(), request(), statusCall(), check(), JPEG, main() (+5 more)
 
-### Community 81 - "Implementation Decisions"
-Cohesion: 0.17
-Nodes (12): API-side session verification (ADR-0004, made concrete), Closing the public appointments reads, Environments and secrets, Implementation Decisions, Login UI + shell gate (the UI-bearing ticket), Staff provisioning (owner-operated, matching the handover model), Testing posture, The admin auth server (`apps/admin`) (+4 more)
-
-### Community 82 - "admin/vite.config.ts"
-Cohesion: 0.18
-Nodes (6): ensureSession, getSession, ADR-0011, Route, config, config
+### Community 81 - "testimonial-submission.ts"
+Cohesion: 0.20
+Nodes (14): Task 2: `packages/types`, the testimonial-submission wire (TDD), acceptTestimonialSubmissionSchema, CreateTestimonialSubmissionInput, createTestimonialSubmissionSchema, canonical, TESTIMONIAL_PERSON_MAX, TESTIMONIAL_PERSON_MIN, TESTIMONIAL_QUOTE_MAX (+6 more)
 
 ### Community 84 - "sidebar.tsx"
-Cohesion: 0.13
-Nodes (31): AdminSidebar(), AdminSidebarProps, initials(), AdminTopbar(), ADR-0028, ShellLayout(), Task 1: The Tier-1 pull-list generated into packages/ui, Task 4: The shell, sidebar, top bar, layout composition, Toaster (+23 more)
+Cohesion: 0.06
+Nodes (63): AdminSidebar(), AdminSidebarProps, initials(), AdminTopbar(), ADR-0028, getSession, NavGroup, navGroups (+55 more)
 
 ### Community 85 - "typescript/base.json"
 Cohesion: 0.22
@@ -1022,8 +1006,8 @@ Cohesion: 0.43
 Nodes (6): check(), main(), pickDate(), peso(), phDate(), results
 
 ### Community 97 - "admin.functions.ts"
-Cohesion: 0.06
-Nodes (71): LookupsScreen(), handleEditorSave(), openAttireCreate(), openSizeCreate(), handleSaveFailure(), AdminDeleteResult, AdminMutationResult, fetchAdminAddons (+63 more)
+Cohesion: 0.05
+Nodes (79): handleEditorSave(), handleCoverStatus(), presign(), startCoverUpload(), LookupsScreen(), handleEditorSave(), openAttireCreate(), openSizeCreate() (+71 more)
 
 ### Community 99 - "healthcheck"
 Cohesion: 0.14
@@ -1051,7 +1035,7 @@ Nodes (7): build_cip_prompt(), check_logo_required(), generate_cip_set(), genera
 
 ### Community 109 - "HomeImageLed"
 Cohesion: 0.07
-Nodes (29): HERO_PHOTO, HERO_PHOTO_ALT, HomeImageLed(), FALLBACK_HEADING, FEATURED_COUNT, FEATURED_HEADING, selectFeaturedPackages(), A (+21 more)
+Nodes (27): HERO_PHOTO, HERO_PHOTO_ALT, HomeImageLed(), HomeSkeleton(), selectFeaturedPackages(), paginateTestimonials(), TESTIMONIAL_PAGE_SIZE, HomePage() (+19 more)
 
 ### Community 110 - "ui-styling: Tailwind utilities reference"
 Cohesion: 0.05
@@ -1065,9 +1049,9 @@ Nodes (17): format_context(), format_result(), main(), BM25, calculate_pattern_b
 Cohesion: 0.05
 Nodes (37): 1. Color Palette, 2. Typography, 3. Logo Usage, 4. Voice & Tone, 5. Imagery Guidelines, 6. Design Components, Accessibility, AI Image Generation (+29 more)
 
-### Community 113 - "test_core.py"
+### Community 113 - "design_system.py"
 Cohesion: 0.04
-Nodes (8): format_markdown(), generate_design_system(), TestBm25CoreBehavior, TestDiagnosticsContracts, TestDomainDetection, TestPersistence, TestSearchDomains, TestTokenizer
+Nodes (19): ansi_ljust(), _detect_page_type(), format_ascii_box(), format_markdown(), format_master_md(), format_page_override_md(), generate_design_system(), _generate_intelligent_overrides() (+11 more)
 
 ### Community 114 - "@tanstack/react-start"
 Cohesion: 0.25
@@ -1077,9 +1061,9 @@ Nodes (8): compilerOptions, allowJs, jsx, jsxImportSource, module, noEmit, targe
 Cohesion: 0.06
 Nodes (35): Banner Design (Built-in), Banner: Design Rules, Banner: Quick Size Reference, Banner: Top Art Styles, Banner: Workflow, CIP Design (Built-in), CIP: Generate Brief, CIP: Generate Mockups (+27 more)
 
-### Community 116 - "cip/core.py"
-Cohesion: 0.12
-Nodes (7): BM25, detect_domain(), get_cip_brief(), _load_csv(), search(), search_all(), _search_csv()
+### Community 116 - "csv"
+Cohesion: 0.05
+Nodes (16): BM25, detect_domain(), get_cip_brief(), _load_csv(), search(), search_all(), _search_csv(), BM25 (+8 more)
 
 ### Community 117 - "ui-styling: canvas design system"
 Cohesion: 0.06
@@ -1089,9 +1073,9 @@ Nodes (35): 1. Visual Communication First, 2. Minimal Text Integration, 3. Exper
 Cohesion: 0.06
 Nodes (34): Active Organizations, Adding Members (Server-Side), Assigning Multiple Roles, Checking Permissions, Client-Side Setup, Complete Configuration Example, Controlling Organization Creation, Creating Custom Roles (+26 more)
 
-### Community 119 - "lib/auth.ts"
-Cohesion: 0.20
-Nodes (6): auth, ADR-0011, ADR-0027, ADR-0011, ADR-0021, ADR-0027
+### Community 119 - "Pre-handover Polish Round Spec"
+Cohesion: 0.14
+Nodes (12): Further Notes, Implementation Decisions, Out of Scope, Pre-handover Polish Round Spec, Problem Statement, Solution, Testing Decisions, User Stories (+4 more)
 
 ### Community 120 - "$type"
 Cohesion: 0.60
@@ -1118,8 +1102,8 @@ Cohesion: 0.15
 Nodes (12): #310, the deployed-teaser cold-isolate hydration census, plan, Global Constraints, Not here, Self-review notes (plan-time), Task 1: branch + plan commit, Task 2: the census ruling comment on #310, Task 3: the BEFORE census (two passes) + the decision gate, Task 4: Phase B, the seam, the nine loaders, the docs (the preserved plan's Tasks 3–5, the pinned deltas) (+4 more)
 
 ### Community 126 - "test_relevance_evaluator.py"
-Cohesion: 0.12
-Nodes (3): TestFixtureValidation, TestMetricMath, TestThresholdGate
+Cohesion: 0.07
+Nodes (5): TestFixtureValidation, TestMetricMath, TestThresholdGate, read_rows(), TestStyleTaxonomy
 
 ### Community 127 - "pnpm/SKILL.md"
 Cohesion: 0.18
@@ -1181,13 +1165,9 @@ Nodes (9): Bad Example, Context, Explanation, Good Example: Combining Middleware
 Cohesion: 0.07
 Nodes (28): Accordion, Alert, ARIA Labels, Checkbox and Radio, Color Contrast, Command Palette Navigation, Component-Specific Patterns, Dialog/Modal Navigation (+20 more)
 
-### Community 143 - "requireSession"
-Cohesion: 0.14
-Nodes (19): authenticationRequired(), createVerificationAuth(), requireSession(), Milestone 5 — Admin CMS (v1-track) (spec), Open items riding the build, Out of Scope, Problem Statement, References (+11 more)
-
-### Community 144 - "session-cache.test.ts"
-Cohesion: 0.11
-Nodes (22): ADR-0004, ADR-0011, ADR-0027, VerificationAuth, DATE_COLUMNS, defaultStore(), getSessionCacheStore(), presentedBearerToken() (+14 more)
+### Community 144 - "requireSession"
+Cohesion: 0.03
+Nodes (111): Env, parseEnv(), acquireDb(), authenticationRequired(), createVerificationAuth(), requireSession(), SessionData, ADR-0004 (+103 more)
 
 ### Community 145 - "design-system: HTML token validator"
 Cohesion: 0.13
@@ -1199,7 +1179,7 @@ Nodes (9): Bad Example, Context, Explanation, Good Example, Good Example: Dynami
 
 ### Community 147 - "M9 — Admin Notifications & Search Spec"
 Cohesion: 0.20
-Nodes (9): Further Notes, Implementation Decisions, M9 — Admin Notifications & Search Spec, Out of Scope, Problem Statement, Solution, Testing Decisions, User Stories (+1 more)
+Nodes (9): Further Notes, Implementation Decisions, M9: Admin Notifications & Search Spec, Out of Scope, Problem Statement, Solution, Testing Decisions, User Stories (+1 more)
 
 ### Community 148 - "scripts/core.py"
 Cohesion: 0.06
@@ -1229,10 +1209,6 @@ Nodes (7): Bad Example, Context, Explanation, Good Example: mutateAsync with try
 Cohesion: 0.22
 Nodes (8): Bad Example, Context, Explanation, Good Example, Good Example: Inline Optimistic Item with variables, mut-loading-states: Use isPending for Mutation Loading States, Mutation Status Reference, Priority: MEDIUM
 
-### Community 155 - "audit.functions.ts"
-Cohesion: 0.16
-Nodes (16): AuditResult, fetchAuditActors, fetchAuditLogPage, readDbUrl(), requireAuditSession(), ADR-0018, ADR-0023, auditLogSearchSchema (+8 more)
-
 ### Community 156 - "brand: asset approval checklist"
 Cohesion: 0.08
 Nodes (25): Accessibility, Archival, Asset Approval Checklist, Automation Support, Color Compliance, Common Issues & Fixes, Content Accessibility, Content Quality (+17 more)
@@ -1253,9 +1229,9 @@ Nodes (24): Accessibility Requirements, Brand Compliance Validation, Checking Co
 Cohesion: 0.08
 Nodes (24): Apparel, Business Card, Car/Sedan, CIP Deliverable Guide, Core Identity, Digital Assets, Email Signature, Envelope (+16 more)
 
-### Community 161 - "design: logo search scripts"
-Cohesion: 0.12
-Nodes (6): BM25, detect_domain(), _load_csv(), search(), search_all(), _search_csv()
+### Community 161 - "err-not-found: Handle Not-Found Routes Properly"
+Cohesion: 0.18
+Nodes (10): Bad Example, Context, err-not-found: Handle Not-Found Routes Properly, Explanation, Good Example: Catch-All Route, Good Example: Nested Not Found Bubbling, Good Example: Not Found with Data, Good Example: Root-Level Not Found (+2 more)
 
 ### Community 162 - "design-system: states & variants"
 Cohesion: 0.08
@@ -1278,12 +1254,12 @@ Cohesion: 0.22
 Nodes (8): API Comparison, Bad Example, Context, Explanation, Good Example, Good Example: With revalidateIfStale, pf-ensure-query-data: Use ensureQueryData for Conditional Prefetching, Priority: MEDIUM
 
 ### Community 167 - "test_design_system_mode.py"
-Cohesion: 0.04
-Nodes (27): ansi_ljust(), _contrast_ratio(), _derive_dark_palette(), _detect_page_type(), _filter_anti_patterns_for_mode(), format_ascii_box(), format_master_md(), format_page_override_md() (+19 more)
+Cohesion: 0.07
+Nodes (14): _contrast_ratio(), _derive_dark_palette(), _filter_anti_patterns_for_mode(), _palette_is_dark(), _query_wants_dark(), _relative_luminance(), _resolve_color_mode(), _select_palette_for_mode() (+6 more)
 
 ### Community 168 - "posthog.ts"
-Cohesion: 0.14
-Nodes (37): PosthogConfig, escapeHogqlString(), eventsFilter(), fetchTrafficMetrics(), hogqlHostList(), isoToHogqlDatetime(), mungeTopPages(), mungeTrafficSeries() (+29 more)
+Cohesion: 0.18
+Nodes (31): escapeHogqlString(), eventsFilter(), fetchTrafficMetrics(), hogqlHostList(), isoToHogqlDatetime(), mungeTopPages(), mungeTrafficSeries(), mungeVitals() (+23 more)
 
 ### Community 169 - "design-system skill overview"
 Cohesion: 0.09
@@ -1326,16 +1302,16 @@ Cohesion: 0.22
 Nodes (8): Bad Example, Context, ctx-before-load: Extend Context in beforeLoad, Execution Order, Explanation, Good Example, Good Example: Building Context Incrementally, Priority: LOW
 
 ### Community 180 - "ADR-0004: API verifies BetterAuth sessions via shared tables, not cookies"
-Cohesion: 0.12
-Nodes (31): BetterAuth Staff Auth, ADR-0004: API verifies BetterAuth sessions via shared tables, not cookies, Alternatives Considered, Consequences, Context, Decision, Shared Session Tables Token Verification, ADR-0005: Hourly slot grid with per-slot capacity (+23 more)
+Cohesion: 0.07
+Nodes (42): BetterAuth Staff Auth, ADR-0004: API verifies BetterAuth sessions via shared tables, not cookies, Alternatives Considered, Consequences, Context, Decision, Shared Session Tables Token Verification, ADR-0005: Hourly slot grid with per-slot capacity for booking availability (+34 more)
 
 ### Community 181 - "design: routing by task type"
 Cohesion: 0.10
 Nodes (19): Banner Design Tasks, Brand Identity Tasks, Component Creation, Corporate Identity Program Tasks, Design Routing Guide, Design System Migration, Icon Design Tasks, Implementation Tasks (+11 more)
 
-### Community 182 - "design-system: slide generator"
-Cohesion: 0.13
-Nodes (11): _e(), generate_chart_slide(), generate_cta_slide(), generate_deck(), generate_metrics_slide(), generate_problem_slide(), generate_solution_slide(), generate_testimonial_slide() (+3 more)
+### Community 182 - "featured.test.ts"
+Cohesion: 0.22
+Nodes (8): FALLBACK_HEADING, FEATURED_COUNT, FEATURED_HEADING, A, B, BASIC, C, ADR-0020
 
 ### Community 183 - "ctx-dependency-injection: Use Context for Dependency Injection"
 Cohesion: 0.22
@@ -1354,8 +1330,8 @@ Cohesion: 0.09
 Nodes (23): Async Timer Methods, Auto-advancing and Tick Modes, Auto-Cleanup with `using`, Auto-mock with Spy, Clearing Mocks, Conditional Mocking with vi.when (v5), Config Auto-Reset, Dynamic Mocking (vi.doMock) (+15 more)
 
 ### Community 188 - "seed.ts"
-Cohesion: 0.06
-Nodes (55): Catalog Row-Shaping Module, Implementation Plan, File Structure, Global Constraints, Task 0: Branch and environment bootstrap, Task 1: The row-shaping builders (TDD) + opt-in subpath export, Task 3: Adopt the builders in the API test fixtures, Task 4: Adopt the builders in the seeder, Task 5: Full gates, every consumer proven together (+47 more)
+Cohesion: 0.07
+Nodes (43): Catalog Row-Shaping Module, Implementation Plan, File Structure, Global Constraints, Task 0: Branch and environment bootstrap, Task 1: The row-shaping builders (TDD) + opt-in subpath export, Task 2: Derive the truncate table list from the exported schema, Task 3: Adopt the builders in the API test fixtures, Task 4: Adopt the builders in the seeder (+35 more)
 
 ### Community 189 - "Better Auth Integration Guide"
 Cohesion: 0.10
@@ -1381,9 +1357,9 @@ Nodes (20): Basic Setup, Best Practices Summary, Build Changed Packages Only, Ca
 Cohesion: 0.11
 Nodes (18): allowUnusedPatches, Best Practices, Creating a Patch, List Patched Packages, Managing Patches, Multiple Packages / Workspaces, Patch Configuration, Patch fails to apply (+10 more)
 
-### Community 195 - "Roadmap"
-Cohesion: 0.25
-Nodes (8): Explicitly Deferred (post-v1, see PRD "Out of Scope"), Milestone 0 — Baseline (complete — exit criteria verified 2026-08-30), Milestone 1 — Real Data Layer, Milestone 2 — Public Booking Flow, Milestone 3 — Booking Availability, Milestone 4 — Admin Auth + Dashboard, Milestone 6 — Production Hardening, Roadmap
+### Community 195 - "Verified pre-plan facts (probed against the real toolchain 2026-09-05)"
+Cohesion: 0.22
+Nodes (8): Global Constraints, M2 Pre-flight 4/5, Admin: TanStack Query SSR wiring + API_URL + sample branches call (#24) Implementation Plan, Self-Review (done pre-flight, 2026-09-05), Task 1: Deps + server-side API_URL seam + data layer, Task 2: Query SSR wiring + sample branches call, Task 3: End-to-end verification (dev + loud-fail + prod-shaped workerd + leak scan), Task 4: Full gates + docs cross-linking, Verified pre-plan facts (probed against the real toolchain 2026-09-05)
 
 ### Community 196 - "Root AGENTS.md conventions"
 Cohesion: 0.11
@@ -1403,7 +1379,7 @@ Nodes (17): Accent, Applying Semantic Tokens, Background & Foreground, Border & 
 
 ### Community 200 - "json"
 Cohesion: 0.05
-Nodes (17): test_sync_parses_bundled_starter_template(), generate_css_for_background(), get_background_image(), get_curated_images(), get_overlay_css(), get_pexels_search_url(), load_backgrounds_config(), load_brand_colors() (+9 more)
+Nodes (23): test_sync_parses_bundled_starter_template(), generate_html(), get_deliverable_info(), get_image_base64(), main(), format_brief(), format_results(), main() (+15 more)
 
 ### Community 201 - "Override Patterns"
 Cohesion: 0.10
@@ -1427,7 +1403,7 @@ Nodes (18): CI Integration, Code Coverage, Configuration, Coverage with Sharding
 
 ### Community 206 - "ADR-0010: URL path versioning"
 Cohesion: 0.15
-Nodes (15): ADR-0006: Shared API client via Hono RPC type-sharing, called server-to-server only, Alternatives Considered, Consequences, Context, Decision, ADR-0006: Shared API client via Hono RPC type-sharing (server-to-server only), Hono RPC Shared API Client (packages/api-client), Server-Mediated Topology (browser -> own app -> api) (+7 more)
+Nodes (15): ADR-0006: Shared API client via Hono RPC type-sharing, called server-to-server only, Alternatives Considered, Consequences, Context, Decision, ADR-0006: Shared API client via Hono RPC type-sharing (server-to-server only), Hono RPC Shared API Client (packages/api-client), Zod-Parsed Uniform Responses (apiErrorSchema) (+7 more)
 
 ### Community 207 - "api-client tsconfig.build.json"
 Cohesion: 0.13
@@ -1449,9 +1425,9 @@ Nodes (16): Code Splitting (Prefix: `split-`), Data Loading (Prefix: `load-`), E
 Cohesion: 0.12
 Nodes (16): API Routes (Prefix: `api-`), Authentication (Prefix: `auth-`), Deployment (Prefix: `deploy-`), Environment (Prefix: `env-`), Error Handling (Prefix: `err-`), File Organization (Prefix: `file-`), Full Reference, How to Use (+8 more)
 
-### Community 212 - "ADR-0005: Hourly slot grid with per-slot capacity for booking availability"
-Cohesion: 0.40
-Nodes (5): ADR-0005: Hourly slot grid with per-slot capacity for booking availability, Alternatives Considered, Consequences, Context, Decision
+### Community 212 - "File Structure"
+Cohesion: 0.25
+Nodes (8): File Structure, Task 1: packages/types, generalized appointment schemas (TDD), Task 2: Drizzle, nullable refs + exactly-one CHECK + rename (migration 0004), Task 4: api-client + M1.5 probe tooling, rename and nullable package ref, Task 5: Full gate, progress.md, ADR-0012, handoff, Task 5: The seed content commit, part 2, client-safe docs + AGENTS.md, then the one commit, assertAppointmentRecord(), Appointment
 
 ### Community 213 - "ShadcnInstaller"
 Cohesion: 0.05
@@ -1490,8 +1466,8 @@ Cohesion: 0.12
 Nodes (15): 22 Art Direction Styles, Banner Sizes & Art Direction Styles Reference, Complete Banner Sizes, CTA Rules, Design Principles, Pinterest Research Queries, Print, Print Specs (+7 more)
 
 ### Community 222 - "icon/generate.py"
-Cohesion: 0.06
-Nodes (20): generate_html(), get_deliverable_info(), get_image_base64(), main(), format_brief(), format_results(), main(), apply_color() (+12 more)
+Cohesion: 0.10
+Nodes (13): apply_color(), apply_viewbox_size(), extract_svgs(), generate_batch(), generate_icon(), generate_sizes(), load_env(), main() (+5 more)
 
 ### Community 223 - "fontSize"
 Cohesion: 0.11
@@ -1515,11 +1491,11 @@ Nodes (4): padding-y, padding-y, $type, $value
 
 ### Community 228 - "Implementation Decisions"
 Cohesion: 0.11
-Nodes (18): Further Notes, Implementation Decisions, Milestone 6 — Production Hardening & Observability (spec), Out of Scope, Problem Statement, Sequencing (workstream order; the ticket-cut pass slices precisely), Ship-time provisioning, topology, domains, secrets (#176 + the #129 carry), Solution (+10 more)
+Nodes (18): Further Notes, Implementation Decisions, Milestone 6: Production Hardening & Observability (spec), Out of Scope, Problem Statement, Sequencing (workstream order; the ticket-cut pass slices precisely), Ship-time provisioning, topology, domains, secrets (#176 + the #129 carry), Solution (+10 more)
 
 ### Community 229 - "book.tsx"
-Cohesion: 0.08
-Nodes (41): ChoiceCard(), ConfirmationCard(), HourChip(), HourChipGrid(), RejectionCard(), StepProgress(), SummaryRail(), BranchStripItem() (+33 more)
+Cohesion: 0.07
+Nodes (44): ChoiceCard(), ConfirmationCard(), HourChip(), HourChipGrid(), RejectionCard(), StepProgress(), SummaryRail(), BranchStripItem() (+36 more)
 
 ### Community 231 - "vitest: test environments"
 Cohesion: 0.12
@@ -1569,9 +1545,9 @@ Nodes (8): Bad Example, Cache Time Comparison, Context, Explanation, Good Exampl
 Cohesion: 0.52
 Nodes (5): createTestimonialSchema, publicTestimonialSchema, testimonialOrderSchema, testimonialSchema, updateTestimonialSchema
 
-### Community 244 - "sheet.tsx"
-Cohesion: 0.16
-Nodes (19): GlobalSearch(), GlobalSearchResults(), GROUP_ICONS, SearchResultItem(), File Structure, Global Constraints, M9 Ticket 3, Search everywhere (the below-sm top sheet + the `?focus=` landing) Implementation Plan, Task 2: The `?focus=` landing honored, the hook + the four routes + the four screens (+11 more)
+### Community 244 - "shared.tsx"
+Cohesion: 0.08
+Nodes (40): GuardedConfirm(), GlobalSearch(), GlobalSearchResults(), GROUP_ICONS, SearchResultItem(), searchDropdownState(), STATUS_SEGMENTS, rows (+32 more)
 
 ### Community 245 - "Commands"
 Cohesion: 0.12
@@ -1593,9 +1569,9 @@ Nodes (15): Dashboard — appointment-management view filterable by Branch and S
 Cohesion: 0.13
 Nodes (15): Adding A Route, Adding Links, API Routes, Building For Production, Data Fetching, Deploy to Cloudflare Workers, Linting & Formatting, Optional Configuration (+7 more)
 
-### Community 250 - "Branch"
+### Community 250 - "StudioServiceWithBranches"
 Cohesion: 0.08
-Nodes (26): SiteHeader(), Acceptance criteria mapping (for the PR description), File Structure, Global Constraints, M2 Ticket 06, Landing Content Pages, Implementation Plan, Task 1: Data layer, studio-services server fn, query factory, bookable-branch names (TDD), Task 2: Shared page components (presentational), Task 3: Home, services teaser strip, branches strip, credibility blurb (+18 more)
+Nodes (33): FlipInput, API surface (`/api/v1`, thin routes over service modules), File Structure, M2 Ticket 04, Three Read Endpoints + Client Wrappers, Implementation Plan, Self-Review (executed at plan-writing time, re-run after any edit), Task 1: packages/types, the Studio Service read shape (TDD), Task 3: apps/api, studio-services read (service, route, fixtures, suite) (TDD), Task 4: packages/api-client, the three wrappers + mock endpoints + loopback tests (TDD) (+25 more)
 
 ### Community 251 - "Progress log & DB topology ADRs"
 Cohesion: 0.18
@@ -1657,9 +1633,9 @@ Nodes (10): Adapter Comparison, Bad Example, Context, deploy-adapters: Choose Ap
 Cohesion: 0.22
 Nodes (7): Bad Example, Context, Explanation, Good Example: With Valibot (Standard Schema — No Adapter Needed), Good Example: With Zod Adapter (Recommended), Priority: HIGH, search-defaults: Provide Sensible Defaults for Search Params
 
-### Community 266 - "Seed the v1 branch — the one filter-repo pass (booking-free artifact line) (#80) Implementation Plan"
-Cohesion: 0.50
-Nodes (3): Global Constraints, Seed the v1 branch, the one filter-repo pass (booking-free artifact line) (#80) Implementation Plan, Verified pre-plan facts (probed against the real workspace 2026-09-11, HEAD `0bdfe82`)
+### Community 266 - "landing/src/instrument.ts"
+Cohesion: 0.38
+Nodes (4): options, APP, buildSentryOptions(), SentryFrontendInit
 
 ### Community 267 - "vitest: concurrency"
 Cohesion: 0.14
@@ -1670,8 +1646,8 @@ Cohesion: 0.16
 Nodes (13): ADR-XXXX: <short, decision-oriented title>, Alternatives Considered, Consequences, Context, Decision, ADR Template, Before exploring, read these, CONTEXT-MAP.md + per-context CONTEXT.md (+5 more)
 
 ### Community 269 - "ADR-0008: Integration tests against real Postgres"
-Cohesion: 0.15
-Nodes (13): ADR-0003: Vitest 4 with a per-workspace config requirement, Alternatives Considered, Consequences, Context, Decision, ADR-0003: Vitest 4 per-workspace config requirement, Per-Workspace Vitest Config Requirement, ADR-0008: Integration tests against real Postgres (+5 more)
+Cohesion: 0.16
+Nodes (12): ADR-0003: Vitest 4 with a per-workspace config requirement, Alternatives Considered, Consequences, Context, Decision, ADR-0003: Vitest 4 per-workspace config requirement, Per-Workspace Vitest Config Requirement, ADR-0008: Integration tests against real Postgres (+4 more)
 
 ### Community 270 - "brand: update guide"
 Cohesion: 0.15
@@ -1805,9 +1781,9 @@ Nodes (11): fillContactAndConfirm(), Global Constraints, M2 Close-out, end-to-en
 Cohesion: 0.17
 Nodes (11): File Structure, Global Constraints, M1.5 — M1 Exit Verification + Close-Out Implementation Plan, Self-Review, Task 1: Probe script — `verify-appointment-row.mjs` (TDD, unit + compose), Task 2: Rehearsal on compose — prove the probe before it touches the live DB, Task 3: Pre-flight audit + Act 1 — create the Appointment via the deployed API, Task 4: Act 2 — confirm the row in Postgres (probe against live) (+3 more)
 
-### Community 305 - "testimonial-submission.ts"
-Cohesion: 0.10
-Nodes (31): submitTestimonial, buildTestimonialSubmissionPayload(), canSubmitTestimonialForm(), FORM_BOUNDS, GENERIC_SEND_FAILURE_LINE, PERSON_TOO_SHORT_LINE, QUOTE_TOO_SHORT_LINE, valid (+23 more)
+### Community 305 - "testimonial-form.ts"
+Cohesion: 0.15
+Nodes (15): submitTestimonial, buildTestimonialSubmissionPayload(), canSubmitTestimonialForm(), FORM_BOUNDS, GENERIC_SEND_FAILURE_LINE, PERSON_TOO_SHORT_LINE, QUOTE_TOO_SHORT_LINE, valid (+7 more)
 
 ### Community 306 - "brand: visual identity"
 Cohesion: 0.18
@@ -1853,9 +1829,9 @@ Nodes (10): Accessing Flattened Data, Bad Example, Context, Explanation, Good Ex
 Cohesion: 0.18
 Nodes (10): Bad Example, Context, Explanation, Good Example, Good Example: Picking Single Item from List, Good Example: Selecting Specific Fields, Good Example: Stable Select with useCallback, perf-select-transform: Use Select to Transform and Filter Data (+2 more)
 
-### Community 317 - "err-server-errors: Handle Server Function Errors"
-Cohesion: 0.18
-Nodes (10): Bad Example, Context, err-server-errors: Handle Server Function Errors, Error Response Best Practices, Explanation, Good Example: Client-Side Error Handling, Good Example: Server Function with Error Handling, Good Example: Structured Error Handling (+2 more)
+### Community 317 - "ship-content-carry.mjs"
+Cohesion: 0.29
+Nodes (4): carried, dest, source, TABLES
 
 ### Community 318 - "tanstack-router rule: ensureQueryData"
 Cohesion: 0.18
@@ -1998,8 +1974,8 @@ Cohesion: 0.20
 Nodes (9): Bad Example, Context, Explanation, Good Example: Complex Validation, Good Example: Transform and Refine, Good Example: With Zod Validation, Priority: CRITICAL, sf-input-validation: Always Validate Server Function Inputs (+1 more)
 
 ### Community 354 - "mosaic-photo-grid.tsx"
-Cohesion: 0.07
-Nodes (41): PhotoViewer(), COVER_CAROUSEL, COVER_RENDER, coverSlides(), GALLERY_ALT_FALLBACK, MOSAIC_CAROUSEL, MOSAIC_CONTROLLER, photoSlides() (+33 more)
+Cohesion: 0.05
+Nodes (54): CoverPanel(), initialsOf(), FeaturedPlates(), subline(), inclusionPhrase(), GroupHeader(), InclusionRow(), InclusionsGrouped() (+46 more)
 
 ### Community 355 - "vitest: context & fixtures"
 Cohesion: 0.20
@@ -2015,7 +1991,7 @@ Nodes (8): How we proceed, Part A: the sheet draft (client-facing), Part B: boun
 
 ### Community 358 - "v1 picks runbook"
 Cohesion: 0.14
-Nodes (13): Conflict policy on transformed surfaces, Content pass — what never enters `v1` even on a v1-path, Executing a PICK, Executing a SPLIT, Fallback — the squashed snapshot, Path pass — `scripts/v1-triage.mjs`, The locks — after every push, The loop — on every squash merge to main (+5 more)
+Nodes (13): Conflict policy on transformed surfaces, Content pass: what never enters `v1` even on a v1-path, Executing a PICK, Executing a SPLIT, Fallback: the squashed snapshot, Path pass: `scripts/v1-triage.mjs`, The locks: after every push, The loop: on every squash merge to main (+5 more)
 
 ### Community 359 - "Product requirements doc"
 Cohesion: 0.20
@@ -2033,13 +2009,13 @@ Nodes (9): Global Constraints, M1.1 — Pre-flight Implementation Plan, Task 1: 
 Cohesion: 0.20
 Nodes (9): File Structure, Frame Grouping & Attire Normalization — Implementation Plan, Global Constraints, Self-Review, Task 1: Zod — frames schemas + inclusion reshape (TDD), Task 2: Drizzle — frames + junction, migration 0001, live apply, Task 3: Seed — catalog restructure + frames/junction seeding, Task 4: Verify — frames + attire-aware read-back (+1 more)
 
-### Community 363 - "Global Constraints"
-Cohesion: 0.12
-Nodes (17): SessionData, resetSessionCacheStore(), sessionFixture(), Global Constraints, Task 1: The observability module, sink, factory, the five emitters (TDD), Global Constraints, M8 ticket 02, Session-verify amortization, both halves, implementation plan, Not here (+9 more)
+### Community 363 - "File Structure"
+Cohesion: 0.33
+Nodes (5): File Structure, Global Constraints, M6 Ticket 01, The api Application Log Implementation Plan, Task 3: Admin-mutation events across the nine routers, Task 6: Gates, docs rotation, PR/merge, the v1 pick, issue close
 
-### Community 364 - "Plan: M2 preflight-5 facts"
-Cohesion: 0.20
-Nodes (9): Global Constraints, M2 Pre-flight 5/5, Close-out: end-to-end verification + roadmap ticks (#25) Implementation Plan, Self-Review (against issue #25 + spec), Task 1: Fold in the carried-forward deferred minors, Task 2: Consolidated end-to-end re-verification pass (landing + admin), Task 3: Full gates + progress.md refresh, Task 4: Tick the `docs/plan.md` M2 pre-flight checkboxes (`- [✅]` + dated), Task 5: graphify update + final commit (GitGraph current) (+1 more)
+### Community 364 - "backfill-positions.mjs"
+Cohesion: 0.47
+Nodes (5): fail(), failures, pass(), sql, violations()
 
 ### Community 365 - "brand: tokens sync script"
 Cohesion: 0.29
@@ -2091,7 +2067,7 @@ Nodes (8): Blob & Merge (CI/sharding), Built-in Reporters, Default Selection, HT
 
 ### Community 377 - "Implementation Decisions"
 Cohesion: 0.11
-Nodes (17): CMS UX maturation — the system (#165; all patterns theme-aware from the start), Dark mode — from zero, all three surfaces (#162), Further Notes, Guarded DELETE everywhere (#159 — M5's delete-nowhere reversed and refined), Implementation Decisions, Milestone 7 — Experience & CMS Maturation (spec), Out of Scope, Problem Statement (+9 more)
+Nodes (18): nextTestimonialPosition(), CMS UX maturation: the system (#165; all patterns theme-aware from the start), Dark mode: from zero, all three surfaces (#162), Further Notes, Guarded DELETE everywhere (#159: M5's delete-nowhere reversed and refined), Implementation Decisions, Milestone 7: Experience & CMS Maturation (spec), Out of Scope (+10 more)
 
 ### Community 378 - "Architecture doc"
 Cohesion: 0.22
@@ -2125,6 +2101,10 @@ Nodes (8): Further Notes, Implementation Decisions, Out of Scope, Problem Statem
 Cohesion: 0.22
 Nodes (8): Environment facts (controller-verified 2026-09-01), File Structure, Global Constraints, M1.3 — Provision, migrate, seed the real catalog — Implementation Plan, Task 1: Pre-flight gate + env template, Task 2: Fold FK indexes + natural keys into migration 0000 (pre-migrate ruling), Task 3: ADR-0007 alignment — the three stale `DATABASE_URL` spots + the session-pooler reality, Task 4: Seed + verify scripts (the re-runnable catalog seed)
 
+### Community 389 - "TestWebStackFreshness"
+Cohesion: 0.08
+Nodes (4): _rows(), TestNativeDesktopStackFreshness, _rows(), TestWebStackFreshness
+
 ### Community 390 - "@sevendays/db overview refs"
 Cohesion: 0.32
 Nodes (6): @sevendays/db — Drizzle schema + client (live Supabase, migrations 0000+0001 applied, catalog seeded), @sevendays/types — Zod schemas + inferred types, shared across all apps, db:generate then db:migrate for schema changes, db service — postgres:17, POSTGRES_DB sevendays_test, port 5432, pg_isready healthcheck, @sevendays/types (Zod) + @sevendays/db (Drizzle) define the shared entities, postgres service — postgres:17, POSTGRES_DB sevendays_test, port 5432, TEST_DATABASE_URL
@@ -2151,15 +2131,15 @@ Nodes (7): Bad Example, Context, Explanation, Good Example, Priority: CRITICAL, 
 
 ### Community 396 - "api-client/src/routes/admin.ts"
 Cohesion: 0.03
-Nodes (92): Task 2: Wrapper extensions + the binary thumb seam (`packages/api-client`), Task 4: `packages/api-client`, the nine `remove()` wrappers + loopback coverage (TDD), ADR-0006, AdminRpc, CreateAddonArgs, CreateAdminAddonEndpoint, CreateAdminAttireEndpoint, CreateAdminBranchArgs (+84 more)
+Nodes (94): Task 2: Wrapper extensions + the binary thumb seam (`packages/api-client`), Task 4: `packages/api-client`, the nine `remove()` wrappers + loopback coverage (TDD), ADR-0006, AdminRpc, adminSiteSettings(), CreateAddonArgs, CreateAdminAddonEndpoint, CreateAdminAttireEndpoint (+86 more)
 
 ### Community 397 - "Progress log hub"
 Cohesion: 0.25
 Nodes (8): Current Milestone: 1 — Real Data Layer (complete — exit criteria verified live 2026-09-02; next up: Milestone 2 pre-flight, issue #1), Gate status (all verified live on 2026-08-30), Immediate Next Steps (in order), Known Gaps / Not Yet Done, Milestone 1 gate (verified live 2026-09-02 on feat/m1.5-exit-verification), Notes for Future Sessions, Progress, What Exists
 
 ### Community 399 - "File Structure"
-Cohesion: 0.12
-Nodes (14): options, APP, buildSentryOptions(), SentryFrontendInit, File Structure, Final Review (for the executor's last pass), Global Constraints, M3 Ticket 02, Token Swap: the Validated Logo-Palette Layer Goes Live (#96) Implementation Plan (+6 more)
+Cohesion: 0.18
+Nodes (10): File Structure, Final Review (for the executor's last pass), Global Constraints, M3 Ticket 02, Token Swap: the Validated Logo-Palette Layer Goes Live (#96) Implementation Plan, Task 1: The merged token layer in packages/ui, Task 2: Both apps onto the layer, fonts self-hosted, island CSS removed, Task 3: The living token gallery at /prototype-tokens, Task 4: Full verification sweep (the ticket's AC, made runnable) (+2 more)
 
 ### Community 400 - "design: slides reference"
 Cohesion: 0.29
@@ -2198,8 +2178,8 @@ Cohesion: 0.29
 Nodes (7): Applying Tags, Checking the Filter at Runtime, Defining Tags, Filtering by Tag, Key Points, Option conflict resolution, Test Tags (4.1+)
 
 ### Community 409 - "Spec: booking flow decisions"
-Cohesion: 0.13
-Nodes (14): API surface (`/api/v1`, thin routes over service modules), Booking form (prototype variant C rulings, ticket #33), Confirmation email (content per ticket #34, mechanics per ticket #36), Confirmation read-back (`/booking/:id`), Further Notes, Implementation Decisions, Information architecture (ticket #32), Milestone 2 — Public Booking Flow (spec) (+6 more)
+Cohesion: 0.09
+Nodes (20): Booking form (prototype variant C rulings, ticket #33), Confirmation email (content per ticket #34, mechanics per ticket #36), Confirmation read-back (`/booking/:id`), Further Notes, Implementation Decisions, Information architecture (ticket #32), Milestone 2: Public Booking Flow (spec), Out of Scope (+12 more)
 
 ### Community 410 - "slides skill overview"
 Cohesion: 0.33
@@ -2218,12 +2198,12 @@ Cohesion: 0.22
 Nodes (8): Bad Example, Context, Explanation, Good Example, Good Example: Using beforeLoad for Auth Context, Loading Lifecycle, Priority: MEDIUM, ssr-data-loading: Load Data Appropriately for SSR
 
 ### Community 414 - "gallery-screen.tsx"
-Cohesion: 0.05
-Nodes (94): CategorySaveInput, GalleryScreen(), clearTray(), commit(), enqueueFiles(), onCategoryDragEnd(), onFileDragEnter(), onFileDragOver() (+86 more)
+Cohesion: 0.03
+Nodes (119): CategoryRail(), CategorySaveInput, GalleryScreen(), clearTray(), commit(), enqueueFiles(), onCategoryDragEnd(), onFileDragEnter() (+111 more)
 
 ### Community 415 - "api/src/index.ts"
-Cohesion: 0.06
-Nodes (49): AdminMutationEntity, EmailPhase, logAccess(), logEmail(), MediaFailureOp, appLogger, createRequestLogger(), RequestLogger (+41 more)
+Cohesion: 0.10
+Nodes (28): AdminMutationEntity, EmailPhase, logAccess(), logEmail(), MediaFailureOp, appLogger, createRequestLogger(), RequestLogger (+20 more)
 
 ### Community 416 - "Plan: #352: Handover polish: sweep docs (plan, progress, architecture, rest)"
 Cohesion: 0.17
@@ -2241,13 +2221,21 @@ Nodes (10): fg, font-size, hover-bg, button, $type, $value, $type, $value (+2 mo
 Cohesion: 0.25
 Nodes (7): Bad Example, Context, Explanation, Good Example, Good Example: Infinite Scroll, inf-loading-guards: Check isFetchingNextPage Before Fetching More, Priority: HIGH
 
+### Community 422 - "probe-pooler-transaction.mjs"
+Cohesion: 0.40
+Nodes (3): ADR-0007, parsed, sql
+
 ### Community 423 - "api-client biome.json"
 Cohesion: 0.40
 Nodes (4): extends, @sevendays/config/biome/base, @sevendays/config/biome/node, root
 
 ### Community 424 - "hasExactlyOneAppointmentOffering"
+Cohesion: 0.40
+Nodes (5): Decision, Global Constraints, M2 Ticket 02, Generalize the Appointment Model (schema, Zod, call sites), Implementation Plan, Self-Review (executed at plan-writing time, re-run after any edit), hasExactlyOneAppointmentOffering()
+
+### Community 425 - "verify-appointment-row.d.mts"
 Cohesion: 0.50
-Nodes (4): Global Constraints, M2 Ticket 02, Generalize the Appointment Model (schema, Zod, call sites), Implementation Plan, Self-Review (executed at plan-writing time, re-run after any edit), hasExactlyOneAppointmentOffering()
+Nodes (3): AppointmentProbeAddon, AppointmentProbeExpected, AppointmentProbeResult
 
 ### Community 426 - "inf-max-pages: Consider maxPages for Large Datasets"
 Cohesion: 0.25
@@ -2269,29 +2257,25 @@ Nodes (7): Bad Example, Context, Explanation, Good Example, Good Example: Custom
 Cohesion: 0.14
 Nodes (14): Adding A Route, Adding Links, API Routes, Building For Production, Data Fetching, Deploy to Cloudflare Workers, Linting & Formatting, Optional Configuration (+6 more)
 
-### Community 431 - "Global Constraints"
-Cohesion: 0.20
-Nodes (9): Execution amendments (recorded at close-out, 2026-09-25), Global Constraints, M5 Ticket 01, Catalog Schema + Shared Types Implementation Plan, Self-Review (recorded at planning, 2026-09-25), Task 1: Schema files, new tables, lookup `is_active`, position columns; generated migration 0006; live apply, Task 3: Live backfill + verify, then drop the backfill default (migration 0007), Task 6: The api schema-contract suite (a canonical entity round-trips each schema pair), Task 7: Full gates, docs rotation, PR/merge, the v1 pick + ledger row, issue close (+1 more)
-
 ### Community 432 - "Plan: #353 (Handover polish: sweep the author-written root files)"
 Cohesion: 0.20
 Nodes (9): Branch law, Controller pre-flight (live-run, record before Task 1), Global Constraints, Plan: #353 (Handover polish: sweep the author-written root files), Scope fences, Self-review record (written after the final append, 2026-11-23), Task 1: the hand-rewritten string, Task 2: the mechanical batch, the hand fixes, and the fix-up pass (+1 more)
 
 ### Community 433 - "dependencies"
-Cohesion: 0.10
-Nodes (20): dependencies, better-auth@^1.7.5, drizzle-orm@^0.45.2, hono@^4.6.0, @hono/zod-validator@^0.4.0, loglayer@9.4.0, @loglayer/transport-pino@3.3.0, resend@^6.26.0 (+12 more)
+Cohesion: 0.12
+Nodes (17): dependencies, better-auth@^1.7.5, drizzle-orm@^0.45.2, hono@^4.6.0, loglayer@9.4.0, @loglayer/transport-pino@3.3.0, resend@^6.26.0, @sentry/cloudflare@10.72.0 (+9 more)
 
 ### Community 434 - "studio-service.ts"
-Cohesion: 0.14
-Nodes (17): Schema changes (Drizzle migration via `db:generate`; never hand-edited), Global Constraints, M2 Ticket 01, Studio Services Catalog + Package Slug/Featured, Implementation Plan, Task 5: packages/types, slug/isFeatured + StudioService mirror (TDD), Task 1: packages/types, the Studio Service read shape (TDD), Scope fences, CreateStudioServiceInput, createStudioServiceSchema (+9 more)
+Cohesion: 0.29
+Nodes (9): createStudioServiceSchema, studioServiceAddonMatrixSchema, studioServiceBranchMatrixSchema, studioServiceSchema, studioServiceWithBranchesSchema, fullRow, ADR-0019, ADR-0020 (+1 more)
 
 ### Community 435 - "head"
-Cohesion: 0.22
-Nodes (8): head(), ADR-0019: R2 media topology — presigned direct upload, public bucket, object-key storage, Alternatives Considered, Amendments, Consequences, Context, Decision, The media pipeline (ADR-0019)
+Cohesion: 0.33
+Nodes (5): ADR-0019: R2 media topology: presigned direct upload, public bucket, object-key storage, Alternatives Considered, Amendments, Consequences, Context
 
 ### Community 436 - "ref_drizzle_orm"
-Cohesion: 0.05
-Nodes (55): JunctionRow, MediaEnv, ADR-0019, addonServices, ADR-0020, appointmentAddonServices, ADR-0020, appointmentKindEnum (+47 more)
+Cohesion: 0.04
+Nodes (78): FlipInput, MediaEnv, addonServiceSeeds, attireSeeds, branchSeeds, featuredPackageNames, inclusionSignatures(), PackageSeed (+70 more)
 
 ### Community 440 - "pf-route-prefetch: Prefetch Data During Route Transitions"
 Cohesion: 0.25
@@ -2301,53 +2285,25 @@ Nodes (7): Bad Example, Context, Explanation, Good Example, Good Example: Parall
 Cohesion: 0.25
 Nodes (7): Bad Example, Context, Explanation, Good Example: React State (Pages Router / Remix), Good Example: Server Components (App Router), Priority: CRITICAL, ssr-client-per-request: Create QueryClient Per Request
 
-### Community 442 - "AppType"
-Cohesion: 0.07
-Nodes (33): AppType, Task 3: Export AppType via a types-only subpath export, Global Constraints, M2 Pre-flight 2/5, Shared API client over Hono RPC (#22) Implementation Plan, Task 1: Chain the API so `AppType` carries its route schema (+ validator split), Task 2: Package scaffold + client core (createApiClient, unwrap, ApiClientError), Task 3: Route wrappers + Seam 1 loopback suite (mock API, injectable fetch), Task 4: Full gates, docs, ticket close-out (+25 more)
-
-### Community 443 - "Milestone 4 — Admin Auth (v1-track) (spec)"
-Cohesion: 0.22
-Nodes (8): Milestone 4 — Admin Auth (v1-track) (spec), Out of scope, Problem Statement, References, Solution, Tickets, User Stories, Verification (the milestone gate)
+### Community 442 - "File Structure"
+Cohesion: 0.18
+Nodes (10): Acceptance criteria mapping (for the PR description), File Structure, Global Constraints, M2 Ticket 05, Landing Packages Pages, Implementation Plan, Task 1: Land the glossary branch content (doc duty, spec precondition), Task 2: Landing data layer, server functions, query factories, `peso` (TDD), Task 4: Home, hero, Book-now CTA, featured strip with fallback (TDD), Task 5: `/packages` + `/packages/:slug`, routes and the 404 mapping (TDD) (+2 more)
 
 ### Community 444 - "submissions-tab.tsx"
-Cohesion: 0.08
-Nodes (55): SegmentedControl(), SUBMISSION_STATUS_META, Notification(), PENDING_SKELETON_KEYS, ADR-0028, PENDING_ROW_KEYS, SubmissionsTab(), handleAccept() (+47 more)
-
-### Community 445 - "Global Constraints"
-Cohesion: 0.22
-Nodes (8): Global Constraints, M4 Ticket 03, Login UI + _shell Session Gate (owner-ruled hybrid composition) Implementation Plan, Self-Review (recorded at planning time), Task 1: The browser auth client + the `/login` route (the owner-ruled hybrid composition), Task 3: Sign-out in the user card (the Option-2 inline affordance), Task 4: The live dev verification, gate matrix, provisioning, revocation, frames (controller-run), Task 5: Full gate, docs rotation, PR, merge, and the watched deploy, Task 6: v1 pick + ledger row + issue close (the runbook tail)
-
-### Community 446 - "Global Constraints"
-Cohesion: 0.25
-Nodes (7): Admin Shell + IA (Variant A) + the Tier-1 Pull-List (M3 ticket #100) Implementation Plan, Global Constraints, Self-Review, Task 2: The decided form substrate, TanStack Form + zod 4 proven in the consuming app, Task 3: The IA, routes, titles, and stub screens, Task 5: Verification, SSR smoke, a11y + look gates, the minors, full check, Task 6: Docs, gates, PR, handover
+Cohesion: 0.07
+Nodes (61): SUBMISSION_STATUS_META, SubmissionStatusBadge(), Notification(), PENDING_SKELETON_KEYS, ADR-0028, PENDING_ROW_KEYS, SubmissionsTab(), handleAccept() (+53 more)
 
 ### Community 448 - "@fontsource-variable/figtree@^5.3.0"
 Cohesion: 0.20
 Nodes (6): @fontsource-variable/figtree@^5.3.0, @sevendays/types@workspace:*, @tanstack/react-start@latest, @fontsource-variable/figtree, @sevendays/types, @tanstack/react-start
 
-### Community 449 - "ADR-0027: Session-verify amortization — both halves, the ruled 60 s bound"
-Cohesion: 0.33
-Nodes (5): ADR-0027: Session-verify amortization — both halves, the ruled 60 s bound, Alternatives Considered, Consequences, Context, Decision
-
-### Community 450 - "File Structure"
-Cohesion: 0.40
-Nodes (5): File Structure, Task 2: The wire swap's client follow-through, the package wrapper + the landing type sweep, Task 3: Branches active-only + the appointment-resolution pin + the CMS-path slug 404, Task 4: `GET /api/v1/gallery` + `GET /api/v1/testimonials`, services, routes, wrappers, Task 5: Full gates + docs rotation + PR/merge + v1 pick + issue close
-
 ### Community 451 - "print-size.ts"
 Cohesion: 0.70
 Nodes (3): createPrintSizeSchema, printSizeSchema, updatePrintSizeSchema
 
-### Community 454 - "Task 2: The api pins, the cover-commit media_failure, the actorId length, the corrected comment"
-Cohesion: 0.50
-Nodes (4): mutations(), byEvt(), parse(), Task 2: The api pins, the cover-commit media_failure, the actorId length, the corrected comment
-
-### Community 455 - "save"
-Cohesion: 0.67
-Nodes (3): put(), save(), Task 2: The nullable wire, `packages/types` (TDD) + `apps/api` (the one-line widening + ten suite pins)
-
 ### Community 458 - "ADR-0012: exactly-one booked offering"
-Cohesion: 0.33
-Nodes (5): ADR-0012: Exactly-one booked offering, enforced on both sides, Alternatives Considered, Consequences, Context, Decision
+Cohesion: 0.40
+Nodes (4): ADR-0012: Exactly-one booked offering, enforced on both sides, Alternatives Considered, Consequences, Context
 
 ### Community 460 - "ui/components.json"
 Cohesion: 0.11
@@ -2355,35 +2311,35 @@ Nodes (17): aliases, components, hooks, lib, ui, utils, iconLibrary, rsc (+9 mor
 
 ### Community 462 - "Implementation Decisions"
 Cohesion: 0.12
-Nodes (15): Admin shell & IA (tickets #59 + #93), Brand & the token layer (tickets #90, #57, #92), Component inventory — the canonical record (ticket #58, extended by #60), Distribution: `packages/ui` as the shared library (ticket #56 → ADR-0017), Further Notes, Implementation Decisions, Landing refactor, surface by surface (ticket #60), Milestone 3 — UI/UX Design System (spec) (+7 more)
+Nodes (15): Admin shell & IA (tickets #59 + #93), Brand & the token layer (tickets #90, #57, #92), Component inventory: the canonical record (ticket #58, extended by #60), Distribution: `packages/ui` as the shared library (ticket #56 → ADR-0017), Further Notes, Implementation Decisions, Landing refactor, surface by surface (ticket #60), Milestone 3: UI/UX Design System (spec) (+7 more)
 
 ### Community 463 - "types/src/index.ts"
-Cohesion: 0.07
-Nodes (39): envSchema, ADR-0007, ADR-0021, logMediaFailure(), addonServices, ADR-0006, admin, adminMedia (+31 more)
+Cohesion: 0.06
+Nodes (37): envSchema, ADR-0007, ADR-0021, addonServices, ADR-0006, branches, ADR-0006, gallery (+29 more)
 
 ### Community 464 - "admin-gallery.ts"
-Cohesion: 0.08
-Nodes (59): logAdminMutation(), adminGalleryCategories, ADR-0006, adminTestimonials, ADR-0006, galleryPhotos, AdminDeleteFailure, AdminDeleteResult (+51 more)
+Cohesion: 0.09
+Nodes (58): logMediaFailure(), adminGalleryCategories, ADR-0006, adminTestimonials, ADR-0006, galleryPhotos, AdminDeleteFailure, AdminDeleteResult (+50 more)
 
 ### Community 466 - "filters.ts"
-Cohesion: 0.17
-Nodes (20): AUDIT_ACTION_LABELS, AUDIT_ENTITY_LABELS, AUDIT_PAGE_SIZE, auditDateWindow(), AuditLogSearch, AuditWireRow, dateParam, dayStartUtc() (+12 more)
+Cohesion: 0.10
+Nodes (34): AuditResult, fetchAuditActors, fetchAuditLogPage, readDbUrl(), requireAuditSession(), ADR-0018, ADR-0023, AUDIT_ACTION_LABELS (+26 more)
 
 ### Community 467 - "cms-queries.ts"
 Cohesion: 0.08
-Nodes (36): visibleRow(), adminAddonQueries, adminBranchQueries, adminGalleryQueries, adminLookupQueries, adminPackageQueries, adminStudioServiceQueries, adminTestimonialQueries (+28 more)
+Nodes (35): visibleRow(), adminAddonQueries, adminBranchQueries, adminGalleryQueries, adminLookupQueries, adminPackageQueries, adminStudioServiceQueries, adminTestimonialQueries (+27 more)
 
 ### Community 468 - "ServicePackageRead"
-Cohesion: 0.07
-Nodes (45): FlipInput, PackageDetail(), toNotFoundError(), createAppointment, getAddonServices, getAppointment, getBranches, getGallery (+37 more)
+Cohesion: 0.08
+Nodes (38): toNotFoundError(), createAppointment, getAddonServices, getAppointment, getBranches, getGallery, getServicePackageBySlug, getServicePackages (+30 more)
 
 ### Community 469 - "compilerOptions"
 Cohesion: 0.12
 Nodes (14): compilerOptions, declaration, declarationMap, noEmit, outDir, rootDir, extends, include (+6 more)
 
-### Community 473 - "unwrap.ts"
-Cohesion: 0.11
-Nodes (17): CreateEndpoint, CreateInput, RpcClient, ADR-0006, CreateEndpoint, GetEndpoint, BySlugEndpoint, GetPackageBySlugArgs (+9 more)
+### Community 473 - "unwrap"
+Cohesion: 0.08
+Nodes (40): validatedQuery(), Global Constraints, M2 Pre-flight 2/5, Shared API client over Hono RPC (#22) Implementation Plan, Self-Review, Task 2: Package scaffold + client core (createApiClient, unwrap, ApiClientError), Task 3: Route wrappers + Seam 1 loopback suite (mock API, injectable fetch), Task 4: Full gates, docs, ticket close-out, Verified pre-plan facts (probed against the real toolchain 2026-09-04) (+32 more)
 
 ### Community 475 - "Verify script: confirmation emails"
 Cohesion: 0.27
@@ -2401,13 +2357,13 @@ Nodes (4): Getting Started, Learn More, Getting Started, Learn More
 Cohesion: 0.33
 Nodes (5): ADR-0013: One appointments table, nullable offering refs, booked-price snapshots, Alternatives Considered, Consequences, Context, Decision
 
-### Community 481 - "ADR-0014: email send topology"
-Cohesion: 0.33
-Nodes (5): ADR-0014: Confirmation email — sent after the DB commit via waitUntil, deduped by idempotency key, Alternatives Considered, Consequences, Context, Decision
+### Community 481 - "appointments.test.ts"
+Cohesion: 0.06
+Nodes (39): buildConfirmationEmail(), ConfirmationEmail, ConfirmationEmailInput, ConfirmationEmailScheduler, EMAIL_FROM, escapeHtml(), PH_DATE_TIME, phDateTime() (+31 more)
 
 ### Community 482 - "Plan: #80 seed v1 branch"
-Cohesion: 0.22
-Nodes (9): File Structure, Task 1: Re-derive the audit's two false-positive tokens (AC 1's verdict, landed on main), Task 2: Author the seed ruleset, the record (landed on main), Task 3: The dry-run rewrite, filter the clone and prove the lineage (loop until clean), Task 5: The seed content commit, part 2, client-safe docs + AGENTS.md, then the one commit, Task 6: Local booking-free verification, the landing serves (AC 4), Task 7: Evidence pack → owner sign-off → the one-way push (AC 5 + AC 6), Task 8: Main-side close-out, the tick, the record, the graph (+1 more)
+Cohesion: 0.18
+Nodes (10): File Structure, Global Constraints, Seed the v1 branch, the one filter-repo pass (booking-free artifact line) (#80) Implementation Plan, Task 1: Re-derive the audit's two false-positive tokens (AC 1's verdict, landed on main), Task 2: Author the seed ruleset, the record (landed on main), Task 3: The dry-run rewrite, filter the clone and prove the lineage (loop until clean), Task 6: Local booking-free verification, the landing serves (AC 4), Task 7: Evidence pack → owner sign-off → the one-way push (AC 5 + AC 6) (+2 more)
 
 ### Community 483 - "Global Constraints"
 Cohesion: 0.20
@@ -2426,32 +2382,32 @@ Cohesion: 0.27
 Nodes (10): argv, audit(), failUsage(), git(), makeFixture(), ADR-0015, runGit(), selfTest() (+2 more)
 
 ### Community 494 - "package-editor.tsx"
-Cohesion: 0.05
-Nodes (68): PACKAGE_NOT_FOUND_LINE, AttireFlipInput, SectionSegmentProps, SizeFlipInput, SizeSectionHandlers, EditorDisplayErrors, KIND_ICONS, PackageEditor() (+60 more)
+Cohesion: 0.04
+Nodes (82): PACKAGE_NOT_FOUND_LINE, onPhotoDragEnd(), AttireFlipInput, SectionSegmentProps, SizeFlipInput, SizeSectionHandlers, EditorDisplayErrors, KIND_ICONS (+74 more)
 
 ### Community 497 - "scripts"
 Cohesion: 0.18
 Nodes (11): scripts, build, cf-typegen, deploy, dev, fix, fix:unsafe, format (+3 more)
 
-### Community 498 - "Plan: #78 export audit file structure"
-Cohesion: 0.25
-Nodes (7): Export audit script, `git log -S`/`-G` sweeps keyed to the absence inventory (#78) Implementation Plan, File Structure, Global Constraints, Task 1: The instrument, token inventory, sweeper, CLI, detection proof, Task 2: The proofs, self-test, sabotage torture, `--repo` clone sweep, Task 3: Consumer documentation, plan.md pointer + progress.md record (incl. the #80 flags), Task 4: graphify, final gates, handoff
+### Community 498 - "bookableBranchNames"
+Cohesion: 0.07
+Nodes (25): bookableBranchNames(), BRANCHES, CALAMBA, DIPOLOG, ILIGAN, Delivery Versions: v1 (Free Handover) / v2 (Paid Booking System) (spec), Further Notes, Handover Mechanics: #75 (facts from #69) (+17 more)
 
 ### Community 499 - "global-search.ts"
-Cohesion: 0.11
-Nodes (34): thumbUrl(), buildSearchIndex(), focusUrlFor(), GROUP_ROUTES, IndexedPhoto, runSearch(), SEARCH_BODY_WEIGHT, SEARCH_COPY (+26 more)
+Cohesion: 0.12
+Nodes (31): thumbUrl(), buildSearchIndex(), focusUrlFor(), GROUP_ROUTES, IndexedPhoto, runSearch(), SEARCH_BODY_WEIGHT, SEARCH_COPY (+23 more)
 
 ### Community 500 - "Ledger"
-Cohesion: 0.08
-Nodes (48): adminServicePackages, ADR-0006, servicePackages, ADR-0006, CoverResolution, createAdminPackage(), Detail, entityFields() (+40 more)
+Cohesion: 0.07
+Nodes (60): adminServicePackages, ADR-0006, CoverResolution, createAdminPackage(), Detail, entityFields(), getAdminPackage(), listAdminPackages() (+52 more)
 
 ### Community 501 - "studio-services-screen.tsx"
-Cohesion: 0.07
-Nodes (103): AddonsScreen(), BulkFlipOutcome, EditingTarget, PENDING_ROW_KEYS, SaveAddonInput, ADR-0020, BranchesScreen(), handleCoverStatus() (+95 more)
+Cohesion: 0.06
+Nodes (116): AddonsScreen(), BulkFlipOutcome, EditingTarget, PENDING_ROW_KEYS, SaveAddonInput, SaveAddonOutcome, ADR-0020, AuditLogScreen() (+108 more)
 
 ### Community 502 - "ADR-0017: Shared UI package — the shadcn monorepo pattern"
 Cohesion: 0.33
-Nodes (5): ADR-0017: Shared UI package — the shadcn monorepo pattern, Alternatives Considered, Consequences, Context, Decision
+Nodes (5): ADR-0017: Shared UI package: the shadcn monorepo pattern, Alternatives Considered, Consequences, Context, Decision
 
 ### Community 503 - "Plan: #82 pick discipline"
 Cohesion: 0.17
@@ -2461,41 +2417,37 @@ Nodes (11): #82, Pick Discipline Stood Up: Runbook + First Real Picks, Implement
 Cohesion: 0.60
 Nodes (5): radius, radius, radius, $type, $value
 
-### Community 510 - "about.tsx"
-Cohesion: 0.11
-Nodes (22): MosaicPhotoGrid(), AboutSkeleton(), HomeSkeleton(), PackageDetailSkeleton(), PackagesSkeleton(), SLOTS_3, SLOTS_4, SLOTS_6 (+14 more)
+### Community 510 - "buttonVariants"
+Cohesion: 0.07
+Nodes (46): CatalogPlates(), MosaicPhotoGrid(), NotFound(), Reveal(), ServiceTeaserItem(), AboutSkeleton(), BranchesSkeleton(), PackageDetailSkeleton() (+38 more)
 
 ### Community 512 - "CreateAppointmentArgs"
-Cohesion: 0.07
-Nodes (25): ADR-0015: Two-edition delivery — one filter-repo seed plus cherry-pick maintenance, Alternatives Considered, Consequences, Context, Decision, Delivery Versions — v1 (Free Handover) / v2 (Paid Booking System) (spec), Further Notes, Handover Mechanics — #75 (facts from #69) (+17 more)
+Cohesion: 0.12
+Nodes (15): ADR-0015: Two-edition delivery: one filter-repo seed plus cherry-pick maintenance, Alternatives Considered, Consequences, Context, Decision, Problem Statement, architecture.md Alignment Pass (ticket #115) Implementation Plan, Global Constraints (+7 more)
 
 ### Community 513 - "notFound"
-Cohesion: 0.05
-Nodes (61): Bad Example, Context, err-not-found: Handle Not-Found Routes Properly, Explanation, Good Example: Catch-All Route, Good Example: Nested Not Found Bubbling, Good Example: Not Found with Data, Good Example: Root-Level Not Found (+53 more)
+Cohesion: 0.06
+Nodes (39): Bad Example, Context, Error Handling Callbacks, Explanation, Good Example, Good Example: With TanStack Query, load-error-handling: Handle Loader Errors Appropriately, Priority: HIGH (+31 more)
 
 ### Community 516 - "Phase A — the dedicated stack (no client dependency)"
 Cohesion: 0.11
 Nodes (17): A1 The Cloudflare account, the subdomain, the ship token, A2 The Supabase org + project, A3 The fresh database: migrations, seed, the carry, the smoke-staff, A4 The fresh bucket (docs/media-bucket-runbook.md § Fresh bucket at ship), A5 Secrets + vars: the complete `v1` GitHub environment write-up, A6 The deploy under the scoped roles (the dry-run gate), A7 The CI re-point: the `v1` environment's deploy identity, B1 The media copy (scripted list+copy) (+9 more)
 
-### Community 519 - "v1 triage classifier script"
-Cohesion: 0.43
-Nodes (7): CLUSTER, failUsage(), git(), isMainOnly(), loadMainOnlyPrefixes(), main(), ADR-0015
-
 ### Community 521 - "@sevendays/types@workspace:*"
-Cohesion: 0.30
-Nodes (5): types, @sevendays/types@workspace:*, exports, ./app, @sevendays/types
+Cohesion: 0.67
+Nodes (3): types, exports, ./app
 
 ### Community 522 - "metrics.functions.ts"
 Cohesion: 0.23
 Nodes (14): POSTHOG_DEFAULT_API_HOST, readHostList(), readMetricsEnv(), readTrimmed(), FULL, ADR-0023, fetchMetricsContent, fetchMetricsDbProbes (+6 more)
 
 ### Community 523 - "cf.ts"
-Cohesion: 0.17
-Nodes (15): bucketStart(), CF_GRAPHQL_URL, InvocationsRow, METRICS_WINDOWS, metricsWindowSchema, mungeWorkerSeries(), ENV, ADR-0023 (+7 more)
+Cohesion: 0.16
+Nodes (17): bucketStart(), CF_GRAPHQL_URL, fetchOneSeries(), fetchWorkerMetrics(), InvocationsRow, METRICS_WINDOWS, mungeWorkerSeries(), ENV (+9 more)
 
-### Community 526 - "createApiClient"
-Cohesion: 0.09
-Nodes (31): Global Constraints, M2 Pre-flight 3/5, Landing: TanStack Query SSR wiring + API_URL + sample branches call (#23) Implementation Plan, Self-Review (done pre-flight, 2026-09-05), Task 1: Deps + server-side API_URL seam + data layer, Task 2: Query SSR wiring + sample branches call, Task 3: End-to-end verification (dev + loud-fail + prod-shaped workerd + leak scan), Task 4: Full gates + docs cross-linking, Verified pre-plan facts (probed against the real toolchain 2026-09-05) (+23 more)
+### Community 526 - "Global Constraints"
+Cohesion: 0.22
+Nodes (8): Global Constraints, M2 Pre-flight 3/5, Landing: TanStack Query SSR wiring + API_URL + sample branches call (#23) Implementation Plan, Self-Review (done pre-flight, 2026-09-05), Task 1: Deps + server-side API_URL seam + data layer, Task 2: Query SSR wiring + sample branches call, Task 3: End-to-end verification (dev + loud-fail + prod-shaped workerd + leak scan), Task 4: Full gates + docs cross-linking, Verified pre-plan facts (probed against the real toolchain 2026-09-05)
 
 ### Community 527 - "design-tokens-starter.json"
 Cohesion: 0.15
@@ -2507,23 +2459,23 @@ Nodes (10): Global Constraints, M5 ticket 09, Close-out: admin test suite, seed 
 
 ### Community 529 - "ADR-0018: Two-role staff model — the admin gate stays owner-held"
 Cohesion: 0.33
-Nodes (5): ADR-0018: Two-role staff model — the admin gate stays owner-held, Alternatives Considered, Consequences, Context, Decision
+Nodes (5): ADR-0018: Two-role staff model: the admin gate stays owner-held, Alternatives Considered, Consequences, Context, Decision
 
 ### Community 531 - "badRequest"
-Cohesion: 0.06
-Nodes (56): appointments, ADR-0006, appointmentProjection, createAppointment(), CreateAppointmentResult, CreateReason, fail(), fetchAddonEntries() (+48 more)
+Cohesion: 0.05
+Nodes (64): FlipInput, appointments, servicePackages, fetchComposition(), appointmentProjection, createAppointment(), CreateAppointmentResult, CreateReason (+56 more)
 
-### Community 532 - "Plan: #334 — Service covers: teaser variant pass + owner reaction"
-Cohesion: 0.17
-Nodes (11): Execution record (2026-11-21, what actually ran), Global Constraints, Owner rulings (recorded), Plan: #334, Service covers: teaser variant pass + owner reaction, Scope fences, Self-review checklist (controller pass, run before handoff), Task 1, staging: the api leg + the rig + the plan record (no browser yet), Task 2, the admin act: the owner's bind + the four preview states (the go gate) (+3 more)
+### Community 532 - "landing/src/routes/__root.tsx"
+Cohesion: 0.06
+Nodes (40): PostHogProvider(), PostHogProviderProps, RootDocument(), RouterContext, AnnouncementBanner(), MobileNav(), SiteFooter(), SiteHeader() (+32 more)
 
 ### Community 533 - "connect"
 Cohesion: 0.32
 Nodes (12): check(), main(), peso(), results, connect(), evaluate(), go(), send() (+4 more)
 
 ### Community 536 - "ref_tanstack_react_router"
-Cohesion: 0.06
-Nodes (46): CategoryRail(), presign(), railEntryClass(), SortableCategoryEntry(), SortablePhotoCard(), AccountTab(), changePassword(), AccountUser (+38 more)
+Cohesion: 0.04
+Nodes (73): AUDIT_ACTION_BADGE_CLASSES, FilterDate(), FilterSelect(), PendingSpinner(), SegmentedControl(), editButton(), editButton(), InclusionEditorRow() (+65 more)
 
 ### Community 538 - "Plan: #341 — Image viewer: teaser variant pass + owner reaction"
 Cohesion: 0.18
@@ -2538,12 +2490,12 @@ Cohesion: 0.18
 Nodes (10): Global Constraints, M4 Ticket 02, Admin Auth Server Live (/api/auth routes, per-request instances, create-staff CLI) Implementation Plan, Self-Review (recorded at planning time), Task 1: The `/api/auth/*` catch-all route, BetterAuth's handler, per request, Task 2: The session server functions, `getSession` / `ensureSession`, Task 3: The `create-staff` script + the in-repo provisioning/reset runbook, Task 4: Local dev env values (gitignored, this task has NO commit), Task 5: The live dev verification, probe, refusal, provisioning, sign-in, Postgres rows (+2 more)
 
 ### Community 543 - "unwrap"
-Cohesion: 0.19
-Nodes (27): Task 4: packages/api-client, the three wrappers + mock endpoints + loopback tests (TDD), Task 2: The api-client admin wrappers + the admin server-function seam + query factories, File Structure, M5 Ticket 06, Admin screens: branches, studio services + both matrices, add-ons (UI-bearing) Implementation Plan, Task 1: Ordering gate, branch, baselines, Task 2: Wrapper extensions + the admin server-fn saves/matrices + query factories, Task 9: Full gates, docs rotation, PR/merge, close, M5 Ticket 07, Admin screens: gallery, testimonials, lookups (UI-bearing) Implementation Plan (+19 more)
+Cohesion: 0.23
+Nodes (21): M5 Ticket 06, Admin screens: branches, studio services + both matrices, add-ons (UI-bearing) Implementation Plan, Task 1: Ordering gate, branch, baselines, Task 2: Wrapper extensions + the admin server-fn saves/matrices + query factories, M5 Ticket 07, Admin screens: gallery, testimonials, lookups (UI-bearing) Implementation Plan, Self-Review, Task 1: Ordering gate, branch, baselines, Task 4: `packages/api-client`, the siteSettings wrappers + the mock's GET/PUT subtree, Task 4: `packages/api-client`, the submission wrappers + the mock's subtree (+13 more)
 
 ### Community 548 - "mock-api.ts"
 Cohesion: 0.07
-Nodes (30): RFC-4122, ADR-0016: Frontends call the API through a service binding in deployed environments, Alternatives Considered, Consequences, Context, Decision, Self-Review, CreateApiClientOptions (+22 more)
+Nodes (29): RFC-4122, ADR-0016: Frontends call the API through a service binding in deployed environments, Alternatives Considered, Consequences, Context, Decision, Task 2: Landing data layer, addon-services + appointment server fns, `phDateTime`, toLoopbackFetch() (+21 more)
 
 ### Community 550 - "src/media.ts"
 Cohesion: 0.24
@@ -2553,21 +2505,13 @@ Nodes (9): MEDIA_CONTENT_TYPES, MediaContentType, mediaPresignRequestSchema, med
 Cohesion: 0.18
 Nodes (13): getBranches, getSiteSettings, getApiClient(), getApiUrl(), getInternalFetchDeps(), ADR-0004, ADR-0006, ADR-0016 (+5 more)
 
-### Community 553 - "shared.tsx"
-Cohesion: 0.08
-Nodes (46): SaveAddonOutcome, DeactivateConfirm(), GuardedConfirm(), LightEntityEditor(), PendingSpinner(), SubmissionStatusBadge(), Global Constraints, Task 1: Scaffold, worktree, fixtures, nav registry, route, prototype chrome (+38 more)
-
-### Community 554 - "admin/src/lib/nav.ts"
-Cohesion: 0.20
-Nodes (15): NavGroup, navGroups, NavItem, NavTo, taxonomy, ADR-0018, ADR-0018, visibleNavGroups() (+7 more)
+### Community 553 - "Global Constraints"
+Cohesion: 0.29
+Nodes (6): Global Constraints, M5 Prototype: Admin CMS Compositions (wayfinder #131) Implementation Plan, Self-Review, Task 1: Scaffold, worktree, fixtures, nav registry, route, prototype chrome, Task 5: The frame pass + full gates, Task 6: The owner reaction (HITL) → verdicts → wayfinder resolution
 
 ### Community 555 - "read-cache.test.ts"
-Cohesion: 0.08
-Nodes (33): ADMIN_MUTATION_READS, adminEvictPublicReads(), CACHED_READ_PREFIXES, CachedPublicRead, defaultStore(), evictCachedReads(), getReadCacheStore(), isCachedReadPath() (+25 more)
-
-### Community 556 - "Staff provisioning & password reset (v1)"
-Cohesion: 0.40
-Nodes (4): Creating a staff user, Resetting a staff password, Staff provisioning & password reset (v1), Verifying sign-in (dev)
+Cohesion: 0.09
+Nodes (31): ADMIN_MUTATION_READS, adminEvictPublicReads(), CACHED_READ_PREFIXES, CachedPublicRead, defaultStore(), evictCachedReads(), getReadCacheStore(), isCachedReadPath() (+23 more)
 
 ### Community 558 - "Global Constraints"
 Cohesion: 0.13
@@ -2575,23 +2519,19 @@ Nodes (14): Global Constraints, M8 ticket 05, Exit gate, re-run the baseline, cl
 
 ### Community 560 - "ADR-0022: Standalone Playwright as the browser-E2E and visual-regression foundation"
 Cohesion: 0.29
-Nodes (6): ADR-0022: Standalone Playwright as the browser-E2E and visual-regression foundation, Alternatives Considered, Amendment — 2026-11-22: CMS-content masking policy (#346), Consequences, Context, Decision
-
-### Community 561 - "admin-studio-services.ts"
-Cohesion: 0.17
-Nodes (25): adminStudioServices, ADR-0006, deleteAdminStudioService(), assembleAdminStudioServices(), BranchEnv, createAdminStudioService(), getAdminStudioService(), listAdminStudioServices() (+17 more)
+Nodes (6): ADR-0022: Standalone Playwright as the browser-E2E and visual-regression foundation, Alternatives Considered, Amendment (2026-11-22): CMS-content masking policy (#346), Consequences, Context, Decision
 
 ### Community 562 - "ADR-0023: The observability data path — admin server functions own the analytics queries"
 Cohesion: 0.33
-Nodes (5): ADR-0023: The observability data path — admin server functions own the analytics queries, Alternatives Considered, Consequences, Context, Decision
+Nodes (5): ADR-0023: The observability data path: admin server functions own the analytics queries, Alternatives Considered, Consequences, Context, Decision
 
 ### Community 565 - "Plan: #338 — Create-button polish: teaser variant pass + owner reaction"
 Cohesion: 0.20
 Nodes (9): Global Constraints, Owner rulings (recorded), Plan: #338, Create-button polish: teaser variant pass + owner reaction, Scope fences, Self-review checklist (controller pass, run before handoff), Task 1, staging: the capture rig + the plan record (no browser yet), Task 2, the headed capture pass (the go gate), Task 3, the owner reaction + disposition (+1 more)
 
-### Community 566 - "ref_zod"
-Cohesion: 0.12
-Nodes (20): adminTestimonialSubmissions, idParam, ADR-0021, rateLimitSubmissions(), testimonialSubmissionsRoutes, ADR-0006, ADR-0016, nextTestimonialPosition() (+12 more)
+### Community 566 - "types/src/index.ts"
+Cohesion: 0.10
+Nodes (43): logAdminMutation(), adminAddonServices, ADR-0006, admin, adminAttires, ADR-0006, adminSiteSettings, adminTestimonialSubmissions (+35 more)
 
 ### Community 567 - "load-deferred-data: Split Critical and Non-Critical Data"
 Cohesion: 0.25
@@ -2602,8 +2542,8 @@ Cohesion: 0.22
 Nodes (8): Global Constraints, Recon state this plan starts from (verified live 2026-10-10, pre-plan), Task 1: The seven-assertion suite, Task 2: The workflow wiring + the config comment refresh, Task 3: The owner gate, `smoke-staff` + the teaser environment secrets, Task 4: The docs rotation + the graph refresh, Task 5: Full gates, the dispatch verification, the PR, the close-out, and the v1 pick (expected SKIP), The production smoke, the verify gate's executable leg (#190) Implementation Plan
 
 ### Community 571 - "r2.ts"
-Cohesion: 0.16
-Nodes (26): fetchOneSeries(), fetchWorkerMetrics(), windowToRange(), MetricsResult, R2AnalyticsConfig, CLASS_A_ACTIONS, CLASS_B_ACTIONS, classifyActionType() (+18 more)
+Cohesion: 0.11
+Nodes (34): MetricsWindow, windowToRange(), MetricsResult, R2AnalyticsConfig, CLASS_A_ACTIONS, CLASS_B_ACTIONS, classifyActionType(), fetchR2Dataset() (+26 more)
 
 ### Community 572 - "primitive"
 Cohesion: 0.20
@@ -2630,12 +2570,12 @@ Cohesion: 0.22
 Nodes (8): File Structure, Global Constraints, M6 Ticket 07, The Playwright pre-flight foundation Implementation Plan, Self-review record (planner), Task 1: The foundation at the root, devDep, script, config, the smoke home, Task 2: The CI leg, e2e.yml + the teaser E2E_BASE_URL, Task 3: The v1 fence, paths.txt records the three main-only paths, Task 4: Gates, the CDP-green proof, docs rotation, PR/merge, post-merge verification, ledger, close
 
 ### Community 581 - "admin-sidebar.tsx"
-Cohesion: 0.05
-Nodes (62): BRAND_ROW_RAIL_CLASSES, BrandLockup, brandLockup(), LOCKUP_MONOGRAM, LOGO_CHIP_GEOMETRY_CLASSES, LOGO_IMG_CLASSES, withLogo, buildSiteSettingsSavePayload() (+54 more)
+Cohesion: 0.09
+Nodes (32): BRAND_ROW_RAIL_CLASSES, BrandLockup, brandLockup(), LOCKUP_MONOGRAM, LOGO_CHIP_GEOMETRY_CLASSES, LOGO_IMG_CLASSES, withLogo, AdminLockup() (+24 more)
 
 ### Community 582 - "ADR-0020: Unpriced catalog items — nullable prices end to end, snapshots included"
 Cohesion: 0.33
-Nodes (5): ADR-0020: Unpriced catalog items — nullable prices end to end, snapshots included, Alternatives Considered, Consequences, Context, Decision
+Nodes (5): ADR-0020: Unpriced catalog items: nullable prices end to end, snapshots included, Alternatives Considered, Consequences, Context, Decision
 
 ### Community 583 - "ship-media-copy.mjs"
 Cohesion: 0.20
@@ -2643,39 +2583,35 @@ Nodes (6): aws4fetch@1.0.20, dest, ADR-0019, objects, source, aws4fetch
 
 ### Community 584 - "ADR-0021: Reset emails — a second email class over the API's Resend seam, via the service binding"
 Cohesion: 0.33
-Nodes (5): ADR-0021: Reset emails — a second email class over the API's Resend seam, via the service binding, Alternatives Considered, Consequences, Context, Decision
+Nodes (5): ADR-0021: Reset emails: a second email class over the API's Resend seam, via the service binding, Alternatives Considered, Consequences, Context, Decision
 
 ### Community 586 - "measure-theme-pairs.mjs"
 Cohesion: 0.13
 Nodes (12): clamp01(), contrast(), css, DARK_BLOCK, DARK_PAIRS, LIGHT_PAIRS, oklchToSrgb(), rawOklch() (+4 more)
 
-### Community 587 - "File Structure"
-Cohesion: 0.50
-Nodes (4): File Structure, Task 5: `apps/landing`, pageviews + web vitals on the landing's provider, landing only, Task 6: The rendered variants, the owner's ratification gate, Task 8: Gates, docs rotation (box 5 TICKED), PR/merge, the v1 pick, ledger, issue close
-
 ### Community 588 - "admin-entities.ts"
-Cohesion: 0.10
-Nodes (46): adminAddonServices, ADR-0006, adminAttires, ADR-0006, adminBranches, ADR-0006, adminPrintSizes, ADR-0006 (+38 more)
+Cohesion: 0.07
+Nodes (63): adminBranches, ADR-0006, adminPrintSizes, ADR-0006, adminStudioServices, ADR-0006, ADR-0006, deleteAdminStudioService() (+55 more)
 
 ### Community 591 - "probes.ts"
 Cohesion: 0.13
-Nodes (29): collectContentCensus(), collectDbProbes(), ADR-0011, File Structure, Task 1: `packages/db`, the probe module + the admin SQL-shape tests (TDD), Task 3: `apps/admin`, the DB result-union wrapper, the session-gated server fns, the query factories (TDD), Task 4: `apps/admin` + `packages/ui`, the dashboard screen, the app-local charts, the `--chart-*` tokens, the #93 stub's death, Task 5: The rendered variants, the owner's ratification gate (+21 more)
+Nodes (28): collectContentCensus(), collectDbProbes(), ADR-0011, File Structure, Task 1: `packages/db`, the probe module + the admin SQL-shape tests (TDD), Task 3: `apps/admin`, the DB result-union wrapper, the session-gated server fns, the query factories (TDD), Task 4: `apps/admin` + `packages/ui`, the dashboard screen, the app-local charts, the `--chart-*` tokens, the #93 stub's death, Task 5: The rendered variants, the owner's ratification gate (+20 more)
 
 ### Community 596 - "File Structure"
 Cohesion: 0.14
 Nodes (16): check(), main(), ADR-0020, peso(), results, selectFeatured(), File Structure, Global Constraints (+8 more)
 
 ### Community 598 - "services/media.ts"
-Cohesion: 0.04
-Nodes (68): commitStagingKey(), resolveCover(), commitUpload(), CommitUploadResult, EXTENSIONS, FINAL_PREFIXES, MAX_THUMBNAIL_INPUT_BYTES, MAX_UPLOAD_BYTES (+60 more)
+Cohesion: 0.06
+Nodes (37): adminMedia, ADR-0019, CommitUploadResult, EXTENSIONS, FINAL_PREFIXES, MAX_THUMBNAIL_INPUT_BYTES, MAX_UPLOAD_BYTES, MEDIA_BUCKET_NAME (+29 more)
 
 ### Community 599 - "system-health.tsx"
 Cohesion: 0.12
-Nodes (38): TrendChart(), ContentCensusSection(), FAMILY_LABELS, formatBytes(), formatCls(), formatCount(), formatDurationMs(), formatPercent() (+30 more)
+Nodes (37): TrendChart(), ContentCensusSection(), FAMILY_LABELS, formatBytes(), formatCls(), formatCount(), formatDurationMs(), formatPercent() (+29 more)
 
 ### Community 601 - "StudioServiceWithBranches"
 Cohesion: 0.09
-Nodes (27): FlipInput, ServiceImageCard(), serviceBackground(), serviceImage(), Further Notes, Out of Scope, Problem Statement, Services Cover Photos Spec (+19 more)
+Nodes (24): serviceBackground(), serviceImage(), Further Notes, Out of Scope, Problem Statement, Services Cover Photos Spec, Solution, Testing Decisions (+16 more)
 
 ### Community 603 - "org-route-tree-structure: Follow Hierarchical Route Tree Patterns"
 Cohesion: 0.25
@@ -2689,21 +2625,21 @@ Nodes (15): TrendDatum, ChartConfig, ChartContainer(), ChartContext, ChartContex
 Cohesion: 0.50
 Nodes (3): pino@10.4.0, pino/browser, pino
 
-### Community 609 - "e2e — the browser-test foundation (ADR-0022, M6 #189)"
-Cohesion: 0.33
-Nodes (5): e2e, the browser-test foundation (ADR-0022, M6 #189), Rulings that bind every suite here, Running, Taxonomy, Visual regression (ADR-0022, #225)
+### Community 609 - "README.md"
+Cohesion: 0.07
+Nodes (23): § Fresh bucket at ship (docs/ship-provisioning-runbook.md A4 + B1–B4), § Live round-trip verify, Media bucket runbook: `sevendays-media` (ADR-0019), § Owner handoff: minting the scoped R2 S3 token (owner-operated, ~5 minutes), Re-run / repair commands, Vars and secrets: where each value lives, What exists (verified 2026-09-26), Creating a staff user (+15 more)
 
 ### Community 614 - "Global Constraints"
-Cohesion: 0.15
-Nodes (12): Global Constraints, M7 ticket 14, M7 close-out: owner demo, exit verification, the two redesign picks, docs rotation (#225) Implementation Plan, Recon state this plan starts from (verified live 2026-11-05, pre-plan), Task 1: Branch cut, Step-0 verification, baseline floors, Task 2: The #223 v1 pick, landing redesign I on v1 (`29b4872`), Task 3: The #224 v1 pick, landing redesign II on v1 (`8e21d76`) + the superset check, Task 5: `e2e/visual/`, the redesign visual suite (teaser, both themes), Task 6: The M7 SDD deferred-minors sweep, dispositions land in-repo (+4 more)
+Cohesion: 0.17
+Nodes (11): Global Constraints, M7 ticket 14, M7 close-out: owner demo, exit verification, the two redesign picks, docs rotation (#225) Implementation Plan, Recon state this plan starts from (verified live 2026-11-05, pre-plan), Task 1: Branch cut, Step-0 verification, baseline floors, Task 2: The #223 v1 pick, landing redesign I on v1 (`29b4872`), Task 5: `e2e/visual/`, the redesign visual suite (teaser, both themes), Task 6: The M7 SDD deferred-minors sweep, dispositions land in-repo, Task 7: The owner demo, the milestone gate (both editions, both themes) (+3 more)
 
 ### Community 616 - "Global Constraints"
 Cohesion: 0.13
 Nodes (14): Global Constraints, Recon state this plan starts from (verified live 2026-10-11, pre-plan), Task 10: B4, the production smoke (smoke-green) + the r2.dev disable, Task 11: Close-out, the docs rotation, the ledger row, the issue, Task 1: Pre-flight, the readiness gate, the values file, the walk log, Task 2: A1 + A2, the Cloudflare account, the subdomain, the ship token; the Supabase org + project, Task 3: A3, the fresh database: migrations, seed, the carry, the smoke-staff, Task 4: A4, the fresh bucket: create, CORS, lifecycle, r2.dev, the rotated S3 pair (+6 more)
 
 ### Community 617 - "redesign.spec.ts"
-Cohesion: 0.14
-Nodes (12): ADR-0022, requiredEnv(), ADR-0022, MASK_SELECTORS, SENTINELS, SHARED_MASK_SELECTORS, STABILIZE_CSS, Surface (+4 more)
+Cohesion: 0.18
+Nodes (9): requiredEnv(), ADR-0022, MASK_SELECTORS, SENTINELS, SHARED_MASK_SELECTORS, STABILIZE_CSS, Surface, SURFACES (+1 more)
 
 ### Community 618 - "refresh-button.tsx"
 Cohesion: 0.39
@@ -2718,8 +2654,8 @@ Cohesion: 0.33
 Nodes (5): Global Constraints, Task 1: The teaching-text and cosmetic corrections, Task 3: The audit row's three unpinned negatives, Task 5: The rotation, the PR, the close, The M6 deferred-minors sweep (#207) Implementation Plan
 
 ### Community 628 - "package-expanded-row.test.ts"
-Cohesion: 0.12
-Nodes (20): durationLineFrom(), ExpandedRowModel, expandedRowModel(), inclusionLabel(), inclusionLine(), printSize(), T0, FeaturedPlates() (+12 more)
+Cohesion: 0.16
+Nodes (14): durationLineFrom(), ExpandedRowModel, expandedRowModel(), inclusionLabel(), inclusionLine(), printSize(), T0, Task 3: Shared page components (presentational) (+6 more)
 
 ### Community 629 - "Global Constraints"
 Cohesion: 0.17
@@ -2734,16 +2670,16 @@ Cohesion: 0.17
 Nodes (11): E2E Visual Tall-Viewport Capture Implementation Plan (#255), File Structure, Global Constraints, Task 1: The Reveal seam, `data-reveal` / `data-shown` on the shared wrapper, Task 2: The spec's tall-viewport settle chain, Task 3: The e2e README, the mechanics section carries the new ordering, Task 4: The repo gates, the code PR, the teaser-redeploy probe, Task 5: The re-baseline, all 16, on intent, on `visual/255` (+3 more)
 
 ### Community 639 - "SiteSettings"
-Cohesion: 0.11
-Nodes (28): SiteFooter(), SOCIAL_ICONS, footerContactFor(), socialLinksFor(), Global Constraints, Not here, Not here, Rollback (+20 more)
+Cohesion: 0.09
+Nodes (32): SOCIAL_ICONS, bannerFor(), footerContactFor(), SocialLink, socialLinksFor(), ON, Task 2: The chrome, settings read path, glass bar, footer truth, banner, global NotFound/Error, the admin rider (UI-bearing), Global Constraints (+24 more)
 
 ### Community 642 - "Global Constraints"
 Cohesion: 0.15
 Nodes (12): #306, The dev admin login form's submit never fires its handler, diagnosis plan, Global Constraints, Not here, Self-review notes for the executor, Task 1: branch + plan commit, Task 2: the live repro + the discrimination ladder (P0–P4), controller-run, no commit, Task 3: the one-variable dev-only bisect (P5) + local prod parity, controller-run, no commit, Task 4: the fork, fix or document (the evidence decides) (+4 more)
 
 ### Community 645 - "Global Constraints"
-Cohesion: 0.14
-Nodes (13): Global Constraints, Not here, Self-review notes (plan-time), Task 1: branch + plan commit + the lever ruling posted to #307, Task 2: the cold-load probe script + the BEFORE arm (the mismatch census), Task 3: the seam, `primeCmsQueriesForClient` (TDD), Task 4: the nine route loaders swap to the client-only seam, Task 5: ADR-0028 + the progress bullet + the AGENTS.md floor line (+5 more)
+Cohesion: 0.08
+Nodes (25): AppType, Task 3: Export AppType via a types-only subpath export, Task 1: Chain the API so `AppType` carries its route schema (+ validator split), Global Constraints, M2 Pre-flight 5/5, Close-out: end-to-end verification + roadmap ticks (#25) Implementation Plan, Self-Review (against issue #25 + spec), Task 1: Fold in the carried-forward deferred minors, Task 2: Consolidated end-to-end re-verification pass (landing + admin) (+17 more)
 
 ### Community 647 - "posthog-js@^1.422.5"
 Cohesion: 0.20
@@ -2762,8 +2698,8 @@ Cohesion: 0.22
 Nodes (8): File Structure, Global Constraints, Post-flight T1, Landing Polish: Strip Removal, Placeholder Gradient, Mobile Toggle Implementation Plan, Task 1: The three rulings in code, one commit, all eight files, Task 2: The `content-pages.mjs` strip-coupled check, rewritten, fenced, Task 3: The quick variants round, before/after frames + DOM assertions, owner reaction, Task 4: The two-step baseline regen (teaser, deployed, never PR-gated), Task 5: Gates, the live walkthrough, docs rotation, the v1 SPLIT, issues, graphify
 
 ### Community 654 - "Plan: #246, Post-flight T6: site-logo accepts PNG (site-logo purpose only)"
-Cohesion: 0.20
-Nodes (9): withCreds(), Design (one paragraph, pinned before Task 1), Global Constraints, Owner rulings (ratified in this plan, 2026-11-13), Plan: #246, Post-flight T6: site-logo accepts PNG (site-logo purpose only), Scope fences, Self-review checklist (do after writing, before handoff), Task 3, api routes: presign route pins for the widened pair (+1 more)
+Cohesion: 0.22
+Nodes (8): Design (one paragraph, pinned before Task 1), Global Constraints, Owner rulings (ratified in this plan, 2026-11-13), Plan: #246, Post-flight T6: site-logo accepts PNG (site-logo purpose only), Scope fences, Self-review checklist (do after writing, before handoff), Task 3, api routes: presign route pins for the widened pair, Task 5, docs: ADR-0019 amendment, runbook, progress
 
 ### Community 655 - "File Structure"
 Cohesion: 0.18
@@ -2771,15 +2707,15 @@ Nodes (11): E2E Visual Data-Present Sentinels Implementation Plan (#259), File S
 
 ### Community 657 - "M8 — Admin-CMS Latency Spec"
 Cohesion: 0.22
-Nodes (8): Further Notes, Implementation Decisions, M8 — Admin-CMS Latency Spec, Out of Scope, Problem Statement, Solution, Testing Decisions, User Stories
+Nodes (8): Further Notes, Implementation Decisions, M8: Admin-CMS Latency Spec, Out of Scope, Problem Statement, Solution, Testing Decisions, User Stories
 
 ### Community 658 - "types/src/index.ts"
 Cohesion: 0.25
 Nodes (7): resetEmailSendSchema, ADR-0006, ADR-0016, ADR-0021, ADR-0006, ADR-0016, ADR-0021
 
 ### Community 660 - "buttonVariants"
-Cohesion: 0.09
-Nodes (41): fullSave(), BranchCard(), WalkInIndicator(), CatalogPlate(), CatalogPlates(), CoverPanel(), initialsOf(), Reveal() (+33 more)
+Cohesion: 0.07
+Nodes (45): FlipInput, SearchIndex, fullSave(), BranchCard(), WalkInIndicator(), CatalogPlate(), ServiceCard(), isAppleUserAgent() (+37 more)
 
 ### Community 662 - "ADR-0025: Read-through edge cache on the API's public catalog reads"
 Cohesion: 0.29
@@ -2793,25 +2729,25 @@ Nodes (11): Global Constraints, Owner rulings (settled at charting 2026-11-19, r
 Cohesion: 0.15
 Nodes (12): #294, The admin Gallery rail renders full-width below `lg`, implementation plan, Global Constraints, Not here, Self-review notes for the executor, Task 1: branch + plan commit, Task 2: the rendered repro (the "before" evidence, red), Task 3: the one-token fix (green), Task 4: the rendered verification (the "after" walk, the brief's acceptance criteria) (+4 more)
 
-### Community 665 - "Plan: #248 — Post-flight T8: branch Maps button (nullable coordinates, manual admin input, new-tab pin)"
-Cohesion: 0.07
-Nodes (28): FlipInput, BRANCHES, CALAMBA, DIPOLOG, ILIGAN, isAppleUserAgent(), mapsHrefFor(), mapsUrlFor() (+20 more)
+### Community 665 - "Plan: #248, Post-flight T8: branch Maps button (nullable coordinates, manual admin input, new-tab pin)"
+Cohesion: 0.22
+Nodes (8): Design (one paragraph, pinned before Task 1), Global Constraints, Owner rulings (ratified 2026-11-13, plan round), Plan: #248, Post-flight T8: branch Maps button (nullable coordinates, manual admin input, new-tab pin), Scope fences, Task 1: DB, nullable coordinate columns + migration, Task 5: Landing, the Maps button on the branch card, Task 6: Full gates + docs
 
 ### Community 666 - "card"
 Cohesion: 0.20
 Nodes (12): $type, $value, bg, bg, padding, shadow, card, bg (+4 more)
 
 ### Community 667 - "admin/src/router.tsx"
-Cohesion: 0.18
-Nodes (8): options, APP, buildSentryOptions(), SentryFrontendInit, getRouter(), @tanstack/react-router, Register, routeTree
+Cohesion: 0.38
+Nodes (4): options, APP, buildSentryOptions(), SentryFrontendInit
 
 ### Community 668 - "ADR-0026: Region placement of the api worker — the SIN hint"
 Cohesion: 0.33
-Nodes (5): ADR-0026: Region placement of the api worker — the SIN hint, Alternatives Considered, Consequences, Context, Decision
+Nodes (5): ADR-0026: Region placement of the api worker: the SIN hint, Alternatives Considered, Consequences, Context, Decision
 
-### Community 669 - "users-tab.tsx"
-Cohesion: 0.06
-Nodes (55): AUDIT_ACTION_BADGE_CLASSES, AuditLogScreen(), FilterDate(), FilterSelect(), editButton(), openEdit(), editButton(), editButton() (+47 more)
+### Community 669 - "users-state.ts"
+Cohesion: 0.15
+Nodes (21): openDelete(), activeSessionRows(), AdminSessionRow, AdminUserRow, paginateSessions(), roleLabel(), SessionPage, SESSIONS_PAGE_SIZE (+13 more)
 
 ### Community 670 - "Global Constraints"
 Cohesion: 0.17
@@ -2827,7 +2763,7 @@ Nodes (8): Create Button Polish Spec, Further Notes, Implementation Decisions, O
 
 ### Community 677 - "Global Constraints"
 Cohesion: 0.17
-Nodes (11): Global Constraints, M8 ticket 04, The client Warm/Cold contract, implementation plan, Not here, Self-review notes for the executor, Task 1: branch + plan commit, Task 2: the staleness law + the priming seam in cms-queries (TDD), Task 3: the hover-intent priming loaders on the nine CMS routes, Task 4: the progress bullet (+3 more)
+Nodes (12): AuditLogSearch, Global Constraints, M8 ticket 04, The client Warm/Cold contract, implementation plan, Not here, Self-review notes for the executor, Task 1: branch + plan commit, Task 2: the staleness law + the priming seam in cms-queries (TDD), Task 3: the hover-intent priming loaders on the nine CMS routes (+4 more)
 
 ### Community 679 - "ts-query-options-loader: Use queryOptions in Loaders for Type Inference"
 Cohesion: 0.25
@@ -2838,16 +2774,16 @@ Cohesion: 0.17
 Nodes (11): #309, the testimonials sortable's div-in-tbody, fix plan, Global Constraints, Not here, Self-review notes for the executor, Task 1: branch + plan commit, Task 2: stack up + the BEFORE arm, the probe must see the defect (no commit), Task 3: the fix, the desktop DndContext wraps the `<Table>` (one commit), Task 4: the AFTER arm + the full gate (no commit) (+3 more)
 
 ### Community 681 - "em-dash-sweep.mjs"
-Cohesion: 0.21
-Nodes (14): Self-review record (written after the final append, 2026-11-22), Self-review record (written after the final append, 2026-11-23), argv, check(), EXCLUDED_PREFIXES, fix(), listFiles(), makeFixture() (+6 more)
+Cohesion: 0.15
+Nodes (20): Global Constraints, Plan: #354, Handover polish: the em-dash CI gate, Review Focus, Scope Fences, Self-review record (written at plan time, 2026-12-12), Task 1: Clear the residual sweep debt, Task 2: Wire the gate and demonstrate both ways, Task 3: Records, PR, and CI evidence (+12 more)
 
 ### Community 682 - "auth-server-functions: Verify Auth in Server Functions"
 Cohesion: 0.25
 Nodes (7): auth-server-functions: Verify Auth in Server Functions, Bad Example, Context, Explanation, Good Example: Auth via Middleware, Good Example: Direct Session Check, Priority: HIGH
 
 ### Community 685 - "probe-cold-hydration.mjs"
-Cohesion: 0.33
-Nodes (5): hydrationByRoute, loginTimeout, ADR-0022, nestingByRoute, routes
+Cohesion: 0.20
+Nodes (8): ADR-0022, @playwright/test@1.63.0, @playwright/test, hydrationByRoute, loginTimeout, ADR-0022, nestingByRoute, routes
 
 ### Community 687 - "file-shared-validation: Share Validation Schemas Between Client and Server"
 Cohesion: 0.25
@@ -2866,8 +2802,8 @@ Cohesion: 0.25
 Nodes (7): Bad Example, Context, Explanation, Good Example, Good Example: FormData Validation, Priority: CRITICAL, sec-validate-inputs: Validate All User Inputs with Schemas
 
 ### Community 693 - "Plan: #349 — Handover polish: sweep tool + the packages/scripts/e2e tree"
-Cohesion: 0.20
-Nodes (9): Branch law, Controller pre-flight (live-run, record before Task 1), Global Constraints, Plan: #349, Handover polish: sweep tool + the packages/scripts/e2e tree, Scope fences, Task 1, the tool: `scripts/em-dash-sweep.mjs` + the package.json entry, Task 2, the hand-rewritten strings, their pins, and the echo repairs, Task 3, the mechanical sweep + the fix-up pass (+1 more)
+Cohesion: 0.18
+Nodes (10): Branch law, Controller pre-flight (live-run, record before Task 1), Global Constraints, Plan: #349, Handover polish: sweep tool + the packages/scripts/e2e tree, Scope fences, Self-review record (written after the final append, 2026-11-22), Task 1, the tool: `scripts/em-dash-sweep.mjs` + the package.json entry, Task 2, the hand-rewritten strings, their pins, and the echo repairs (+2 more)
 
 ### Community 694 - "cache-defaults: Set Sensible Defaults at QueryClient Level"
 Cohesion: 0.29
@@ -2891,11 +2827,7 @@ Nodes (6): Bad Example, Context, Explanation, Good Example, Priority: MEDIUM, sf
 
 ### Community 702 - "ADR-0028: Notifications are a derived view — the queue stays the notification"
 Cohesion: 0.33
-Nodes (5): ADR-0028: Notifications are a derived view — the queue stays the notification, Alternatives Considered, Consequences, Context, Decision
-
-### Community 712 - "stub-screen.tsx"
-Cohesion: 0.47
-Nodes (4): StubScreen(), StubScreenProps, AppointmentsPage(), Route
+Nodes (5): ADR-0028: Notifications are a derived view: the queue stays the notification, Alternatives Considered, Consequences, Context, Decision
 
 ### Community 713 - "linter"
 Cohesion: 0.33
@@ -2910,23 +2842,23 @@ Nodes (6): project, qwik, solid, linter, domains, enabled
   apps/landing/README.md · relation: conceptually_related_to
 
 ## Knowledge Gaps
-- **253 isolated node(s):** `ADR-0022`, `ADR-0020`, `ADR-0006`, `ADR-0016`, `ADR-0004` (+248 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 5587 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **61 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **253 isolated node(s):** `ADR-0020`, `ADR-0020`, `ADR-0005`, `ADR-0020`, `ADR-0006` (+248 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 5611 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **63 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Ledger` connect `Ledger` to `notFound`, `requireSession`, `badRequest`, `ref_tanstack_react_router`, `Plan: #248 — Post-flight T8: branch Maps button (nullable coordinates, manual admin input, new-tab pin)`, `users-tab.tsx`, `gallery-screen.tsx`, `api/src/index.ts`, `createAuth`, `unwrap`, `admin/src/lib/api.server.ts`, `posthog.ts`, `admin/src/lib/nav.ts`, `lookups-screen.tsx`, `ref_zod`, `AppType`, `r2.ts`, `admin-sidebar.tsx`, `admin-entities.ts`, `types/src/index.ts`, `admin-gallery.ts`, `cms-queries.ts`, `ServicePackageRead`, `services/media.ts`, `StudioServiceWithBranches`, `unwrap.ts`, `admin.functions.ts`, `book.tsx`, `v1 picks runbook`, `redesign.spec.ts`, `package-editor.tsx`, `global-search.ts`, `studio-services-screen.tsx`, `Branch`, `SiteSettings`?**
-  _High betweenness centrality (0.023) - this node is a cross-community bridge._
+- **Why does `Ledger` connect `Ledger` to `Global Constraints`, `api-client/src/routes/admin.ts`, `requireSession`, `badRequest`, `landing/src/routes/__root.tsx`, `buttonVariants`, `users-state.ts`, `gallery-screen.tsx`, `api/src/index.ts`, `createAuth`, `unwrap`, `admin/src/lib/api.server.ts`, `posthog.ts`, `lookups-screen.tsx`, `types/src/index.ts`, `r2.ts`, `admin-sidebar.tsx`, `types/src/index.ts`, `admin-gallery.ts`, `cms-queries.ts`, `sidebar.tsx`, `ServicePackageRead`, `services/media.ts`, `StudioServiceWithBranches`, `unwrap`, `admin.functions.ts`, `v1 picks runbook`, `redesign.spec.ts`, `package-editor.tsx`, `global-search.ts`, `shared.tsx`, `studio-services-screen.tsx`, `Implementation Decisions`, `buttonVariants`, `SiteSettings`?**
+  _High betweenness centrality (0.029) - this node is a cross-community bridge._
 - **Are the 2 inferred relationships involving `GalleryScreen()` (e.g. with `Task 7: The gallery screen, category rail + upload tray + sortable card grid + photo editor` and `Task 2: The screen wiring, drop zone, cancel, the leave guard (UI-bearing)`) actually correct?**
   _`GalleryScreen()` has 2 INFERRED edges - model-reasoned connections that need verification._
-- **What connects `ADR-0022`, `ADR-0020`, `ADR-0006` to the rest of the system?**
+- **What connects `ADR-0020`, `ADR-0020`, `ADR-0005` to the rest of the system?**
   _253 weakly-connected nodes found - possible documentation gaps or missing edges._
-- **Should `with` be split into smaller, more focused modules?**
-  _Cohesion score 0.05128205128205128 - nodes in this community are weakly interconnected._
-- **Why does `yet-another-react-lightbox` connect `mosaic-photo-grid.tsx` to `dependencies`, `landing package.json devDependencies`?**
-  _High betweenness centrality (0.018) - this node is a cross-community bridge._
+- **Should `Sevendays Service Catalog` be split into smaller, more focused modules?**
+  _Cohesion score 0.14035087719298245 - nodes in this community are weakly interconnected._
+- **Why does `requiredEnv()` connect `redesign.spec.ts` to `Global Constraints`, `README.md`, `Global Constraints`, `Ledger`?**
+  _High betweenness centrality (0.015) - this node is a cross-community bridge._
 
 ### Low-confidence Hints
 _AMBIGUOUS edges — the extractor was unsure. Verify before acting on these._
