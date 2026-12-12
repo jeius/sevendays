@@ -7,6 +7,7 @@ import { PenLine } from 'lucide-react';
 import { useState } from 'react';
 import { MosaicPhotoGrid } from '../components/mosaic-photo-grid';
 import { AboutSkeleton } from '../components/skeletons';
+import { ABOUT_ANCHOR_IDS, ABOUT_ANCHOR_SCROLL_MARGIN } from '../lib/about-anchors';
 import { isEmptyJudgingParam } from '../lib/empty-override';
 import {
   ALL_TAB_ID,
@@ -60,7 +61,7 @@ function AboutPage() {
   const paragraphs = storyParagraphs(settings.aboutStory);
 
   return (
-    <div>
+    <div data-about-anchors>
       <section className='mx-auto max-w-5xl px-6 pt-12'>
         <h1 className='font-normal font-serif text-4xl text-brand-ink dark:text-foreground'>
           {settings.aboutTitle}
@@ -90,7 +91,13 @@ function AboutPage() {
           captions render here per the Round-4 ruling and #214's wire), All
           first, tabs derived (#142's behavior; the CDP-asserted seams
           data-gallery-tabs / data-portfolio-grid stand). */}
-      <section className='mx-auto mt-12 max-w-5xl border-line-soft border-t px-6 pt-12'>
+      <section
+        id={ABOUT_ANCHOR_IDS.gallery}
+        className={cn(
+          'mx-auto mt-12 max-w-5xl border-line-soft border-t px-6 pt-12',
+          ABOUT_ANCHOR_SCROLL_MARGIN
+        )}
+      >
         <h2 className='font-medium font-sans text-2xl text-brand-ink dark:text-foreground'>
           Portfolio
         </h2>
@@ -134,7 +141,13 @@ function AboutPage() {
       {/* Kind words, the full set as the quote wall (#164 Round 4): a
           two-column serif read with mono attributions, then the
           submissions CTA closing the page. */}
-      <section className='mx-auto mt-12 max-w-5xl border-line-soft border-t px-6 pt-12 pb-12'>
+      <section
+        id={ABOUT_ANCHOR_IDS.testimonials}
+        className={cn(
+          'mx-auto mt-12 max-w-5xl border-line-soft border-t px-6 pt-12 pb-12',
+          ABOUT_ANCHOR_SCROLL_MARGIN
+        )}
+      >
         <h2 className='font-medium font-sans text-2xl text-brand-ink dark:text-foreground'>
           Kind words
         </h2>
