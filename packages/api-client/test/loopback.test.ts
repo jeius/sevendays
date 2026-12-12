@@ -10,7 +10,11 @@ import {
   mockApi,
   mockApiBrokenBranches,
   mockApiBrokenGallery,
+  mockApiBrokenHomeReelInvalidIsPublic,
+  mockApiBrokenHomeReelInvalidUrl,
+  mockApiBrokenHomeReelR2Key,
   mockApiBrokenTestimonials,
+  mockHomeReelCapture,
 } from './mock-api.js';
 
 const BASE = 'http://localhost:4949/';
@@ -346,4 +350,110 @@ it('admin delete 404 surfaces as ApiClientError through the unwrap gate', async 
   expect(err).toBeInstanceOf(ApiClientError);
   expect((err as ApiClientError).status).toBe(404);
   expect((err as ApiClientError).details).toEqual({ error: 'Branch not found.' });
+});
+
+// #380 home reel: the public read projects only the public frame, the staff
+// read also carries the retained ineligible pick's staff-only fields. These
+// run in file order over the mock's mutable reel state (set, then clear).
+const homeReelPublicPayload = {
+  rotationEnabled: false,
+  frames: [
+    {
+      id: 'a0000000-0000-4000-8000-000000000012',
+      photoUrl: 'https://pub-test.r2.dev/gallery/aaaaaaaa-0000-4000-8000-000000000012.jpg',
+      title: 'Golden hour at the amphitheater',
+    },
+  ],
+};
+const homeReelStaffPayload = {
+  rotationEnabled: false,
+  frames: [
+    {
+      id: 'a0000000-0000-4000-8000-000000000012',
+      photoUrl: 'https://pub-test.r2.dev/gallery/aaaaaaaa-0000-4000-8000-000000000012.jpg',
+      title: 'Golden hour at the amphitheater',
+      galleryPhotoId: 'a0000000-0000-4000-8000-000000000010',
+      isPublic: true,
+    },
+    {
+      id: 'a0000000-0000-4000-8000-000000000013',
+      photoUrl: 'https://pub-test.r2.dev/gallery/aaaaaaaa-0000-4000-8000-000000000013.jpg',
+      title: null,
+      galleryPhotoId: 'a0000000-0000-4000-8000-000000000011',
+      isPublic: false,
+    },
+  ],
+};
+const homeReelEmpty = { rotationEnabled: false, frames: [] };
+
+it('homeReel.get parses the public payload (public frame only, no staff fields, no keys)', async () => {
+  const client = clientFor(mockApi);
+  expect(await client.homeReel.get()).toEqual(homeReelPublicPayload);
+});
+
+it('admin.homeReel.get parses the staff payload incl. the retained ineligible pick', async () => {
+  const client = clientFor(mockApi);
+  expect(await client.admin.homeReel.get()).toEqual(homeReelStaffPayload);
+});
+
+it('admin.homeReel.update round-trips a set body through the parse gate', async () => {
+  const client = clientFor(mockApi);
+  const saved = await client.admin.homeReel.update({
+    galleryPhotoIds: ['a0000000-0000-4000-8000-000000000010'],
+  });
+  expect(saved).toEqual({
+    rotationEnabled: false,
+    frames: [homeReelStaffPayload.frames[0]],
+  });
+  expect(JSON.parse(mockHomeReelCapture.lastRawBody ?? '{}')).toEqual({
+    galleryPhotoIds: ['a0000000-0000-4000-8000-000000000010'],
+  });
+  // The mock's public GET now answers the saved single public lead.
+  expect(await client.homeReel.get()).toEqual(homeReelPublicPayload);
+});
+
+it('admin.homeReel.update clears with the exact clear JSON and returns the empty reel', async () => {
+  const client = clientFor(mockApi);
+  expect(await client.admin.homeReel.update({ galleryPhotoIds: [] })).toEqual(homeReelEmpty);
+  expect(mockHomeReelCapture.lastRawBody).toBe('{"galleryPhotoIds":[]}');
+  expect(await client.homeReel.get()).toEqual(homeReelEmpty);
+});
+
+it('admin.homeReel.update surfaces a staff 400 as the ApiClientError envelope', async () => {
+  const client = clientFor(mockApi);
+  const err = await client.admin.homeReel
+    .update({ galleryPhotoIds: ['f0000000-0000-4000-8000-000000000000'] })
+    .catch((e) => e);
+  expect(err).toBeInstanceOf(ApiClientError);
+  expect((err as ApiClientError).status).toBe(400);
+  expect((err as ApiClientError).details).toEqual({
+    error: 'Choose a public Gallery photo.',
+    details: [{ path: ['galleryPhotoIds', '0'], message: 'Choose a public Gallery photo.' }],
+  });
+});
+
+it('homeReel malformed 200s reject with ZodError (invalid URL, r2Key leak)', async () => {
+  await expect(clientFor(mockApiBrokenHomeReelInvalidUrl).homeReel.get()).rejects.toBeInstanceOf(
+    ZodError
+  );
+  await expect(clientFor(mockApiBrokenHomeReelR2Key).homeReel.get()).rejects.toBeInstanceOf(
+    ZodError
+  );
+});
+
+it('staff homeReel malformed 200s reject with ZodError (invalid URL, invalid isPublic)', async () => {
+  const invalidUrl = clientFor(mockApiBrokenHomeReelInvalidUrl);
+  await expect(invalidUrl.admin.homeReel.get()).rejects.toBeInstanceOf(ZodError);
+  await expect(
+    invalidUrl.admin.homeReel.update({
+      galleryPhotoIds: ['a0000000-0000-4000-8000-000000000010'],
+    })
+  ).rejects.toBeInstanceOf(ZodError);
+  const invalidIsPublic = clientFor(mockApiBrokenHomeReelInvalidIsPublic);
+  await expect(invalidIsPublic.admin.homeReel.get()).rejects.toBeInstanceOf(ZodError);
+  await expect(
+    invalidIsPublic.admin.homeReel.update({
+      galleryPhotoIds: ['a0000000-0000-4000-8000-000000000010'],
+    })
+  ).rejects.toBeInstanceOf(ZodError);
 });

@@ -3,6 +3,7 @@ import {
   acceptTestimonialSubmissionSchema,
   createAppointmentSchema,
   createTestimonialSubmissionSchema,
+  saveHomeReelSchema,
   saveSiteSettingsSchema,
   TESTIMONIAL_SUBMISSION_ACCEPTED,
 } from '@sevendays/types';
@@ -246,6 +247,37 @@ let MOCK_SUBMISSIONS = [
   },
 ];
 
+// #380: the home-reel wires. The staff read carries a retained ineligible
+// pick (isPublic false) beside a public frame; the public read projects
+// only the public frame. Mutable module state like the submissions queue
+// above: a PUT re-seeds the slot (set one / clear), so the loopback runs
+// its home-reel cases in file order over this state.
+// The last raw PUT body the mock received, so the loopback can pin the
+// exact clear JSON on the wire.
+export const mockHomeReelCapture: { lastRawBody: string | null } = { lastRawBody: null };
+const HOME_REEL_PUBLIC_GALLERY_ID = 'a0000000-0000-4000-8000-000000000010';
+const HOME_REEL_INELIGIBLE_GALLERY_ID = 'a0000000-0000-4000-8000-000000000011';
+const HOME_REEL_STAFF_FRAMES = [
+  {
+    id: 'a0000000-0000-4000-8000-000000000012',
+    photoUrl: 'https://pub-test.r2.dev/gallery/aaaaaaaa-0000-4000-8000-000000000012.jpg',
+    title: 'Golden hour at the amphitheater',
+    galleryPhotoId: HOME_REEL_PUBLIC_GALLERY_ID,
+    isPublic: true,
+  },
+  {
+    id: 'a0000000-0000-4000-8000-000000000013',
+    photoUrl: 'https://pub-test.r2.dev/gallery/aaaaaaaa-0000-4000-8000-000000000013.jpg',
+    title: null,
+    galleryPhotoId: HOME_REEL_INELIGIBLE_GALLERY_ID,
+    isPublic: false,
+  },
+];
+let MOCK_HOME_REEL_STAFF_FRAMES = [...HOME_REEL_STAFF_FRAMES];
+const homeReelStaffFrameFor = (galleryPhotoId: string) =>
+  HOME_REEL_STAFF_FRAMES.find((f) => f.galleryPhotoId === galleryPhotoId);
+type BrokenHomeReelKind = 'invalid-url' | 'r2key' | 'invalid-is-public';
+
 // The API's uniform-error hook, mirrored. Duplicated (not runtime-imported
 // from apps/api) because the API is consumed types-only by rule.
 const validatedJson = <S extends ZodSchema>(schema: S) =>
@@ -270,10 +302,12 @@ const makeApi = ({
   brokenBranches = false,
   brokenGallery = false,
   brokenTestimonials = false,
+  brokenHomeReel,
 }: {
   brokenBranches?: boolean;
   brokenGallery?: boolean;
   brokenTestimonials?: boolean;
+  brokenHomeReel?: BrokenHomeReelKind;
 } = {}) => {
   type MockEnv = { Bindings: Record<string, never> };
 
@@ -333,6 +367,32 @@ const makeApi = ({
   const siteSettingsRoutes = new Hono<MockEnv>().get('/', (c) =>
     c.json(MOCK_SITE_SETTINGS_SAVED ? SITE_SETTINGS_SAVED : SITE_SETTINGS_EMPTY)
   );
+
+  // #380 public read: only the public frames, staff fields projected away;
+  // broken variants answer a malformed 200 for the unwrap ZodError pins.
+  const homeReelRoutes = new Hono<MockEnv>().get('/', (c) => {
+    const source = brokenHomeReel ? HOME_REEL_STAFF_FRAMES : MOCK_HOME_REEL_STAFF_FRAMES;
+    const frames = source
+      .filter((f) => f.isPublic)
+      .map((f) => ({
+        id: f.id,
+        photoUrl: f.photoUrl,
+        title: f.title,
+      }));
+    if (brokenHomeReel === 'invalid-url') {
+      return c.json({
+        rotationEnabled: false,
+        frames: frames.map((f) => ({ ...f, photoUrl: 'not-a-url' })),
+      });
+    }
+    if (brokenHomeReel === 'r2key') {
+      return c.json({
+        rotationEnabled: false,
+        frames: frames.map((f) => ({ ...f, r2Key: 'gallery/secret-key.jpg' })),
+      });
+    }
+    return c.json({ rotationEnabled: false, frames });
+  });
 
   const studioServices = new Hono<MockEnv>().get('/', (c) =>
     c.json(
@@ -424,6 +484,28 @@ const makeApi = ({
       return c.json(record, 201);
     });
 
+  const staffHomeReelPayload = () => {
+    if (brokenHomeReel === 'invalid-url') {
+      return {
+        rotationEnabled: false,
+        frames: HOME_REEL_STAFF_FRAMES.map((f) => ({ ...f, photoUrl: 'not-a-url' })),
+      };
+    }
+    if (brokenHomeReel === 'r2key') {
+      return {
+        rotationEnabled: false,
+        frames: HOME_REEL_STAFF_FRAMES.map((f) => ({ ...f, r2Key: 'gallery/secret-key.jpg' })),
+      };
+    }
+    if (brokenHomeReel === 'invalid-is-public') {
+      return {
+        rotationEnabled: false,
+        frames: HOME_REEL_STAFF_FRAMES.map((f) => ({ ...f, isPublic: 'yes' })),
+      };
+    }
+    return { rotationEnabled: false, frames: MOCK_HOME_REEL_STAFF_FRAMES };
+  };
+
   // M7 #213: a minimal admin subtree, the delete wrappers' loopback leg.
   // The mock mirrors the real DELETE envelopes: 204 with no body on success,
   // the blocked 400 with details, the per-entity 404, and the uuid-param 400.
@@ -469,6 +551,39 @@ const makeApi = ({
             : null,
       });
     })
+    .get('/home-reel', (c) => c.json(staffHomeReelPayload()))
+    .put(
+      '/home-reel',
+      async (c, next) => {
+        mockHomeReelCapture.lastRawBody = await c.req.raw.clone().text();
+        await next();
+      },
+      validatedJson(saveHomeReelSchema),
+      (c) => {
+        if (brokenHomeReel) {
+          return c.json(staffHomeReelPayload());
+        }
+        const input = c.req.valid('json');
+        if (input.galleryPhotoIds.length === 0) {
+          MOCK_HOME_REEL_STAFF_FRAMES = [];
+          return c.json({ rotationEnabled: false, frames: MOCK_HOME_REEL_STAFF_FRAMES });
+        }
+        const frame = homeReelStaffFrameFor(input.galleryPhotoIds[0] ?? '');
+        if (!frame) {
+          return c.json(
+            {
+              error: 'Choose a public Gallery photo.',
+              details: [
+                { path: ['galleryPhotoIds', '0'], message: 'Choose a public Gallery photo.' },
+              ],
+            },
+            400
+          );
+        }
+        MOCK_HOME_REEL_STAFF_FRAMES = [{ ...frame, isPublic: true }];
+        return c.json({ rotationEnabled: false, frames: MOCK_HOME_REEL_STAFF_FRAMES });
+      }
+    )
     .get('/testimonial-submissions', (c) => c.json(MOCK_SUBMISSIONS))
     .post(
       '/testimonial-submissions/:id/accept',
@@ -506,6 +621,7 @@ const makeApi = ({
     .route('/testimonials', testimonials)
     .route('/testimonial-submissions', testimonialSubmissions)
     .route('/site-settings', siteSettingsRoutes)
+    .route('/home-reel', homeReelRoutes)
     .route('/appointments', appointments)
     .route('/admin', admin);
 
@@ -526,3 +642,8 @@ export const mockApi = makeApi();
 export const mockApiBrokenBranches = makeApi({ brokenBranches: true });
 export const mockApiBrokenGallery = makeApi({ brokenGallery: true });
 export const mockApiBrokenTestimonials = makeApi({ brokenTestimonials: true });
+export const mockApiBrokenHomeReelInvalidUrl = makeApi({ brokenHomeReel: 'invalid-url' });
+export const mockApiBrokenHomeReelR2Key = makeApi({ brokenHomeReel: 'r2key' });
+export const mockApiBrokenHomeReelInvalidIsPublic = makeApi({
+  brokenHomeReel: 'invalid-is-public',
+});

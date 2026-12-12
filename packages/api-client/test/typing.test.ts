@@ -1,7 +1,9 @@
 import type {
   AddonService,
+  AdminHomeReel,
   AppointmentWithAddons,
   BranchRead,
+  HomeReel,
   ServicePackageRead,
 } from '@sevendays/types';
 import type { InferRequestType } from 'hono/client';
@@ -30,6 +32,12 @@ it('create input is the RPC-inferred zod input shape', () => {
   // scheduledAt is z.coerce.date() → the RPC input side admits any value
   // (coerce input is `unknown`); pin that a string is always acceptable.
   expectTypeOf<string>().toMatchTypeOf<CreateInput['scheduledAt']>();
+});
+
+it('home reel wrapper returns come from the shared schemas (#380)', () => {
+  expectTypeOf(client.homeReel.get).returns.toEqualTypeOf<Promise<HomeReel>>();
+  expectTypeOf(client.admin.homeReel.get).returns.toEqualTypeOf<Promise<AdminHomeReel>>();
+  expectTypeOf(client.admin.homeReel.update).returns.toEqualTypeOf<Promise<AdminHomeReel>>();
 });
 
 it('delete wrappers resolve void with the param-id args (the 204 seam)', () => {
