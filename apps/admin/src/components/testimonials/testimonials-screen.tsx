@@ -94,6 +94,7 @@ import {
 import { blockerLines } from '#/lib/save-contract';
 import { filterByStatusSegment, type StatusSegment } from '#/lib/status-segment';
 import { initialTab, type TestimonialsSearch, type TestimonialsTab } from '#/lib/submissions-state';
+import { TESTIMONIAL_IDENTITY_CELL_CLASS } from '#/lib/testimonials-table';
 
 /** The editor's mode switch: create (from `New testimonial`) or edit (a row snapshot). */
 type EditingTarget = { mode: 'create' } | { mode: 'edit'; row: Testimonial };
@@ -598,7 +599,7 @@ export function TestimonialsScreen({ search }: { search: TestimonialsSearch }) {
                                 expanded={expanded}
                                 onClick={() => toggleExpanded(row.id)}
                               >
-                                <TableCell className='cursor-pointer'>
+                                <TableCell className={TESTIMONIAL_IDENTITY_CELL_CLASS}>
                                   {/* TM1: person is the identity (the Packages
                                   format); quote is the one-line secondary
                                   (full quote on expand). Round 4: the dot
@@ -688,7 +689,7 @@ export function TestimonialsScreen({ search }: { search: TestimonialsSearch }) {
                             <button
                               type='button'
                               aria-expanded={expanded}
-                              className='w-full cursor-pointer text-left'
+                              className='w-full min-w-0 cursor-pointer text-left'
                               onClick={() => toggleExpanded(row.id)}
                             >
                               <div className='flex items-center justify-between gap-3'>
