@@ -689,7 +689,7 @@ export function TestimonialsScreen({ search }: { search: TestimonialsSearch }) {
                             <button
                               type='button'
                               aria-expanded={expanded}
-                              className='w-full cursor-pointer text-left'
+                              className='w-full min-w-0 cursor-pointer text-left'
                               onClick={() => toggleExpanded(row.id)}
                             >
                               <div className='flex items-center justify-between gap-3'>
