@@ -6,6 +6,7 @@ import { adminAddonServices } from './admin-addon-services.js';
 import { adminAttires } from './admin-attires.js';
 import { adminBranches } from './admin-branches.js';
 import { adminGalleryCategories } from './admin-gallery-categories.js';
+import { adminHomeReel } from './admin-home-reel.js';
 import { adminMedia } from './admin-media.js';
 import { adminPrintSizes } from './admin-print-sizes.js';
 import { adminServicePackages } from './admin-service-packages.js';
@@ -36,4 +37,5 @@ export const admin = new Hono<ApiEnv>()
   .route('/gallery-categories', adminGalleryCategories)
   .route('/testimonials', adminTestimonials)
   .route('/site-settings', adminSiteSettings)
+  .route('/home-reel', adminHomeReel)
   .route('/testimonial-submissions', adminTestimonialSubmissions);

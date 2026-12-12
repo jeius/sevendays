@@ -4,6 +4,7 @@ import { addonServicesRoutes } from './routes/addon-services.js';
 import { adminRoutes } from './routes/admin.js';
 import { branchesRoutes } from './routes/branches.js';
 import { galleryRoutes } from './routes/gallery.js';
+import { homeReelRoutes } from './routes/home-reel.js';
 import { servicePackagesRoutes } from './routes/service-packages.js';
 import { siteSettingsRoutes } from './routes/site-settings.js';
 import { studioServicesRoutes } from './routes/studio-services.js';
@@ -18,6 +19,7 @@ export interface ApiClient {
   testimonials: ReturnType<typeof testimonialsRoutes>;
   testimonialSubmissions: ReturnType<typeof testimonialSubmissionsRoutes>;
   siteSettings: ReturnType<typeof siteSettingsRoutes>;
+  homeReel: ReturnType<typeof homeReelRoutes>;
   servicePackages: ReturnType<typeof servicePackagesRoutes>;
   addonServices: ReturnType<typeof addonServicesRoutes>;
   studioServices: ReturnType<typeof studioServicesRoutes>;
@@ -52,6 +54,7 @@ export function createApiClient(options: CreateApiClientOptions): ApiClient {
     testimonials: testimonialsRoutes(raw),
     testimonialSubmissions: testimonialSubmissionsRoutes(raw),
     siteSettings: siteSettingsRoutes(raw),
+    homeReel: homeReelRoutes(raw),
     servicePackages: servicePackagesRoutes(raw),
     addonServices: addonServicesRoutes(raw),
     studioServices: studioServicesRoutes(raw),

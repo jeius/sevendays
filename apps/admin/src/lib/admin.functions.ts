@@ -9,6 +9,7 @@ import { startSpan } from '@sentry/tanstackstart-react';
 import { ApiClientError } from '@sevendays/api-client';
 import type {
   AddonService,
+  AdminHomeReel,
   Attire,
   BranchRead,
   GalleryCategory,
@@ -35,6 +36,7 @@ import {
   galleryCategoryOrderSchema,
   galleryPhotoOrderSchema,
   mediaPresignRequestSchema,
+  saveHomeReelSchema,
   saveSiteSettingsSchema,
   studioServiceAddonMatrixSchema,
   studioServiceBranchMatrixSchema,
@@ -302,6 +304,41 @@ export const saveAdminSiteSettings = createServerFn({
       const client = getSessionScopedApiClient(getRequestHeaders().get('cookie'));
       try {
         return { ok: true, data: await client.admin.siteSettings.update(data) };
+      } catch (error) {
+        if (error instanceof ApiClientError) {
+          return {
+            ok: false,
+            status: error.status,
+            message: error.message,
+            details: envelopeDetails(error.details),
+          };
+        }
+        throw error; // not an API failure (serialization, session loss), loud
+      }
+    });
+  });
+
+// #380: the Home Reel staff read + its INDEPENDENT Save (the slice-1
+// set-or-clear lead). Same result envelope as the Site settings save; the
+// card owns its query/draft and neither Save touches the other.
+export const fetchAdminHomeReel = createServerFn({ method: 'GET' }).handler(async () => {
+  return startSpan({ name: 'GET /api/v1/admin/home-reel' }, async () => {
+    return getSessionScopedApiClient(getRequestHeaders().get('cookie')).admin.homeReel.get();
+  });
+});
+
+export const saveAdminHomeReel = createServerFn({
+  method: 'POST',
+  // See presignAdminCoverUpload, output strictness waived for the result
+  // value (details?: unknown rides through by design).
+  strict: { output: false },
+})
+  .validator(saveHomeReelSchema)
+  .handler(async ({ data }): Promise<AdminMutationResult<AdminHomeReel>> => {
+    return startSpan({ name: 'PUT /api/v1/admin/home-reel' }, async () => {
+      const client = getSessionScopedApiClient(getRequestHeaders().get('cookie'));
+      try {
+        return { ok: true, data: await client.admin.homeReel.update(data) };
       } catch (error) {
         if (error instanceof ApiClientError) {
           return {

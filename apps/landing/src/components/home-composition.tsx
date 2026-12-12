@@ -1,5 +1,6 @@
 import type {
   GalleryRead,
+  HomeReel,
   PublicTestimonial,
   ServicePackageRead,
   SiteSettings,
@@ -7,12 +8,12 @@ import type {
 } from '@sevendays/types';
 import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { ArrowRight, ArrowUpRight, Phone, Maximize2, Pause, Play } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Phone, Maximize2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ABOUT_ANCHOR_IDS } from '../lib/about-anchors';
 import { selectFeaturedPackages } from '../lib/featured';
 import { peso } from '../lib/format';
-import { buildHomeReelFrames } from '../lib/home-reel';
+import { leadAfterImageError, resolveHomeReelLead } from '../lib/home-reel';
 import { serviceImage } from '../lib/service-image';
 import { GALLERY_ALT_FALLBACK, photoSlides } from '../lib/viewer';
 import { CoverPanel } from './cover-panel';
@@ -21,14 +22,13 @@ import { inclusionPhrase } from './inclusions-list';
 import { PhotoViewer } from './photo-viewer';
 
 // The production home composition (Darkroom × Atelier, #366): B's cinematic
-// viewfinder hero carrying C's auto-advancing studio reel, the sticky
-// package index rail + exhibition plates, the dark-floor gallery wall +
+// viewfinder hero carrying the CMS-curated static lead (#380 slice 1), the
+// sticky package index rail + exhibition plates, the dark-floor gallery wall +
 // viewer, C's expanding services strip, and the spotlight testimonials.
 // Typography tiers: Instrument Serif on large titles (3xl+), Instrument Sans
 // body with 500-weight small headings, Geist Mono for labels/counters;
 // the selected testimonial story reads in italic. Motion: optical
-// rack-focus entrance in the hero viewfinder, a 5s reel cycle with
-// segmented progress (pause/resume, reduced-motion safe), an
+// rack-focus entrance in the hero viewfinder, an
 // IntersectionObserver sticky-rail tracking the package plates, and subtle
 // opposing-column drift on the gallery wall; every motion honors
 // prefers-reduced-motion.
@@ -38,6 +38,7 @@ export interface HomeCompositionProps {
   services: StudioServiceWithBranches[];
   gallery: GalleryRead;
   testimonials: PublicTestimonial[];
+  homeReel: HomeReel | null;
 }
 
 export function HomeComposition({
@@ -46,31 +47,21 @@ export function HomeComposition({
   services,
   gallery,
   testimonials,
+  homeReel,
 }: HomeCompositionProps) {
   const selection = selectFeaturedPackages(packages);
   const featuredHeading = selection.isFeatured
     ? (settings.kickerPackages ?? selection.heading)
     : selection.heading;
 
-  // Auto-cycling hero studio reel built exclusively from HERO_PHOTO + live gallery photos.
-  const reelFrames = useMemo(
-    () => buildHomeReelFrames(gallery.photos, { src: HERO_PHOTO, alt: HERO_PHOTO_ALT }),
-    [gallery.photos]
-  );
-
-  const [reelIndex, setReelIndex] = useState(0);
-  const [reelPaused, setReelPaused] = useState(false);
-  const safeReelIndex = Math.min(reelIndex, Math.max(0, reelFrames.length - 1));
-  const activeReel = reelFrames[safeReelIndex] ?? reelFrames[0];
-
-  useEffect(() => {
-    if (reelFrames.length <= 1 || reelPaused) return;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const id = window.setInterval(() => {
-      setReelIndex((prev) => (prev + 1) % reelFrames.length);
-    }, 5000);
-    return () => window.clearInterval(id);
-  }, [reelFrames.length, reelPaused]);
+  // The static homepage lead (#380 slice 1): the first eligible reel frame,
+  // or the built-in hero when the reel is empty or its read failed, and
+  // again when the curated image itself fails to load (#380 final fix: a
+  // cached URL can outlive its Gallery object inside the cache window).
+  const builtinLead = { src: HERO_PHOTO, alt: HERO_PHOTO_ALT };
+  const curatedLead = resolveHomeReelLead(homeReel, builtinLead);
+  const [failedLeadSrc, setFailedLeadSrc] = useState<string | null>(null);
+  const lead = leadAfterImageError(curatedLead, failedLeadSrc, builtinLead);
 
   const [activePkgIndex, setActivePkgIndex] = useState(0);
   const pkgRefs = useRef<(HTMLDivElement | null)[]>([]);
@@ -168,24 +159,17 @@ export function HomeComposition({
     <div data-home-composition='darkroom-atelier'>
       {/* 1. Hero: Full-Viewport Viewfinder with Rack-Focus Entrance */}
       <section className='relative -mt-14 flex min-h-[82vh] items-end overflow-hidden bg-brand-ink pt-24 pb-14 md:pb-20'>
-        <div
-          ref={heroBgRef}
-          className='pointer-events-none absolute inset-0 will-change-transform'
-          aria-hidden='true'
-        >
-          {activeReel && (
-            <img
-              key={activeReel.id}
-              src={activeReel.src}
-              alt={activeReel.alt}
-              className={cn(
-                'size-full object-cover opacity-65',
-                activeReel.id === 'reel-hero'
-                  ? 'animate-rack-focus object-right'
-                  : 'animate-plate-dissolve object-[50%_20%]'
-              )}
-            />
-          )}
+        <div ref={heroBgRef} className='pointer-events-none absolute inset-0 will-change-transform'>
+          <img
+            src={lead.src}
+            alt={lead.alt}
+            onError={() => {
+              // Only a curated failure transitions; a built-in failure
+              // leaves the built-in in place (no flip-flop loop).
+              if (lead.src !== builtinLead.src) setFailedLeadSrc(lead.src);
+            }}
+            className='size-full animate-rack-focus object-cover object-right opacity-65'
+          />
         </div>
         <div
           aria-hidden='true'
@@ -232,53 +216,6 @@ export function HomeComposition({
             </div>
           </div>
         </div>
-
-        {reelFrames.length > 1 && (
-          <>
-            {/* Top synchronized reel progress strip, below the header */}
-            <div className='absolute top-20 left-1/2 z-10 flex w-64 -translate-x-1/2 gap-1.5 md:top-24 md:w-[28rem]'>
-              {reelFrames.map((frame, i) => (
-                <button
-                  key={frame.id}
-                  type='button'
-                  onClick={() => setReelIndex(i)}
-                  aria-label={`Show studio frame ${i + 1}`}
-                  className='relative z-10 h-1 flex-1 overflow-hidden rounded-full bg-white/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-focus-ring'
-                >
-                  <span
-                    key={`${frame.id}-${i === safeReelIndex ? 'active' : 'idle'}-${reelPaused ? 'paused' : 'play'}`}
-                    className={cn(
-                      'block h-full w-full rounded-full bg-white',
-                      i < safeReelIndex && 'scale-x-100',
-                      i > safeReelIndex && 'scale-x-0',
-                      i === safeReelIndex &&
-                        (reelPaused ? 'scale-x-100 opacity-80' : 'animate-reel-progress')
-                    )}
-                  />
-                </button>
-              ))}
-            </div>
-
-            {/* Counter + pause, bottom-right clear of the bottom-left copy block */}
-            <div className='absolute right-6 bottom-4 z-10 flex items-center gap-3 md:right-12 md:bottom-6'>
-              <span className='font-mono text-xs text-white/85'>
-                {`${String(safeReelIndex + 1).padStart(2, '0')} / ${String(reelFrames.length).padStart(2, '0')}`}
-              </span>
-              <button
-                type='button'
-                onClick={() => setReelPaused((p) => !p)}
-                aria-label={reelPaused ? 'Resume studio reel' : 'Pause studio reel'}
-                className='inline-flex size-9 items-center justify-center rounded-full border border-white/25 bg-brand-ink/75 text-white backdrop-blur-sm transition-colors hover:bg-brand-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring'
-              >
-                {reelPaused ? (
-                  <Play className='size-3.5' aria-hidden='true' />
-                ) : (
-                  <Pause className='size-3.5' aria-hidden='true' />
-                )}
-              </button>
-            </div>
-          </>
-        )}
       </section>
 
       {/* 2. Featured Packages: Sticky Index Rail + Exhibition Plates */}

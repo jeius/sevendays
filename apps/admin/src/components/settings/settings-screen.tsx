@@ -7,6 +7,7 @@
 import { useState } from 'react';
 import { PageHeader, SegmentedControl } from '#/components/cms/shared';
 import { AccountTab, type AccountUser } from '#/components/settings/account-tab';
+import { HomeReelCard } from '#/components/settings/home-reel-card';
 import { SiteTab } from '#/components/settings/site-tab';
 import { UsersTab } from '#/components/settings/users-tab';
 
@@ -42,7 +43,13 @@ export function SettingsScreen({ user }: { user: AccountUser }) {
       ) : tab === 'users' ? (
         <UsersTab actorId={user.id} />
       ) : (
-        <SiteTab />
+        // #380: the Home Reel card is its own sibling below the Site tab,
+        // with its own read/draft/Save: neither card's failure hides the
+        // other, and SiteTab is not refactored to interleave it.
+        <div className='space-y-6'>
+          <SiteTab />
+          <HomeReelCard />
+        </div>
       )}
     </div>
   );

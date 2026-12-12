@@ -1,4 +1,10 @@
-import type { AddonService, BranchRead, ServicePackageRead } from '@sevendays/types';
+import type {
+  AddonService,
+  AdminHomeReel,
+  BranchRead,
+  HomeReel,
+  ServicePackageRead,
+} from '@sevendays/types';
 import type { InferRequestType } from 'hono/client';
 import { expectTypeOf, it } from 'vitest';
 import type { RpcClient } from '../src/client.js';
@@ -14,6 +20,12 @@ it('wrapper return types come from the shared schemas', () => {
   expectTypeOf(client.branches.list).returns.toEqualTypeOf<Promise<BranchRead[]>>();
   expectTypeOf(client.servicePackages.list).returns.toEqualTypeOf<Promise<ServicePackageRead[]>>();
   expectTypeOf(client.addonServices.list).returns.toEqualTypeOf<Promise<AddonService[]>>();
+});
+
+it('home reel wrapper returns come from the shared schemas (#380)', () => {
+  expectTypeOf(client.homeReel.get).returns.toEqualTypeOf<Promise<HomeReel>>();
+  expectTypeOf(client.admin.homeReel.get).returns.toEqualTypeOf<Promise<AdminHomeReel>>();
+  expectTypeOf(client.admin.homeReel.update).returns.toEqualTypeOf<Promise<AdminHomeReel>>();
 });
 
 it('delete wrappers resolve void with the param-id args (the 204 seam)', () => {

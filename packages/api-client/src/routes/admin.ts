@@ -7,12 +7,14 @@
 import type {
   AcceptTestimonialSubmissionInput,
   AddonService,
+  AdminHomeReel,
   Attire,
   BranchRead,
   GalleryCategory,
   GalleryPhoto,
   MediaPresignResponse,
   PrintSize,
+  SaveHomeReelInput,
   SaveSiteSettingsInput,
   ServicePackageRead,
   SiteSettings,
@@ -22,6 +24,7 @@ import type {
 } from '@sevendays/types';
 import {
   addonServiceSchema,
+  adminHomeReelSchema,
   attireSchema,
   branchReadSchema,
   galleryCategorySchema,
@@ -588,6 +591,22 @@ export function adminSiteSettings(raw: RpcClient) {
   };
 }
 
+/** Home-reel wrappers over /api/v1/admin/home-reel (the staff read + independent Save, #380). */
+export function adminHomeReel(raw: RpcClient) {
+  return {
+    /** GET /api/v1/admin/home-reel, the staff read incl. retained ineligible picks (galleryPhotoId + isPublic). */
+    async get(): Promise<AdminHomeReel> {
+      const res = await raw.api.v1.admin['home-reel'].$get();
+      return unwrap(res, adminHomeReelSchema);
+    },
+    /** PUT /api/v1/admin/home-reel, the slice-1 Save ([] clears, [galleryPhotoId] sets/replaces); the refreshed staff read. */
+    async update(json: SaveHomeReelInput): Promise<AdminHomeReel> {
+      const res = await raw.api.v1.admin['home-reel'].$put({ json });
+      return unwrap(res, adminHomeReelSchema);
+    },
+  };
+}
+
 /** The gated admin subtree's client surface: one group per resource (ApiClient.admin). */
 export function adminRoutes(raw: RpcClient) {
   return {
@@ -599,6 +618,7 @@ export function adminRoutes(raw: RpcClient) {
     attires: adminAttires(raw),
     media: adminMedia(raw),
     siteSettings: adminSiteSettings(raw),
+    homeReel: adminHomeReel(raw),
     galleryCategories: adminGalleryCategories(raw),
     galleryPhotos: adminGalleryPhotos(raw),
     testimonials: adminTestimonials(raw),

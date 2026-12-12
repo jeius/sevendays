@@ -14,7 +14,7 @@ describe('publicTableNames', () => {
     expect(publicTableNames()).toEqual(fromBarrel);
   });
 
-  it('still truncates exactly the twenty-four known public tables (migrations 0000-0012)', () => {
+  it('still truncates exactly the twenty-five known public tables (migrations 0000-0016)', () => {
     expect(publicTableNames()).toEqual([
       'account',
       'addon_services',
@@ -27,6 +27,7 @@ describe('publicTableNames', () => {
       'frames',
       'gallery_categories',
       'gallery_photos',
+      'home_reel_frames',
       'package_inclusion_attires',
       'package_inclusions',
       'print_sizes',

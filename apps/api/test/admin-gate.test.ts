@@ -33,6 +33,7 @@ describe('the anonymous 401 envelope on every admin router', () => {
     '/api/v1/admin/gallery-photos',
     '/api/v1/admin/testimonials',
     '/api/v1/admin/testimonial-submissions',
+    '/api/v1/admin/home-reel',
   ];
 
   for (const router of routers) {
@@ -50,6 +51,20 @@ describe('the anonymous 401 envelope on every admin router', () => {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: '{"brandName": 42}', // garbage, validation never runs
+      },
+      testEnv(url)
+    );
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: 'Authentication required.' });
+  });
+
+  it('PUT /api/v1/admin/home-reel → 401 for an anonymous caller, even with a malformed body (the gate precedes validation)', async () => {
+    const res = await app.request(
+      '/api/v1/admin/home-reel',
+      {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: '{"galleryPhotoIds": "nope"}',
       },
       testEnv(url)
     );

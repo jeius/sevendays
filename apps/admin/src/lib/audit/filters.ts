@@ -108,6 +108,7 @@ export const AUDIT_ENTITY_LABELS: Record<AuditEntity, string> = {
   testimonial: 'Testimonials',
   'testimonial-submission': 'Testimonial submissions',
   'site-settings': 'Site settings',
+  'home-reel': 'Home Reel',
 };
 
 export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {

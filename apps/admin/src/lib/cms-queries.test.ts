@@ -15,6 +15,7 @@ import {
   adminAddonQueries,
   adminBranchQueries,
   adminGalleryQueries,
+  adminHomeReelQuery,
   adminLookupQueries,
   adminPackageQueries,
   adminStudioServiceQueries,
@@ -40,6 +41,7 @@ const allCmsOptions = () => [
   adminTestimonialQueries.all(),
   adminTestimonialSubmissionQueries.all(),
   siteSettingsQuery.all(),
+  adminHomeReelQuery.all(),
 ];
 
 describe('the CMS staleness law (M8 #288, spec D4)', () => {
@@ -47,8 +49,16 @@ describe('the CMS staleness law (M8 #288, spec D4)', () => {
     expect(CMS_STALENESS_MS).toBe(300_000);
     for (const option of allCmsOptions()) {
       expect(option.staleTime).toBe(CMS_STALENESS_MS);
-      expect(option.refetchOnWindowFocus).toBe(true);
+      // The reel factory states 'always' (pinned below); every other
+      // factory keeps the boolean focus-revalidate posture.
+      if (option.queryKey[1] !== 'home-reel') {
+        expect(option.refetchOnWindowFocus).toBe(true);
+      }
     }
+    // #380 final fix: the reel card explicitly revalidates on mount and
+    // window focus even inside the 5-minute staleness window.
+    expect(adminHomeReelQuery.all().refetchOnMount).toBe('always');
+    expect(adminHomeReelQuery.all().refetchOnWindowFocus).toBe('always');
   });
 
   it('the query keys are byte-stable, the screens own-mutation-invalidate through them', () => {
@@ -67,6 +77,12 @@ describe('the CMS staleness law (M8 #288, spec D4)', () => {
       'testimonial-submissions',
     ]);
     expect(siteSettingsQuery.all().queryKey).toEqual(['site-settings']);
+    // #380: the Home Reel read is its own key, distinct from Site settings.
+    expect(adminHomeReelQuery.all().queryKey).toEqual(['admin', 'home-reel']);
+    expect(adminHomeReelQuery.all().queryKey).not.toEqual(siteSettingsQuery.all().queryKey);
+    expect(adminHomeReelQuery.all().staleTime).toBe(300_000);
+    expect(adminHomeReelQuery.all().refetchOnMount).toBe('always');
+    expect(adminHomeReelQuery.all().refetchOnWindowFocus).toBe('always');
   });
 
   it('the dashboard + audit tuned values stay untouched (out of scope, spec D4)', () => {
