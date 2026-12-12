@@ -15,7 +15,8 @@ import {
 } from '../lib/queries';
 
 // The production home composition (Darkroom × Atelier, #366) mounted on
-// `/`; the five reads below feed it and the head stays settings-driven.
+// `/`; the reads below feed it (settings + the four data reads + the
+// tolerant reel leg, #380) and the head stays settings-driven.
 export const Route = createFileRoute('/')({
   loader: async ({ context: { queryClient } }) => {
     // The settings leg never throws (#215's law): home's <head> degrades to
@@ -24,14 +25,18 @@ export const Route = createFileRoute('/')({
     const settings = queryClient
       .ensureQueryData(siteSettingsQueries.all())
       .catch(() => SITE_SETTINGS_DEFAULTS);
-    const [resolved, , , , , homeReel] = await Promise.all([
+    // The tolerant reel leg hoisted as its own promise (started eagerly,
+    // awaited separately) so its failure degrades to the built-in lead
+    // without touching the parallel reads' failure surface.
+    const homeReelPromise = loadHomeReel(() => getHomeReel());
+    const [resolved] = await Promise.all([
       settings,
       queryClient.ensureQueryData(servicePackageQueries.all()),
       queryClient.ensureQueryData(studioServiceQueries.all()),
       queryClient.ensureQueryData(galleryQueries.all()),
       queryClient.ensureQueryData(testimonialQueries.all()),
-      loadHomeReel(() => getHomeReel()),
     ]);
+    const homeReel = await homeReelPromise;
     return { settings: resolved, homeReel };
   },
   head: ({ loaderData }) => {

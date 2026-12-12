@@ -187,19 +187,48 @@ describe('home reel reads and audited save/clear', () => {
     });
   });
 
-  it('replacing the pick leaves no old ID in the public reply', async () => {
+  it('replacing the pick publishes the new photo and leaves no old photo in the public reply', async () => {
     const { token } = await signUpSession(url, 'reel-replace@sevendays.test');
     expect((await save(token, [fx.photoA])).status).toBe(200);
-    const first = (await (await publicGet()).json()) as { frames: { id: string }[] };
+    const first = (await (await publicGet()).json()) as {
+      frames: { id: string; photoUrl: string; title: string | null }[];
+    };
     const res = await save(token, [fx.photoB]);
     expect(res.status).toBe(200);
     const after = (await (await publicGet()).json()) as {
-      frames: { id: string; title: string | null }[];
+      frames: { id: string; photoUrl: string; title: string | null }[];
     };
     expect(after.frames).toHaveLength(1);
-    expect(after.frames[0]?.id).not.toBe(first.frames[0]?.id);
+    // The upsert preserves the opaque frame id; the contract is the new
+    // photo's URL/title, and the old photo's URL/title are gone.
+    expect(after.frames[0]?.photoUrl).toBe(
+      'https://pub-test.r2.dev/gallery/aaaaaaaa-0000-4000-8000-000000000002.jpg'
+    );
     expect(after.frames[0]?.title).toBe('Lead candidate B');
-    expect(JSON.stringify(after)).not.toContain(first.frames[0]?.id);
+    expect(JSON.stringify(after)).not.toContain(first.frames[0]?.photoUrl);
+    expect(JSON.stringify(after)).not.toContain('Lead candidate A');
+  });
+
+  it('concurrent first Saves with different photos both succeed: exactly one position-1 frame, one audited public lead', async () => {
+    const { token: tokenA } = await signUpSession(url, 'reel-race-a@sevendays.test');
+    const { token: tokenB } = await signUpSession(url, 'reel-race-b@sevendays.test');
+    const auditsBefore = (await auditRows()).length;
+    const [resA, resB] = await Promise.all([save(tokenA, [fx.photoA]), save(tokenB, [fx.photoB])]);
+    expect(resA.status).toBe(200);
+    expect(resB.status).toBe(200);
+
+    const rows = await db.select().from(homeReelFrames).where(eq(homeReelFrames.position, 1));
+    expect(rows).toHaveLength(1);
+    expect([fx.photoA, fx.photoB]).toContain(rows[0]?.galleryPhotoId);
+
+    const pub = (await (await publicGet()).json()) as {
+      frames: { photoUrl: string; title: string | null }[];
+    };
+    expect(pub.frames).toHaveLength(1);
+    expect(['Lead candidate A', 'Lead candidate B']).toContain(pub.frames[0]?.title);
+
+    // Both committed requests audited (last-writer-wins, no 500 loser).
+    expect((await auditRows()).length).toBe(auditsBefore + 2);
   });
 
   it('unknown UUID, inactive, and uncategorized picks each 400 at [galleryPhotoIds,0] with the same public payload and no reel audit', async () => {

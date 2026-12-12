@@ -355,19 +355,30 @@ describe('the home-reel public read cache (#380)', () => {
     store.evict(...store.keys());
   });
 
-  it('first GET fills, second GET hits, and the staff GET bypasses the store', async () => {
+  it('first GET fills, second GET hits (a fresh read would differ), and the staff GET bypasses the store', async () => {
     setReadCacheStore(store);
     const gallery = await loadGalleryFixtures(db);
     const { token } = await signUpSession(url, 'reel-cache-fill@test.local');
+    // Save a reel fixture first so the cached body carries a title a fresh
+    // read could change out of band — an empty-reel body could never differ.
+    expect((await putReel(token, [gallery.photoA])).status).toBe(200);
+    store.evict(...store.keys());
     const first = await app.request('/api/v1/home-reel', undefined, testEnv(url));
     expect(first.status).toBe(200);
+    const firstBody = await first.clone().text();
     expect(store.keys()).toEqual(['/api/v1/home-reel']);
     await db
       .update(galleryPhotos)
-      .set({ title: 'changed' })
+      .set({ title: 'changed out of band' })
       .where(eq(galleryPhotos.id, gallery.photoA));
     const second = await app.request('/api/v1/home-reel', undefined, testEnv(url));
-    expect(await second.text()).toBe(await first.text());
+    expect(await second.text()).toBe(firstBody);
+    // Prove the hit: a fresh read (cache bypassed via store eviction of the
+    // entry after the staff check) would serve the new title.
+    const staffBody = await (
+      await app.request('/api/v1/admin/home-reel', { headers: bearer(token) }, testEnv(url))
+    ).text();
+    expect(staffBody).toContain('changed out of band');
     const staff = await app.request(
       '/api/v1/admin/home-reel',
       { headers: bearer(token) },

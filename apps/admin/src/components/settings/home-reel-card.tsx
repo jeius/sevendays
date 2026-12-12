@@ -19,6 +19,7 @@ import { useState } from 'react';
 import { PendingSpinner, QUERY_ERROR_LINE, QueryErrorState } from '#/components/cms/shared';
 import { saveAdminHomeReel } from '#/lib/admin.functions';
 import { adminGalleryQueries, adminHomeReelQuery } from '#/lib/cms-queries';
+import { thumbUrl } from '#/lib/gallery-thumbs';
 import {
   buildHomeReelSavePayload,
   eligibleHomeReelPhotos,
@@ -38,6 +39,13 @@ function photoLabel(photo: GalleryPhoto): string {
   return photo.title ?? photo.caption ?? 'Untitled photo';
 }
 
+// The reel's alt/title law is title-first (the landing lead's law): the
+// staff frame's title, else the chosen photo's title, else the untitled
+// fallback — never the caption-first strip label above.
+function reelTitle(title: string | null): string {
+  return title ?? 'Untitled photo';
+}
+
 export function HomeReelCard() {
   const queryClient = useQueryClient();
   const {
@@ -46,12 +54,19 @@ export function HomeReelCard() {
     isError: reelError,
     refetch: refetchReel,
   } = useQuery(adminHomeReelQuery.all());
+  // #380 final fix: this card explicitly revalidates its Gallery read on
+  // mount/focus too (the reel factory pins 'always' itself), so a draft's
+  // eligibility and the strip never ride the 5-minute staleness window.
   const {
     data: photos,
     isPending: photosPending,
     isError: photosError,
     refetch: refetchPhotos,
-  } = useQuery(adminGalleryQueries.photos());
+  } = useQuery({
+    ...adminGalleryQueries.photos(),
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: 'always',
+  });
   const { data: categories } = useQuery(adminGalleryQueries.categories());
 
   const savedId = reel ? homeReelDraftFromRead(reel) : null;
@@ -82,9 +97,12 @@ export function HomeReelCard() {
 
   const save = useMutation({
     mutationFn: (payload: SaveHomeReelInput) => saveAdminHomeReel({ data: payload }),
-    onSuccess: (result) => {
+    onSuccess: async (result) => {
       if (result.ok) {
         toast.success('Saved.');
+        // Cancel any outstanding reel read BEFORE installing the Save
+        // response, so an older in-flight GET cannot overwrite it.
+        await queryClient.cancelQueries({ queryKey: adminHomeReelQuery.all().queryKey });
         queryClient.setQueryData(adminHomeReelQuery.all().queryKey, result.data);
         // Reseed the draft from the refreshed read; the committed snapshot
         // moves only here, on success.
@@ -142,30 +160,56 @@ export function HomeReelCard() {
     draftId === null ? null : (allPhotos.find((photo) => photo.id === draftId) ?? null);
   const savedPhoto =
     savedId === null ? null : (allPhotos.find((photo) => photo.id === savedId) ?? null);
-  const savedTitle = savedFrame
-    ? (savedFrame.title ?? savedPhoto?.caption ?? 'Untitled photo')
-    : savedPhoto
-      ? photoLabel(savedPhoto)
-      : null;
+  // Committed state renders from the STAFF REEL response (its own photoUrl,
+  // title, isPublic), never from the Gallery list — the two reads can
+  // disagree, and the Gallery list is only for draft choices/strip tiles.
+  const savedTitle = savedFrame ? reelTitle(savedFrame.title) : null;
 
-  // The lead row shows the photo that leads (or would lead) after Save.
-  const leadPhoto: GalleryPhoto | null = dirty ? draftPhoto : isRetained ? savedPhoto : draftPhoto;
-  const leadTitle = leadPhoto ? photoLabel(leadPhoto) : BUILT_IN_TITLE;
-  const leadCategory = leadPhoto ? categoryName(leadPhoto) : BUILT_IN_CATEGORY;
-  const leadEyebrow = dirty
-    ? 'Would lead after Save'
-    : isRetained
-      ? 'Saved pick — not public'
-      : savedId === null
-        ? 'Built-in photo'
-        : 'Leading now';
-  const leadBadge = dirty
-    ? 'Would lead'
-    : isRetained
-      ? 'Not public'
-      : savedId === null
-        ? 'Built-in'
-        : 'Lead';
+  // A refresh can make a non-saved draft ineligible (or absent from the
+  // Gallery list): the draft is preserved, but it cannot publish.
+  const draftIneligible =
+    draftId !== null && draftId !== savedId && !eligible.some((photo) => photo.id === draftId);
+
+  // The lead row shows the photo that leads (or would lead) after Save:
+  // null draft → built-in; draft === saved → the staff reel frame
+  // (including a retained Not-public pick); otherwise the draft's Gallery
+  // photo (kept visible even when ineligible, with the warning below).
+  const lead: { src: string; title: string; category: string } | null =
+    draftId === null
+      ? null
+      : draftId === savedId && savedFrame
+        ? {
+            src: savedFrame.photoUrl,
+            title: reelTitle(savedFrame.title),
+            category: savedPhoto ? categoryName(savedPhoto) : 'Gallery',
+          }
+        : draftPhoto
+          ? {
+              src: draftPhoto.photoUrl,
+              title: reelTitle(draftPhoto.title),
+              category: categoryName(draftPhoto),
+            }
+          : null;
+  const leadTitle = lead ? lead.title : BUILT_IN_TITLE;
+  const leadCategory = lead ? lead.category : BUILT_IN_CATEGORY;
+  const leadEyebrow = draftIneligible
+    ? 'Draft pick — cannot publish'
+    : dirty
+      ? 'Would lead after Save'
+      : isRetained
+        ? 'Saved pick — not public'
+        : savedId === null
+          ? 'Built-in photo'
+          : 'Leading now';
+  const leadBadge = draftIneligible
+    ? 'Not public'
+    : dirty
+      ? 'Would lead'
+      : isRetained
+        ? 'Not public'
+        : savedId === null
+          ? 'Built-in'
+          : 'Lead';
   const stillLive =
     savedId === null || isRetained
       ? 'the built-in studio photo'
@@ -184,7 +228,7 @@ export function HomeReelCard() {
       <CardContent className='min-w-0 px-4 sm:px-(--card-spacing)'>
         {/* Site-tab card inset, own rhythm */}
         <div className='flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2'>
-          <h2 className='text-sm font-semibold'>Home Reel</h2>
+          <h2 className='font-semibold text-sm'>Home Reel</h2>
           <Badge variant='outline'>
             <span
               aria-hidden='true'
@@ -193,7 +237,7 @@ export function HomeReelCard() {
             {headerBadge}
           </Badge>
         </div>
-        <p className='text-muted-foreground mt-1.5 max-w-xl text-[13px]'>
+        <p className='mt-1.5 max-w-xl text-[13px] text-muted-foreground'>
           Choose the one photo that leads the homepage. The same reel serves both editions of the
           site.
         </p>
@@ -204,20 +248,20 @@ export function HomeReelCard() {
               dirty ? 'shadow-[0_0_0_2px_var(--card),0_0_0_4px_var(--primary)]' : ''
             }`}
           >
-            {leadPhoto ? (
+            {lead ? (
               <img
-                src={leadPhoto.photoUrl}
+                src={lead.src}
                 alt={leadTitle}
                 className={`size-full object-cover object-right ${!dirty && isRetained ? 'brightness-[0.72] saturate-[0.45]' : ''}`}
               />
             ) : (
               <div
-                className='text-muted-foreground grid size-full place-items-center'
+                className='grid size-full place-items-center text-muted-foreground'
                 aria-hidden='true'
               >
                 <span className='flex flex-col items-center gap-1.5'>
                   <ImageIcon className='size-6' />
-                  <span className='text-xs font-semibold tracking-wide'>SD</span>
+                  <span className='font-semibold text-xs tracking-wide'>SD</span>
                 </span>
               </div>
             )}
@@ -232,13 +276,19 @@ export function HomeReelCard() {
             </Badge>
           </div>
           <div className='min-w-0 flex-1 pt-0.5'>
-            <p className='text-muted-foreground text-[11px] font-semibold tracking-[0.06em] uppercase'>
+            <p className='font-semibold text-[11px] text-muted-foreground uppercase tracking-[0.06em]'>
               {leadEyebrow}
             </p>
-            <p className='mt-0.5 text-[15px] font-semibold break-words'>{leadTitle}</p>
+            <p className='mt-0.5 break-words font-semibold text-[15px]'>{leadTitle}</p>
             <p className='text-muted-foreground text-xs'>{leadCategory}</p>
             <p className='mt-2 max-w-[480px] text-[13px]'>
-              {dirty ? (
+              {draftIneligible ? (
+                <>
+                  <strong>This pick is no longer public; choose another or clear</strong> — it is
+                  kept as your draft but cannot be saved.{' '}
+                  <span className='text-muted-foreground'>Still live now: {stillLive}.</span>
+                </>
+              ) : dirty ? (
                 <>
                   {draftId === null ? 'Draft cleared' : 'Draft change'} — nothing publishes until
                   you Save.{' '}
@@ -259,10 +309,10 @@ export function HomeReelCard() {
           </div>
         </div>
 
-        <div className='border-border mt-[18px] min-w-0 border-t pt-4'>
+        <div className='mt-[18px] min-w-0 border-border border-t pt-4'>
           <div className='flex min-w-0 flex-col items-start gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3'>
-            <h3 className='text-[13px] font-semibold'>Choose from Gallery</h3>
-            <p className='text-muted-foreground min-w-0 text-xs'>
+            <h3 className='font-semibold text-[13px]'>Choose from Gallery</h3>
+            <p className='min-w-0 text-muted-foreground text-xs'>
               {isRetained
                 ? 'Saved pick is not public, so it is not in this list'
                 : 'Public photos only · tap to change the draft lead'}
@@ -270,7 +320,7 @@ export function HomeReelCard() {
           </div>
 
           {eligible.length === 0 ? (
-            <p className='text-muted-foreground mt-3 text-[13px]'>
+            <p className='mt-3 text-[13px] text-muted-foreground'>
               No public Gallery photos to choose from yet.
             </p>
           ) : (
@@ -287,7 +337,7 @@ export function HomeReelCard() {
                     key={photo.id}
                     type='button'
                     aria-pressed={selected}
-                    aria-label={`${label}, ${category}`}
+                    aria-label={`${label}, ${category}${inReel ? ', In reel' : ''}`}
                     disabled={saving}
                     onClick={() => {
                       setDraftId(photo.id);
@@ -300,7 +350,13 @@ export function HomeReelCard() {
                         selected ? 'shadow-[0_0_0_2px_var(--card),0_0_0_4px_var(--primary)]' : ''
                       }`}
                     >
-                      <img src={photo.photoUrl} alt={label} className='size-full object-cover' />
+                      <img
+                        src={thumbUrl(photo)}
+                        alt=''
+                        loading='lazy'
+                        decoding='async'
+                        className='size-full object-cover'
+                      />
                       {inReel ? (
                         <Badge className='absolute top-2 left-2 max-w-[calc(100%-2rem)] truncate text-[11px]'>
                           <Check aria-hidden='true' />
@@ -310,15 +366,15 @@ export function HomeReelCard() {
                       {selected ? (
                         <span
                           aria-hidden='true'
-                          className='bg-primary text-primary-foreground absolute top-2 right-2 grid size-[22px] place-items-center rounded-full shadow'
+                          className='absolute top-2 right-2 grid size-[22px] place-items-center rounded-full bg-primary text-primary-foreground shadow'
                         >
                           <Check className='size-[13px]' />
                         </span>
                       ) : null}
                     </span>
                     <span className='block min-w-0 px-0.5 pt-1.5'>
-                      <span className='block truncate text-xs font-medium'>{label}</span>
-                      <span className='text-muted-foreground block truncate text-[11px]'>
+                      <span className='block truncate font-medium text-xs'>{label}</span>
+                      <span className='block truncate text-[11px] text-muted-foreground'>
                         {category}
                       </span>
                     </span>
@@ -328,15 +384,15 @@ export function HomeReelCard() {
             </div>
           )}
 
-          <div className='text-muted-foreground mt-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs'>
+          <div className='mt-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground text-xs'>
             <span className='inline-flex items-center gap-1.5'>
-              <span aria-hidden='true' className='bg-primary inline-block h-3 w-[18px] rounded' />
+              <span aria-hidden='true' className='inline-block h-3 w-[18px] rounded bg-primary' />
               In reel — saved lead
             </span>
             <span className='inline-flex items-center gap-1.5'>
               <span
                 aria-hidden='true'
-                className='bg-muted inline-block h-3 w-[18px] rounded shadow-[0_0_0_2px_var(--card),0_0_0_4px_var(--primary)]'
+                className='inline-block h-3 w-[18px] rounded bg-muted shadow-[0_0_0_2px_var(--card),0_0_0_4px_var(--primary)]'
               />
               Selected in this draft
             </span>
@@ -348,13 +404,13 @@ export function HomeReelCard() {
         </div>
 
         {fieldErrors.galleryPhotoIds ? (
-          <p role='alert' className='text-destructive mt-3 text-xs'>
+          <p role='alert' className='mt-3 text-destructive text-xs'>
             {fieldErrors.galleryPhotoIds}
           </p>
         ) : null}
 
-        <div className='border-border mt-4 flex min-w-0 flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between'>
-          <p className='text-muted-foreground min-w-0 text-xs'>
+        <div className='mt-4 flex min-w-0 flex-col gap-3 border-border border-t pt-4 sm:flex-row sm:items-center sm:justify-between'>
+          <p className='min-w-0 text-muted-foreground text-xs'>
             {dirty
               ? 'Nothing publishes until you Save · Saves separately from Site settings'
               : 'Saves separately from Site settings above — neither Save touches the other'}
@@ -375,9 +431,12 @@ export function HomeReelCard() {
             ) : null}
             <Button
               type='button'
-              disabled={!dirty || saving}
+              disabled={!dirty || saving || draftIneligible}
               aria-busy={saving}
-              onClick={() => save.mutate(buildHomeReelSavePayload(draftId))}
+              onClick={() => {
+                setFieldErrors({});
+                save.mutate(buildHomeReelSavePayload(draftId));
+              }}
             >
               {saving ? <PendingSpinner /> : null}
               {saving ? SAVING_LABEL : 'Save'}

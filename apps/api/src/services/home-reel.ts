@@ -105,10 +105,16 @@ export async function saveHomeReel(
           details: [{ path: ['galleryPhotoIds', '0'], message: 'Choose a public Gallery photo.' }],
         } as const;
       }
-      // Replace the lead slot (delete + insert, so a replacement pick
-      // carries a fresh frame id and no trace of the old pick remains).
-      await tx.delete(homeReelFrames).where(eq(homeReelFrames.position, 1));
-      await tx.insert(homeReelFrames).values({ position: 1, galleryPhotoId });
+      // Position-targeted upsert (#380 final fix): concurrent first Saves
+      // can no longer race delete+insert into the position unique
+      // constraint — the second waits on the speculative insert and then
+      // updates in place (last-writer-wins, never a spurious 500). The
+      // row's opaque id is preserved on replacement; the published
+      // contract is the new photo's photoUrl/title/galleryPhotoId.
+      await tx.insert(homeReelFrames).values({ position: 1, galleryPhotoId }).onConflictDoUpdate({
+        target: homeReelFrames.position,
+        set: { galleryPhotoId },
+      });
     } else {
       await tx.delete(homeReelFrames).where(eq(homeReelFrames.position, 1));
     }

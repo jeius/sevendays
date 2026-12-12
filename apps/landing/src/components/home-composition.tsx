@@ -13,7 +13,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ABOUT_ANCHOR_IDS } from '../lib/about-anchors';
 import { selectFeaturedPackages } from '../lib/featured';
 import { bookAriaLabel, peso } from '../lib/format';
-import { resolveHomeReelLead } from '../lib/home-reel';
+import { leadAfterImageError, resolveHomeReelLead } from '../lib/home-reel';
 import { serviceImage } from '../lib/service-image';
 import { GALLERY_ALT_FALLBACK, photoSlides } from '../lib/viewer';
 import { CoverPanel } from './cover-panel';
@@ -55,8 +55,13 @@ export function HomeComposition({
     : selection.heading;
 
   // The static homepage lead (#380 slice 1): the first eligible reel frame,
-  // or the built-in hero when the reel is empty or its read failed.
-  const lead = resolveHomeReelLead(homeReel, { src: HERO_PHOTO, alt: HERO_PHOTO_ALT });
+  // or the built-in hero when the reel is empty or its read failed — and
+  // again when the curated image itself fails to load (#380 final fix: a
+  // cached URL can outlive its Gallery object inside the cache window).
+  const builtinLead = { src: HERO_PHOTO, alt: HERO_PHOTO_ALT };
+  const curatedLead = resolveHomeReelLead(homeReel, builtinLead);
+  const [failedLeadSrc, setFailedLeadSrc] = useState<string | null>(null);
+  const lead = leadAfterImageError(curatedLead, failedLeadSrc, builtinLead);
 
   const [activePkgIndex, setActivePkgIndex] = useState(0);
   const pkgRefs = useRef<(HTMLDivElement | null)[]>([]);
@@ -158,6 +163,11 @@ export function HomeComposition({
           <img
             src={lead.src}
             alt={lead.alt}
+            onError={() => {
+              // Only a curated failure transitions; a built-in failure
+              // leaves the built-in in place (no flip-flop loop).
+              if (lead.src !== builtinLead.src) setFailedLeadSrc(lead.src);
+            }}
             className='size-full animate-rack-focus object-cover object-right opacity-65'
           />
         </div>

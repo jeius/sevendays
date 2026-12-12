@@ -1,6 +1,6 @@
 import type { HomeReel } from '@sevendays/types';
 import { describe, expect, it } from 'vitest';
-import { loadHomeReel, resolveHomeReelLead } from './home-reel';
+import { leadAfterImageError, loadHomeReel, resolveHomeReelLead } from './home-reel';
 import { GALLERY_ALT_FALLBACK } from './viewer';
 
 const hero = {
@@ -67,9 +67,32 @@ describe('loadHomeReel (#380 slice 1: tolerant read)', () => {
     expect(resolveHomeReelLead(await loadHomeReel(rejectedRead), hero)).toEqual(hero);
   });
 
-  it('resolves null on an API-client parse rejection', async () => {
+  // Synthetic parse-rejection pin: this pins the catch-all contract that
+  // ANY rejection (incl. an api-client Zod parse failure) degrades to
+  // null; the REAL api-client parser rejection is pinned in the
+  // api-client loopback suite (packages/api-client).
+  it('resolves null on a synthetic parse-style rejection (catch-all contract)', async () => {
     const parseRejection = () => Promise.reject(new Error('ZodError: invalid url'));
     await expect(loadHomeReel(parseRejection)).resolves.toBeNull();
     expect(resolveHomeReelLead(await loadHomeReel(parseRejection), hero)).toEqual(hero);
+  });
+});
+
+describe('leadAfterImageError (#380 final fix: broken curated image)', () => {
+  const curated = { src: 'https://pub-test.r2.dev/gallery/old.jpg', alt: 'Curated lead' };
+
+  it('a failed curated load falls back to the built-in image and its alt', () => {
+    expect(leadAfterImageError(curated, curated.src, hero)).toEqual(hero);
+  });
+
+  it('no failure (or a different src failing) leaves the curated lead', () => {
+    expect(leadAfterImageError(curated, null, hero)).toEqual(curated);
+    expect(leadAfterImageError(curated, 'https://pub-test.r2.dev/other.jpg', hero)).toEqual(
+      curated
+    );
+  });
+
+  it('a failed built-in load never loops: the built-in stays', () => {
+    expect(leadAfterImageError(hero, hero.src, hero)).toEqual(hero);
   });
 });

@@ -22,3 +22,19 @@ export function resolveHomeReelLead(
   if (!first) return fallback;
   return { src: first.photoUrl, alt: first.title ?? GALLERY_ALT_FALLBACK };
 }
+
+/**
+ * The broken-image transition (#380 final fix): a cached reel URL can
+ * outlive its Gallery object inside the ADR-0025 cache window, so a failed
+ * CURATED load falls back to the built-in image AND its alt. A failure of
+ * the built-in itself never loops back (srcs equal → unchanged).
+ */
+export function leadAfterImageError(
+  lead: { src: string; alt: string },
+  failedSrc: string | null,
+  fallback: { src: string; alt: string }
+): { src: string; alt: string } {
+  return failedSrc !== null && lead.src === failedSrc && lead.src !== fallback.src
+    ? fallback
+    : lead;
+}
