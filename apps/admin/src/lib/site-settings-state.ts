@@ -12,7 +12,7 @@ import { z } from 'zod';
 // a full-width control) and the cards tighten their inset/gaps; from `sm`
 // up the fixed 10rem right-aligned label column and the desktop card
 // spacing token are restored unchanged. The error and logo constants are
-// layout modifiers only — the component keeps the surrounding typography
+// layout modifiers only; the component keeps the surrounding typography
 // and flex styles around them.
 export const SITE_TAB_ROW_CLASSES =
   'grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-[10rem_1fr] sm:items-center';
