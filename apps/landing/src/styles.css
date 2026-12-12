@@ -5,6 +5,12 @@
 @import "@fontsource-variable/figtree";
 @import "@fontsource-variable/roboto-slab";
 @import "@fontsource-variable/geist-mono";
+@import "@fontsource-variable/bodoni-moda/opsz.css";
+@import "@fontsource-variable/bodoni-moda/opsz-italic.css";
+@import "@fontsource-variable/bricolage-grotesque";
+@import "@fontsource/instrument-serif";
+@import "@fontsource/instrument-serif/400-italic.css";
+@import "@fontsource-variable/host-grotesk";
 @import "yet-another-react-lightbox/styles.css";
 @import "yet-another-react-lightbox/plugins/captions.css";
 @import "yet-another-react-lightbox/plugins/counter.css";
@@ -196,4 +202,119 @@ pre code {
 .yarl__button:focus-visible {
   outline: 3px solid var(--brand-focus-ring);
   outline-offset: -3px;
+}
+
+/* PROTOTYPE: homepage redesign typography voices & photography motion grammars.
+   Keeps every color token intact while proposing 3 distinct typographic voices. */
+.font-display-a {
+  font-family: "Bodoni Moda Variable", Georgia, serif;
+  font-variation-settings: "opsz" 72;
+}
+
+.font-display-b {
+  font-family: "Bricolage Grotesque Variable", var(--font-sans);
+}
+
+.font-display-c {
+  font-family: "Instrument Serif", Georgia, serif;
+}
+
+.font-sans-c {
+  font-family: "Host Grotesk Variable", var(--font-sans);
+}
+
+[data-home-prototype] ::selection {
+  background: color-mix(in oklab, var(--brand-primary) 26%, transparent);
+  color: inherit;
+}
+
+@keyframes shutterWipe {
+  from {
+    clip-path: inset(0 0 100% 0);
+    transform: scale(1.04);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+    transform: scale(1);
+  }
+}
+
+@keyframes rackFocus {
+  from {
+    opacity: 0.72;
+    filter: blur(8px);
+    transform: scale(1.06);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: scale(1);
+  }
+}
+
+@keyframes plateDissolve {
+  from {
+    opacity: 0;
+    transform: scale(1.02);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes kenBurnsDrift {
+  0% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.05) translate3d(-1%, -0.8%, 0);
+  }
+  100% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes reelProgress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.animate-shutter-wipe {
+  animation: shutterWipe 650ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-rack-focus {
+  animation: rackFocus 850ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-plate-dissolve {
+  animation: plateDissolve 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-ken-burns {
+  animation: kenBurnsDrift 16s ease-in-out infinite;
+}
+
+.animate-reel-progress {
+  transform-origin: left center;
+  animation: reelProgress 5000ms linear forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-shutter-wipe,
+  .animate-rack-focus,
+  .animate-plate-dissolve,
+  .animate-ken-burns,
+  .animate-reel-progress {
+    animation: none;
+    clip-path: none;
+    filter: none;
+    transform: none;
+    opacity: 1;
+  }
 }
