@@ -41,6 +41,13 @@ import { SAVING_LABEL } from '#/lib/save-contract';
 import {
   buildSiteSettingsSavePayload,
   fieldErrorsFromDetails,
+  SITE_TAB_CARD_CLASSES,
+  SITE_TAB_CARD_CONTENT_CLASSES,
+  SITE_TAB_FIELD_ERROR_CLASSES,
+  SITE_TAB_LOGO_ROW_CLASSES,
+  SITE_TAB_ROW_CLASSES,
+  SITE_TAB_ROW_LABEL_CLASSES,
+  SITE_TAB_STACK_CLASSES,
   type SiteSettingsEditorState,
   type SiteSettingsFieldErrors,
   siteSettingsStateFromRead,
@@ -109,12 +116,14 @@ const ICON_FIELDS: {
   { key: 'contactEmail', label: 'Studio email', icon: GmailIcon },
 ];
 
-// The compact row (the ruled variant C): the label right-aligned in a
-// 10rem column, the control filling the rest, no per-field hints.
+// The compact row (the ruled variant C): from `sm` up the label is
+// right-aligned in a 10rem column and the control fills the rest; below
+// `sm` the row stacks, label above a full-width control (#356). No
+// per-field hints.
 function Row({ label, children }: { label: ReactNode; children: ReactNode }) {
   return (
-    <div className='grid grid-cols-[10rem_1fr] items-center gap-x-3 gap-y-1'>
-      <span className='text-muted-foreground text-right text-xs'>{label}</span>
+    <div className={SITE_TAB_ROW_CLASSES}>
+      <span className={SITE_TAB_ROW_LABEL_CLASSES}>{label}</span>
       {children}
     </div>
   );
@@ -242,7 +251,9 @@ export function SiteTab() {
         onChange={(e) => setField(key, e.target.value)}
       />
       {fieldErrors[key] ? (
-        <p className='col-start-2 text-destructive text-xs'>{fieldErrors[key]}</p>
+        <p className={`${SITE_TAB_FIELD_ERROR_CLASSES} text-destructive text-xs`}>
+          {fieldErrors[key]}
+        </p>
       ) : null}
     </Row>
   );
@@ -270,7 +281,9 @@ export function SiteTab() {
         onChange={(e) => setField(key, e.target.value)}
       />
       {fieldErrors[key] ? (
-        <p className='col-start-2 text-destructive text-xs'>{fieldErrors[key]}</p>
+        <p className={`${SITE_TAB_FIELD_ERROR_CLASSES} text-destructive text-xs`}>
+          {fieldErrors[key]}
+        </p>
       ) : null}
     </Row>
   );
@@ -286,14 +299,14 @@ export function SiteTab() {
   };
 
   return (
-    <div className='space-y-6'>
-      <Card>
-        <CardContent className='space-y-1.5'>
+    <div className={SITE_TAB_STACK_CLASSES}>
+      <Card className={SITE_TAB_CARD_CLASSES}>
+        <CardContent className={SITE_TAB_CARD_CONTENT_CLASSES}>
           <h2 className='text-sm font-semibold'>Brand</h2>
           {textField('brandName', 'Brand name', SITE_SETTINGS_DEFAULTS.brandName ?? undefined)}
           {textField('brandTagline', 'Tagline', SITE_SETTINGS_DEFAULTS.brandTagline ?? undefined)}
           <Row label='Logo'>
-            <div className='flex items-center gap-2'>
+            <div className={`flex items-center gap-2 ${SITE_TAB_LOGO_ROW_CLASSES}`}>
               {/* Preview precedence (the packages editor's law): a fresh bound
                   upload shows the local object URL; a pending removal shows the
                   placeholder; else the read's logoImageUrl; else the placeholder. */}
@@ -370,8 +383,8 @@ export function SiteTab() {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardContent className='space-y-1.5'>
+      <Card className={SITE_TAB_CARD_CLASSES}>
+        <CardContent className={SITE_TAB_CARD_CONTENT_CLASSES}>
           <h2 className='text-sm font-semibold'>Pages</h2>
           {PAGE_SECTIONS.map((section) => (
             <div
@@ -399,8 +412,8 @@ export function SiteTab() {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardContent className='space-y-1.5'>
+      <Card className={SITE_TAB_CARD_CLASSES}>
+        <CardContent className={SITE_TAB_CARD_CONTENT_CLASSES}>
           <h2 className='text-sm font-semibold'>Home kickers</h2>
           {KICKER_FIELDS.map((field) =>
             textField(
@@ -412,8 +425,8 @@ export function SiteTab() {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardContent className='space-y-1.5'>
+      <Card className={SITE_TAB_CARD_CLASSES}>
+        <CardContent className={SITE_TAB_CARD_CONTENT_CLASSES}>
           <h2 className='text-sm font-semibold'>Banner & social</h2>
           <Row label='Banner active'>
             <label htmlFor='bannerIsActive-input' className='flex items-center gap-2 text-sm'>
@@ -435,8 +448,8 @@ export function SiteTab() {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardContent className='space-y-1.5'>
+      <Card className={SITE_TAB_CARD_CLASSES}>
+        <CardContent className={SITE_TAB_CARD_CONTENT_CLASSES}>
           <h2 className='text-sm font-semibold'>Contact</h2>
           {ICON_FIELDS.filter((f) => f.key === 'contactEmail').map((field) =>
             iconTextField(field.key, field.label, field.icon, field.placeholder)
