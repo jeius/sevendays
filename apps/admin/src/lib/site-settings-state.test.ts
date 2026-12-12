@@ -2,6 +2,15 @@ import { siteSettingsSchema } from '@sevendays/types';
 import { describe, expect, it } from 'vitest';
 // biome-ignore lint/performance/noNamespaceImport: the plan pins the `seam.*` namespace handle (the light-entity-state suite's pattern)
 import * as seam from './site-settings-state';
+import {
+  SITE_TAB_CARD_CLASSES,
+  SITE_TAB_CARD_CONTENT_CLASSES,
+  SITE_TAB_FIELD_ERROR_CLASSES,
+  SITE_TAB_LOGO_ROW_CLASSES,
+  SITE_TAB_ROW_CLASSES,
+  SITE_TAB_ROW_LABEL_CLASSES,
+  SITE_TAB_STACK_CLASSES,
+} from './site-settings-state';
 
 const read = siteSettingsSchema.parse({
   brandName: 'Sevendays Studio',
@@ -106,5 +115,30 @@ describe('fieldErrorsFromDetails (the API 400 → inline field errors)', () => {
       ])
     ).toEqual({ logoImageKey: 'no object at the staging key' });
     expect(seam.fieldErrorsFromDetails(undefined)).toEqual({});
+  });
+});
+
+describe('site tab mobile vocabulary (#356)', () => {
+  it('stacks settings rows below sm and restores the fixed label column at sm', () => {
+    expect(SITE_TAB_ROW_CLASSES).toBe(
+      'grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-[10rem_1fr] sm:items-center'
+    );
+    expect(SITE_TAB_ROW_LABEL_CLASSES).toBe(
+      'text-muted-foreground text-left text-xs sm:text-right'
+    );
+  });
+
+  it('places field errors in the second column only at sm and above', () => {
+    expect(SITE_TAB_FIELD_ERROR_CLASSES).toBe('sm:col-start-2');
+  });
+
+  it('tightens card spacing below sm without replacing the desktop card token', () => {
+    expect(SITE_TAB_STACK_CLASSES).toBe('space-y-4 sm:space-y-6');
+    expect(SITE_TAB_CARD_CLASSES).toBe('py-4 sm:py-(--card-spacing)');
+    expect(SITE_TAB_CARD_CONTENT_CLASSES).toBe('space-y-1.5 px-4 sm:px-(--card-spacing)');
+  });
+
+  it('allows the inner logo controls to wrap only below sm', () => {
+    expect(SITE_TAB_LOGO_ROW_CLASSES).toBe('flex-wrap sm:flex-nowrap');
   });
 });
