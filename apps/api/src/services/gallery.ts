@@ -8,6 +8,16 @@ import { resolveMediaUrl } from './media.js';
 type MediaEnv = Pick<Env, 'MEDIA_PUBLIC_BASE_URL'>;
 
 /**
+ * The one Drizzle form of the public-Gallery predicate (#380): active AND
+ * categorized, matching `isGalleryPhotoPublic` in @sevendays/types. Shared
+ * by the public Gallery read and the homepage reel's public read; never
+ * joins to active categories (AR3).
+ */
+export function publicGalleryPhotoFilter() {
+  return and(eq(galleryPhotos.isActive, true), isNotNull(galleryPhotos.categoryId));
+}
+
+/**
  * The assembled public gallery read (#138): active categories (array order
  * = tab order) and active CATEGORIZED photos (categoryId non-null, the
  * uncategorized state is staff-only), both position-ordered with the id
@@ -32,7 +42,7 @@ export async function getPublicGallery(db: Database, env: MediaEnv): Promise<Gal
       categoryId: galleryPhotos.categoryId,
     })
     .from(galleryPhotos)
-    .where(and(eq(galleryPhotos.isActive, true), isNotNull(galleryPhotos.categoryId)))
+    .where(publicGalleryPhotoFilter())
     .orderBy(asc(galleryPhotos.position), asc(galleryPhotos.id));
 
   const photos: PublicGalleryPhoto[] = [];

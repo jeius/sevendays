@@ -6,6 +6,7 @@ import {
   fetchAdminBranches,
   fetchAdminGalleryCategories,
   fetchAdminGalleryPhotos,
+  fetchAdminHomeReel,
   fetchAdminPackage,
   fetchAdminPackages,
   fetchAdminPrintSizes,
@@ -130,6 +131,23 @@ export const adminTestimonialSubmissionQueries = {
       queryFn: fetchAdminTestimonialSubmissions,
       staleTime: CMS_STALENESS_MS,
       refetchOnWindowFocus: true,
+    }),
+};
+
+// #380: the Home Reel staff read: its own key, distinct from the Site
+// settings singleton, so the card's Save never rides the Site tab's query.
+// Final-fix ruling: this card revalidates EXPLICITLY on mount and window
+// focus even while the 5-minute staleness window is still fresh, so the
+// committed lead (and a draft's eligibility) can never be read stale for
+// five minutes; 'always' states that law instead of relying on staleTime.
+export const adminHomeReelQuery = {
+  all: () =>
+    queryOptions({
+      queryKey: ['admin', 'home-reel'],
+      queryFn: fetchAdminHomeReel,
+      staleTime: CMS_STALENESS_MS,
+      refetchOnMount: 'always',
+      refetchOnWindowFocus: 'always',
     }),
 };
 

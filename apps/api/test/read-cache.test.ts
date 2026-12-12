@@ -1,7 +1,8 @@
 import { galleryPhotos } from '@sevendays/db';
 import { eq } from 'drizzle-orm';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import app from '../src/index.js';
+import { writeAuditRow } from '../src/services/audit.js';
 import {
   getReadCacheStore,
   isCachedReadPath,
@@ -19,6 +20,12 @@ import { createTestDb } from './helpers/db.js';
 import { testEnv } from './helpers/env.js';
 import { loadFixtures, loadGalleryFixtures } from './helpers/fixtures.js';
 import { truncateAll } from './helpers/truncate.js';
+
+vi.mock('../src/services/audit.js', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../src/services/audit.js')>();
+  return { ...orig, writeAuditRow: vi.fn(orig.writeAuditRow) };
+});
+const mockedWriteAuditRow = vi.mocked(writeAuditRow);
 
 const url = process.env.TEST_DATABASE_URL as string;
 const db = createTestDb(url);
@@ -62,8 +69,13 @@ beforeEach(async () => {
   await truncateAll(db);
 });
 
-afterEach(() => {
+afterEach(async () => {
   resetReadCacheStore();
+  const orig = await vi.importActual<typeof import('../src/services/audit.js')>(
+    '../src/services/audit.js'
+  );
+  mockedWriteAuditRow.mockReset();
+  mockedWriteAuditRow.mockImplementation(orig.writeAuditRow);
 });
 
 describe('the read-cache seam (unit)', () => {
@@ -83,13 +95,15 @@ describe('the read-cache seam (unit)', () => {
     expect(readCacheKey('/api/v1/gallery')).toBe(`${READ_CACHE_KEY_ORIGIN}/api/v1/gallery`);
   });
 
-  it('the allowlist is the five list paths plus package detail continuations', () => {
+  it('the allowlist is the six list paths plus package detail continuations', () => {
+    expect(PUBLIC_READ_TTL_SECONDS).toBe(60);
     expect(isCachedReadPath('/api/v1/branches')).toBe(true);
     expect(isCachedReadPath('/api/v1/service-packages')).toBe(true);
     expect(isCachedReadPath('/api/v1/service-packages/combined-package')).toBe(true);
     expect(isCachedReadPath('/api/v1/gallery')).toBe(true);
     expect(isCachedReadPath('/api/v1/testimonials')).toBe(true);
     expect(isCachedReadPath('/api/v1/site-settings')).toBe(true);
+    expect(isCachedReadPath('/api/v1/home-reel')).toBe(true);
     // Everything else bypasses, the booking lookups, appointments, admin.
     expect(isCachedReadPath('/api/v1/studio-services')).toBe(false);
     expect(isCachedReadPath('/api/v1/addon-services')).toBe(false);
@@ -321,5 +335,113 @@ describe('adminEvictPublicReads (the write path)', () => {
     );
     expect(testimonialPost.status).toBe(201);
     expect(store.keys()).toEqual([]);
+  });
+});
+
+describe('the home-reel public read cache (#380)', () => {
+  const putReel = (token: string, ids: string[]) =>
+    app.request(
+      '/api/v1/admin/home-reel',
+      {
+        method: 'PUT',
+        headers: { ...bearer(token), 'content-type': 'application/json' },
+        body: JSON.stringify({ galleryPhotoIds: ids }),
+      },
+      testEnv(url)
+    );
+  const UNKNOWN = '99999999-9999-4999-8999-999999999999';
+
+  beforeEach(() => {
+    store.evict(...store.keys());
+  });
+
+  it('first GET fills, second GET hits (a fresh read would differ), and the staff GET bypasses the store', async () => {
+    setReadCacheStore(store);
+    const gallery = await loadGalleryFixtures(db);
+    const { token } = await signUpSession(url, 'reel-cache-fill@test.local');
+    // Save a reel fixture first so the cached body carries a title a fresh
+    // read could change out of band; an empty-reel body could never differ.
+    expect((await putReel(token, [gallery.photoA])).status).toBe(200);
+    store.evict(...store.keys());
+    const first = await app.request('/api/v1/home-reel', undefined, testEnv(url));
+    expect(first.status).toBe(200);
+    const firstBody = await first.clone().text();
+    expect(store.keys()).toEqual(['/api/v1/home-reel']);
+    await db
+      .update(galleryPhotos)
+      .set({ title: 'changed out of band' })
+      .where(eq(galleryPhotos.id, gallery.photoA));
+    const second = await app.request('/api/v1/home-reel', undefined, testEnv(url));
+    expect(await second.text()).toBe(firstBody);
+    // Prove the hit: a fresh read (cache bypassed via store eviction of the
+    // entry after the staff check) would serve the new title.
+    const staffBody = await (
+      await app.request('/api/v1/admin/home-reel', { headers: bearer(token) }, testEnv(url))
+    ).text();
+    expect(staffBody).toContain('changed out of band');
+    const staff = await app.request(
+      '/api/v1/admin/home-reel',
+      { headers: bearer(token) },
+      testEnv(url)
+    );
+    expect(staff.status).toBe(200);
+    expect(store.keys()).toEqual(['/api/v1/home-reel']);
+  });
+
+  it('a successful Save and then a clear each evict /api/v1/home-reel', async () => {
+    setReadCacheStore(store);
+    const gallery = await loadGalleryFixtures(db);
+    const { token } = await signUpSession(url, 'reel-cache-evict@test.local');
+    expect((await app.request('/api/v1/home-reel', undefined, testEnv(url))).status).toBe(200);
+    expect(store.keys()).toEqual(['/api/v1/home-reel']);
+    expect((await putReel(token, [gallery.photoA])).status).toBe(200);
+    expect(store.keys()).toEqual([]);
+    expect((await app.request('/api/v1/home-reel', undefined, testEnv(url))).status).toBe(200);
+    expect(store.keys()).toEqual(['/api/v1/home-reel']);
+    expect((await putReel(token, [])).status).toBe(200);
+    expect(store.keys()).toEqual([]);
+  });
+
+  it('a gallery-photo mutation evicts both the gallery and reel reads', async () => {
+    setReadCacheStore(store);
+    const gallery = await loadGalleryFixtures(db);
+    const { token } = await signUpSession(url, 'reel-cache-photo@test.local');
+    expect((await app.request('/api/v1/gallery', undefined, testEnv(url))).status).toBe(200);
+    expect((await app.request('/api/v1/home-reel', undefined, testEnv(url))).status).toBe(200);
+    expect(store.keys().sort()).toEqual(['/api/v1/gallery', '/api/v1/home-reel']);
+    const [row] = await db.select().from(galleryPhotos).where(eq(galleryPhotos.id, gallery.photoA));
+    if (!row) throw new Error('photo missing');
+    const put = await app.request(
+      `/api/v1/admin/gallery-photos/${gallery.photoA}`,
+      {
+        method: 'PUT',
+        headers: { ...bearer(token), 'content-type': 'application/json' },
+        body: JSON.stringify({
+          title: row.title,
+          caption: row.caption,
+          categoryId: row.categoryId,
+          isActive: false,
+        }),
+      },
+      testEnv(url)
+    );
+    expect(put.status).toBe(200);
+    expect(store.keys()).toEqual([]);
+  });
+
+  it('a 400 Save and a 500 Save evict nothing', async () => {
+    setReadCacheStore(store);
+    const gallery = await loadGalleryFixtures(db);
+    const { token } = await signUpSession(url, 'reel-cache-fail@test.local');
+    expect((await putReel(token, [gallery.photoA])).status).toBe(200);
+    expect((await app.request('/api/v1/home-reel', undefined, testEnv(url))).status).toBe(200);
+    expect(store.keys()).toEqual(['/api/v1/home-reel']);
+
+    expect((await putReel(token, [UNKNOWN])).status).toBe(400);
+    expect(store.keys()).toEqual(['/api/v1/home-reel']);
+
+    mockedWriteAuditRow.mockRejectedValueOnce(new Error('forced audit failure'));
+    expect((await putReel(token, [gallery.photoB])).status).toBe(500);
+    expect(store.keys()).toEqual(['/api/v1/home-reel']);
   });
 });

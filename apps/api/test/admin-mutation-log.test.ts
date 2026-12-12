@@ -1,4 +1,4 @@
-import { testimonialSubmissions } from '@sevendays/db';
+import { galleryCategories, galleryPhotos, testimonialSubmissions } from '@sevendays/db';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import app from '../src/index.js';
 import { signUpSession } from './helpers/auth.js';
@@ -317,6 +317,32 @@ describe('admin_mutation events (M6 #183, one per committed CMS write)', () => {
     expect(siteLines).toHaveLength(1);
     expect(siteLines[0]?.entityId).toBeNull();
     expect(siteLines[0]?.route).toBe('/api/v1/admin/site-settings');
+  });
+
+  it('PUT home-reel → one line: entity home-reel, entityId null (the collection-level save)', async () => {
+    const [cat] = await db
+      .insert(galleryCategories)
+      .values({ name: 'Reel Cat', position: 1 })
+      .returning({ id: galleryCategories.id });
+    const [photo] = await db
+      .insert(galleryPhotos)
+      .values({
+        r2Key: 'gallery/aaaaaaaa-0000-4000-8000-0000000000aa.jpg',
+        title: 'Reel photo',
+        categoryId: cat?.id,
+        position: 1,
+      })
+      .returning({ id: galleryPhotos.id });
+    if (!photo) throw new Error('photo fixture missing');
+    const lines = captureLines();
+    const res = await authed('PUT', '/api/v1/admin/home-reel', 'mut-reel@sevendays.test', {
+      galleryPhotoIds: [photo.id],
+    });
+    expect(res.status).toBe(200);
+    const reelLines = mutations(lines).filter((line) => line.entity === 'home-reel');
+    expect(reelLines).toHaveLength(1);
+    expect(reelLines[0]?.entityId).toBeNull();
+    expect(reelLines[0]?.route).toBe('/api/v1/admin/home-reel');
   });
 
   it('accept testimonial-submission → one line: entity testimonial-submission, entityId = the submission id (M7 #216)', async () => {
