@@ -7,6 +7,22 @@ import { z } from 'zod';
 // client-side format pre-flights mirroring the API schema (the 400's
 // field details land inline through fieldErrorsFromDetails).
 
+// The Site tab's responsive layout vocabulary (#356, Item 5 of the
+// pre-handover polish spec): below `sm` each field row stacks (label above
+// a full-width control) and the cards tighten their inset/gaps; from `sm`
+// up the fixed 10rem right-aligned label column and the desktop card
+// spacing token are restored unchanged. The error and logo constants are
+// layout modifiers only; the component keeps the surrounding typography
+// and flex styles around them.
+export const SITE_TAB_ROW_CLASSES =
+  'grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-[10rem_1fr] sm:items-center';
+export const SITE_TAB_ROW_LABEL_CLASSES = 'text-muted-foreground text-left text-xs sm:text-right';
+export const SITE_TAB_FIELD_ERROR_CLASSES = 'sm:col-start-2';
+export const SITE_TAB_STACK_CLASSES = 'space-y-4 sm:space-y-6';
+export const SITE_TAB_CARD_CLASSES = 'py-4 sm:py-(--card-spacing)';
+export const SITE_TAB_CARD_CONTENT_CLASSES = 'space-y-1.5 px-4 sm:px-(--card-spacing)';
+export const SITE_TAB_LOGO_ROW_CLASSES = 'flex-wrap sm:flex-nowrap';
+
 /** The 24 free-text fields, in wire order, the keyed list both builders walk. */
 const TEXT_FIELDS = [
   'brandName',
