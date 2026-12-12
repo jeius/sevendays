@@ -167,7 +167,9 @@ export function HomeReelCard() {
         ? 'Built-in'
         : 'Lead';
   const stillLive =
-    savedId === null ? 'the built-in studio photo' : `“${savedTitle ?? 'Untitled photo'}”`;
+    savedId === null || isRetained
+      ? 'the built-in studio photo'
+      : `“${savedTitle ?? 'Untitled photo'}”`;
 
   const headerBadge = dirty
     ? 'Unsaved changes'
