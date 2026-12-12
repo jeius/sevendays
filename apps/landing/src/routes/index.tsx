@@ -3,6 +3,8 @@ import { useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
 import { HomeComposition } from '../components/home-composition';
 import { HomeSkeleton } from '../components/skeletons';
+import { getHomeReel } from '../lib/api.functions';
+import { loadHomeReel } from '../lib/home-reel';
 import { pageMetaFor } from '../lib/page-head';
 import {
   galleryQueries,
@@ -22,14 +24,15 @@ export const Route = createFileRoute('/')({
     const settings = queryClient
       .ensureQueryData(siteSettingsQueries.all())
       .catch(() => SITE_SETTINGS_DEFAULTS);
-    const [resolved] = await Promise.all([
+    const [resolved, , , , , homeReel] = await Promise.all([
       settings,
       queryClient.ensureQueryData(servicePackageQueries.all()),
       queryClient.ensureQueryData(studioServiceQueries.all()),
       queryClient.ensureQueryData(galleryQueries.all()),
       queryClient.ensureQueryData(testimonialQueries.all()),
+      loadHomeReel(() => getHomeReel()),
     ]);
-    return { settings: resolved };
+    return { settings: resolved, homeReel };
   },
   head: ({ loaderData }) => {
     const settings = loaderData?.settings ?? SITE_SETTINGS_DEFAULTS;
@@ -43,6 +46,7 @@ export const Route = createFileRoute('/')({
 });
 
 function HomePage() {
+  const { homeReel } = Route.useLoaderData();
   const { data: settings } = useSuspenseQuery(siteSettingsQueries.all());
   const { data: packages } = useSuspenseQuery(servicePackageQueries.all());
   const { data: services } = useSuspenseQuery(studioServiceQueries.all());
@@ -56,6 +60,7 @@ function HomePage() {
       services={services}
       gallery={gallery}
       testimonials={testimonials}
+      homeReel={homeReel}
     />
   );
 }

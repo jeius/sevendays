@@ -56,6 +56,12 @@ export const getGallery = createServerFn().handler(async () => {
   });
 });
 
+export const getHomeReel = createServerFn().handler(async () => {
+  return startSpan({ name: 'GET /api/v1/home-reel' }, async () => {
+    return getApiClient().homeReel.get();
+  });
+});
+
 export const getTestimonials = createServerFn().handler(async () => {
   return startSpan({ name: 'GET /api/v1/testimonials' }, async () => {
     return getApiClient().testimonials.list();

@@ -1,26 +1,24 @@
-import type { PublicGalleryPhoto } from '@sevendays/types';
+import type { HomeReel } from '@sevendays/types';
 import { GALLERY_ALT_FALLBACK } from './viewer';
 
-// The hero studio reel's frame model (#366): the hero photograph leads,
-// then up to the first four live gallery photos in payload order. The alt
-// law is the wall's own (title verbatim, the shared fallback otherwise),
-// so the reel never invents copy the gallery doesn't carry.
-export interface HomeReelFrame {
-  id: string;
-  src: string;
-  alt: string;
+// The homepage lead (#380 slice 1): the first eligible frame of the shared
+// CMS-curated reel leads statically; an empty or failed read degrades to
+// the built-in hero fallback only, never to a thrown loader/Suspense read
+// and never rewriting the saved reel. The alt law is the gallery's own
+// (title verbatim, the shared fallback otherwise).
+export async function loadHomeReel(read: () => Promise<HomeReel>): Promise<HomeReel | null> {
+  try {
+    return await read();
+  } catch {
+    return null;
+  }
 }
 
-export function buildHomeReelFrames(
-  photos: readonly PublicGalleryPhoto[],
-  hero: { src: string; alt: string }
-): HomeReelFrame[] {
-  return [
-    { id: 'reel-hero', src: hero.src, alt: hero.alt },
-    ...photos.slice(0, 4).map((p) => ({
-      id: p.id,
-      src: p.photoUrl,
-      alt: p.title ?? GALLERY_ALT_FALLBACK,
-    })),
-  ];
+export function resolveHomeReelLead(
+  reel: HomeReel | null,
+  fallback: { src: string; alt: string }
+): { src: string; alt: string } {
+  const first = reel?.frames[0];
+  if (!first) return fallback;
+  return { src: first.photoUrl, alt: first.title ?? GALLERY_ALT_FALLBACK };
 }
