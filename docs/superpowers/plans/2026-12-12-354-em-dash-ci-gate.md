@@ -259,8 +259,8 @@ git push -u origin em-dash-ci-gate
 gh pr create --title "Handover polish: the em-dash CI gate (#354)" --body-file <(cat <<'EOF'
 Closes #354. Spec #348 item 1, enforcement leg.
 
-- CI's `check` job now runs `node scripts/em-dash-sweep.mjs check` before install, on every push and PR to `main` and `v1`. Both deploy jobs need `check`, so a dash blocks deploys.
-- The same job runs the tool's `--self-test`, pinning the exact exclusion prefixes (`graphify-out/`, `.agents/skills/`), en-dash preservation, binary skipping, and the fix contract.
+- CI's `check` job now runs `node scripts/em-dash-sweep.mjs check` before install, on every push and PR to `main`. Both deploy jobs need `check`, so a dash blocks deploys. The workflow triggers on `v1` too, but the gate activates there only after the v1 rollout note below.
+- The same job runs the tool's `--self-test`, pinning the exact exclusion prefixes (`graphify-out/`, `.agents/skills/`), binary skipping, and the fix contract.
 - Failure path demonstrated locally: a planted intent-to-add dash and a lookalike path were both caught and named; the lookalike proves the exclusion is prefix-exact, not substring.
 - Plan-time recon found one residual unswept tracked file (the #350 plan, 102 lines / 156 occurrences). It is cleared here, with quoted evidence preserved as `\u2014` escapes; the repo-wide check is now clean.
 - A separate `chore(graphify)` commit refreshes the stale generated graph (51 files under `graphify-out/**`, including the conventional dated backup); it is isolated and can be dropped independently.
