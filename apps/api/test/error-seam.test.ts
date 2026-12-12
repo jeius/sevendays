@@ -48,7 +48,7 @@ describe('uniform 500 envelope + structured error events', () => {
     vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
       lines.push(String(args[0]));
     });
-    // FULL env (the complete testEnv — a bare env dies as ZodError in the
+    // FULL env (the complete testEnv; a bare env dies as ZodError in the
     // acquisition middleware before any query) + a refused port: postgres.js fails fast (~4-10ms), the
     // handler's query throws, drizzle-orm 0.45.2 wraps it as DrizzleQueryError.
     const res = await app.request('/api/v1/branches', undefined, {

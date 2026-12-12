@@ -48,7 +48,7 @@ export interface NavGroup {
 // Overview carries the Analytics dashboard (#186) and, owner-only, the
 // Audit Log (#188, beside Analytics); the appointments stub is absent here
 // (the #169 ruling, recurring at the taxonomy's new home); Catalog and
-// Studio carry the live CMS surfaces. #208: FROZEN read-only —
+// Studio carry the live CMS surfaces. #208: FROZEN read-only;
 // visibleNavGroups('admin') hands this very array back by reference (and
 // the filtered path's fresh arrays share the item objects), so a mutating
 // caller would corrupt the module state every render reads; frozen data

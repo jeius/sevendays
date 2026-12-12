@@ -48,7 +48,7 @@ export function ServiceImageCard({ service }: { service: StudioServiceWithBranch
           <p className='text-brand-200 mt-1 font-mono text-sm'>{peso(service.priceCents)}</p>
         </div>
         {/* The CTA law reaches the marquee chip with #224 (fenced from
-            #223). V1 arm: the chip is call-forward — "Call us" carries the
+            #223). V1 arm: the chip is call-forward: "Call us" carries the
             Phone icon at the chip's compact register (size-3.5). */}
         <span className='inline-flex shrink-0 items-center gap-1.5 rounded-md border border-white/40 bg-brand-ink/60 px-3 py-1.5 text-sm font-medium text-white transition-colors group-hover:bg-brand-ink/80'>
           <Phone className='size-3.5' aria-hidden='true' />

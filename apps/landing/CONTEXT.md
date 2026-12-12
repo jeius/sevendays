@@ -1,6 +1,6 @@
 # Landing
 
-The public site: marketing content — packages, services, branches. Customers here are anonymous; all data comes from the API (see its CONTEXT.md for the core vocabulary).
+The public site: marketing content (packages, services, branches). Customers here are anonymous; all data comes from the API (see its CONTEXT.md for the core vocabulary).
 
 ## Language
 
@@ -13,7 +13,7 @@ The landing page showcasing Studio Services. Never a list of Add-on Services.
 _Avoid_: offerings page
 
 **Conversion hub**:
-The Branches page — every primary call-to-action funnels there; each Branch card carries the studio's phone number and a call link.
+The Branches page: every primary call-to-action funnels there; each Branch card carries the studio's phone number and a call link.
 _Avoid_: contact page
 
 **Deactivated (Service Package)**:

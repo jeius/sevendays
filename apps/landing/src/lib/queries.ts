@@ -10,7 +10,7 @@ import {
   getTestimonials,
 } from './api.functions';
 
-// Query key factory — one group per resource read.
+// Query key factory: one group per resource read.
 export const branchQueries = {
   all: () =>
     queryOptions({

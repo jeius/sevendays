@@ -42,6 +42,15 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      # The prose gate: fails fast, before install, on any em dash outside
+      # the vendored-skills and generated-graph exclusions (#354). The
+      # self-test pins the exclusions and the fix contract.
+      - name: Em-dash gate self-test
+        run: node scripts/em-dash-sweep.mjs --self-test
+
+      - name: Em-dash gate
+        run: node scripts/em-dash-sweep.mjs check
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 

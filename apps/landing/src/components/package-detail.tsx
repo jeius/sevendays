@@ -13,7 +13,7 @@ import { PhotoViewer } from './photo-viewer';
 // The package detail on the ruled D2 split language (#164 Round 3): the
 // cover as a full plate half (untouched photo, the CoverPanel law renders
 // the ink→petrol placeholder when the row has no cover), a light panel carrying
-// name, peso, duration, description, and THE one primary affordance —
+// name, peso, duration, description, and THE one primary affordance:
 // the v1 arm's solid-primary "Call us" + Phone (the CTA law; main's
 // booking CTA is the pick-time transform away, never in this codebase).
 // The #163 law composes: an unpriced package renders NO price line and

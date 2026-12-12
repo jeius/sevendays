@@ -18,7 +18,7 @@ import { CoverPanel } from './cover-panel';
 // beside the name, the phone as a mono tel: link, CTAs under a hairline.
 //
 // The v1 arm, a single solid-primary "Call {branch}" with Phone, ZERO
-// book words on the page — is THE rendered shape on this edition (the
+// book words on the page, is THE rendered shape on this edition (the
 // pick-time transform applied; the main arm's variant split is a
 // main-only shape, never a runtime branch in this codebase (the #97
 // convention).
@@ -52,7 +52,7 @@ export function BranchCard({ branch }: { branch: BranchRead }) {
           {branch.phone}
         </a>
         <div className='mt-3 flex flex-wrap gap-2 border-line-soft border-t pt-4'>
-          {/* OWNER-RULED v1 arm: one solid-primary "Call {branch}" — the
+          {/* OWNER-RULED v1 arm: one solid-primary "Call {branch}": the
               tap-to-call affordance with its label visible (no icon-only
               tooltip; the number itself stays the mono tel: link above). */}
           <a

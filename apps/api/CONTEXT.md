@@ -17,7 +17,7 @@ A fixed item or privilege bundled with a Service Package at no extra charge, fra
 _Avoid_: freebie, bundle, "what's included" (in prose)
 
 **Add-on Service**:
-An optional paid extra — hairstyle, makeup — that can be attached to an offering; only the add-ons configured to apply to a Studio Service apply to it (the applicability matrix ships in the schema).
+An optional paid extra (hairstyle, makeup) that can be attached to an offering; only the add-ons configured to apply to a Studio Service apply to it (the applicability matrix ships in the schema).
 _Avoid_: service (unqualified), extra, option
 
 **Studio Service**:
@@ -25,7 +25,7 @@ A standalone studio offering offered at the Branches where it is enabled (photo 
 _Avoid_: service (unqualified), other service, ancillary service
 
 **Appointment**:
-The record type for a customer's reserved time at a Branch for a Service Package or a Studio Service, optionally with Add-on Services. The tables ship as inert schema — documentation of the data model; no runtime path reads or writes them.
+The record type for a customer's reserved time at a Branch for a Service Package or a Studio Service, optionally with Add-on Services. The tables ship as inert schema: documentation of the data model; no runtime path reads or writes them.
 _Avoid_: reservation, order
 
 **Status**:
@@ -65,11 +65,11 @@ The shared package (`@sevendays/api-client`) through which both apps call this A
 _Avoid_: SDK, fetcher, wrapper
 
 **Deactivated (Service Package)**:
-Hidden from the landing site by catalog action, never destructive — historical records referencing it stay untouched.
+Hidden from the landing site by catalog action, never destructive; historical records referencing it stay untouched.
 _Avoid_: deleted, archived, cancelled (for packages)
 
 **Deactivated (Studio Service)**:
-The same catalog action for a Studio Service. Independent of Branch applicability — a service can be active yet offered at only some Branches.
+The same catalog action for a Studio Service. Independent of Branch applicability: a service can be active yet offered at only some Branches.
 _Avoid_: deleted, archived, cancelled (for catalog offerings)
 
 **Deactivated (Lookup)**:

@@ -67,7 +67,7 @@ function BranchesPage() {
         {/* The ruled intro (#164 Round 4, draft ratified at the round's
             close), rendered through the #224 v1 transform: the shared
             settings copy's tail "call ahead or book online." renders as
-            "call ahead." — the booking clause never renders on this
+            "call ahead.": the booking clause never renders on this
             edition (a differently-worded custom copy renders verbatim). */}
         {settings.branchesDescription && (
           <p className='mt-2 max-w-prose text-muted-foreground'>

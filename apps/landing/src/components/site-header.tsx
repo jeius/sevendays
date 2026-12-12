@@ -17,7 +17,7 @@ import { MobileNav } from './mobile-nav';
 // tab, code defaults when unset). Link treatment stays #111's ruled B
 // (brand-200 rest 13.94:1, white hover/current, petrol tick). CTA law,
 // v1 arm: the one affordance is "Call us" solid-primary carrying the
-// Phone icon — the booking CTA this codebase's main arm renders is a
+// Phone icon: the booking CTA this codebase's main arm renders is a
 // pick-time transform away, never in this codebase.
 export function SiteHeader({ settings }: { settings: SiteSettings }) {
   return (
