@@ -15,6 +15,7 @@ import {
   adminAddonQueries,
   adminBranchQueries,
   adminGalleryQueries,
+  adminHomeReelQuery,
   adminLookupQueries,
   adminPackageQueries,
   adminStudioServiceQueries,
@@ -40,6 +41,7 @@ const allCmsOptions = () => [
   adminTestimonialQueries.all(),
   adminTestimonialSubmissionQueries.all(),
   siteSettingsQuery.all(),
+  adminHomeReelQuery.all(),
 ];
 
 describe('the CMS staleness law (M8 #288, spec D4)', () => {
@@ -67,6 +69,11 @@ describe('the CMS staleness law (M8 #288, spec D4)', () => {
       'testimonial-submissions',
     ]);
     expect(siteSettingsQuery.all().queryKey).toEqual(['site-settings']);
+    // #380: the Home Reel read is its own key, distinct from Site settings.
+    expect(adminHomeReelQuery.all().queryKey).toEqual(['admin', 'home-reel']);
+    expect(adminHomeReelQuery.all().queryKey).not.toEqual(siteSettingsQuery.all().queryKey);
+    expect(adminHomeReelQuery.all().staleTime).toBe(300_000);
+    expect(adminHomeReelQuery.all().refetchOnWindowFocus).toBe(true);
   });
 
   it('the dashboard + audit tuned values stay untouched (out of scope, spec D4)', () => {

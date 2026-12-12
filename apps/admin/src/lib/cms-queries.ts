@@ -6,6 +6,7 @@ import {
   fetchAdminBranches,
   fetchAdminGalleryCategories,
   fetchAdminGalleryPhotos,
+  fetchAdminHomeReel,
   fetchAdminPackage,
   fetchAdminPackages,
   fetchAdminPrintSizes,
@@ -128,6 +129,18 @@ export const adminTestimonialSubmissionQueries = {
     queryOptions({
       queryKey: ['admin', 'testimonial-submissions'],
       queryFn: fetchAdminTestimonialSubmissions,
+      staleTime: CMS_STALENESS_MS,
+      refetchOnWindowFocus: true,
+    }),
+};
+
+// #380: the Home Reel staff read — its own key, distinct from the Site
+// settings singleton, so the card's Save never rides the Site tab's query.
+export const adminHomeReelQuery = {
+  all: () =>
+    queryOptions({
+      queryKey: ['admin', 'home-reel'],
+      queryFn: fetchAdminHomeReel,
       staleTime: CMS_STALENESS_MS,
       refetchOnWindowFocus: true,
     }),
