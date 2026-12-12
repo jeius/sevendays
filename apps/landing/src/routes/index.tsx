@@ -1,7 +1,7 @@
 import { SITE_SETTINGS_DEFAULTS } from '@sevendays/types';
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
-import { HomeImageLed } from '../components/home-image-led';
+import { HomeComposition } from '../components/home-composition';
 import { HomeSkeleton } from '../components/skeletons';
 import { pageMetaFor } from '../lib/page-head';
 import {
@@ -12,13 +12,8 @@ import {
   testimonialQueries,
 } from '../lib/queries';
 
-// Home wears the ruled #164 composition (built M7 #223): hero under the
-// glass bar → the live mosaic gallery → D2 featured plates → the services
-// marquee → REAL paginated testimonials (the closing emphasis strip
-// retired by the M7 post-flight, #241). The loader
-// ensures all four reads + the chrome's settings (the root loader already
-// ensures settings; this leg adds the never-throwing catch + the
-// loaderData return home's head reads).
+// The production home composition (Darkroom × Atelier, #366) mounted on
+// `/`; the five reads below feed it and the head stays settings-driven.
 export const Route = createFileRoute('/')({
   loader: async ({ context: { queryClient } }) => {
     // The settings leg never throws (#215's law): home's <head> degrades to
@@ -55,7 +50,7 @@ function HomePage() {
   const { data: testimonials } = useSuspenseQuery(testimonialQueries.all());
 
   return (
-    <HomeImageLed
+    <HomeComposition
       settings={settings}
       packages={packages}
       services={services}

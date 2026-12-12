@@ -39,7 +39,7 @@ function BranchesPage() {
     // outline CTA, a branchless read reads as deliberate, not broken.
     return (
       <div className='mx-auto max-w-5xl px-6 py-12'>
-        <h1 className='font-bold font-serif text-4xl text-brand-ink dark:text-foreground'>
+        <h1 className='font-normal font-serif text-4xl text-brand-ink dark:text-foreground'>
           {settings.branchesTitle}
         </h1>
         <p className='text-muted-foreground mt-6'>
@@ -61,7 +61,7 @@ function BranchesPage() {
   return (
     <div>
       <section className='mx-auto max-w-5xl px-6 pt-12 pb-16'>
-        <h1 className='font-bold font-serif text-4xl text-brand-ink dark:text-foreground'>
+        <h1 className='font-normal font-serif text-4xl text-brand-ink dark:text-foreground'>
           {settings.branchesTitle}
         </h1>
         {/* The ruled intro (#164 Round 4, draft ratified at the round's

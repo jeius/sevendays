@@ -39,7 +39,7 @@ export function BranchCard({ branch }: { branch: BranchRead }) {
       </div>
       <div className='flex flex-1 flex-col gap-2 p-6'>
         <div className='flex items-start justify-between gap-3'>
-          <h3 className='font-semibold font-serif text-brand-ink text-xl dark:text-foreground'>
+          <h3 className='font-medium font-sans text-brand-ink text-xl dark:text-foreground'>
             {branch.name}
           </h3>
           <WalkInIndicator acceptsWalkIns={branch.acceptsWalkIns} />

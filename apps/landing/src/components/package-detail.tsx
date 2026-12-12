@@ -66,7 +66,7 @@ export function PackageDetail({ pkg }: { pkg: ServicePackageRead }) {
           )}
         </div>
         <div className='flex flex-col justify-center gap-1 p-6 md:col-span-2 md:p-8'>
-          <h1 className='font-bold font-serif text-2xl text-brand-ink md:text-3xl dark:text-foreground'>
+          <h1 className='font-medium font-sans text-2xl text-brand-ink md:text-3xl dark:text-foreground'>
             {pkg.name}
           </h1>
           {/* The unpriced law: nothing renders where the price would be. */}
@@ -98,7 +98,7 @@ export function PackageDetail({ pkg }: { pkg: ServicePackageRead }) {
         onClose={() => setViewerOpen(false)}
       />
       <section className='mt-10'>
-        <h2 className='font-semibold font-serif text-2xl text-brand-ink dark:text-foreground'>
+        <h2 className='font-medium font-sans text-2xl text-brand-ink dark:text-foreground'>
           What's included
         </h2>
         <InclusionsGrouped pkg={pkg} />

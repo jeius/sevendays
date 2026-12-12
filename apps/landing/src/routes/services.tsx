@@ -39,7 +39,7 @@ function ServicesPage() {
   return (
     <div>
       <section className='mx-auto max-w-5xl px-6 pt-12'>
-        <h1 className='font-bold font-serif text-4xl text-brand-ink dark:text-foreground'>
+        <h1 className='font-normal font-serif text-4xl text-brand-ink dark:text-foreground'>
           {settings.servicesTitle}
         </h1>
         {/* The ruled intro (#164 Round 3): the add-ons line is GONE, the
@@ -67,7 +67,7 @@ function ServicesPage() {
       >
         <div className='mx-auto flex max-w-5xl flex-col items-start justify-between gap-4 px-6 py-8 md:flex-row md:items-center'>
           <div>
-            <h2 className='font-semibold font-serif text-foreground text-xl'>
+            <h2 className='font-medium font-sans text-foreground text-xl'>
               Need a service at one of our branches?
             </h2>
             <p className='mt-1 text-brand-700 text-sm dark:text-brand-400'>

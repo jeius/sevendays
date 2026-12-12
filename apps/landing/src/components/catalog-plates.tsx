@@ -85,7 +85,7 @@ function CatalogPlate({ pkg }: { pkg: ServicePackageRead }) {
       </div>
       <div className='relative p-5'>
         <div className='flex items-baseline justify-between gap-3'>
-          <h3 className='font-semibold font-serif text-brand-ink text-xl dark:text-foreground'>
+          <h3 className='font-medium font-sans text-brand-ink text-xl dark:text-foreground'>
             {pkg.name}
           </h3>
           {/* The unpriced law: nothing renders where the price would be. */}

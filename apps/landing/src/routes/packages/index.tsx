@@ -46,7 +46,7 @@ function PackagesPage() {
     // Back-to-home outline CTA; the h1 rides the settings title.
     return (
       <div className='mx-auto max-w-5xl px-6 py-12'>
-        <h1 className='font-bold font-serif text-4xl text-brand-ink dark:text-foreground'>
+        <h1 className='font-normal font-serif text-4xl text-brand-ink dark:text-foreground'>
           {settings.packagesTitle}
         </h1>
         <p className='text-muted-foreground mt-6'>
@@ -71,7 +71,7 @@ function PackagesPage() {
           description from settings, defaults being the Round-3-ratified
           draft. */}
       <section className='mx-auto max-w-5xl px-6 pt-12'>
-        <h1 className='font-bold font-serif text-4xl text-brand-ink dark:text-foreground'>
+        <h1 className='font-normal font-serif text-4xl text-brand-ink dark:text-foreground'>
           {settings.packagesTitle}
         </h1>
         {settings.packagesDescription && (
