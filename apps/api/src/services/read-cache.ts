@@ -50,15 +50,16 @@ export function responseFromCacheHit(hit: Response): Response {
   return res;
 }
 
-// The five owner-named surfaces (#263). The booking lookups (studio/addon
-// services) stay uncached by the brief's fence, a follow-up extends this
-// list if the owner wants them.
+// The owner-named surfaces (#263, plus the homepage reel #380). The booking
+// lookups (studio/addon services) stay uncached by the brief's fence, a
+// follow-up extends this list if the owner wants them.
 const CACHED_READ_PREFIXES = [
   '/api/v1/branches',
   '/api/v1/service-packages',
   '/api/v1/gallery',
   '/api/v1/testimonials',
   '/api/v1/site-settings',
+  '/api/v1/home-reel',
 ] as const;
 
 export function isCachedReadPath(path: string): boolean {
@@ -148,7 +149,8 @@ export type CachedPublicRead =
   | 'service-packages'
   | 'gallery'
   | 'testimonials'
-  | 'site-settings';
+  | 'site-settings'
+  | 'home-reel';
 
 const ADMIN_MUTATION_READS: Record<string, CachedPublicRead[]> = {
   branches: ['branches'],
@@ -156,10 +158,13 @@ const ADMIN_MUTATION_READS: Record<string, CachedPublicRead[]> = {
   attires: ['service-packages'],
   'service-packages': ['service-packages'],
   'gallery-categories': ['gallery'],
-  'gallery-photos': ['gallery'],
+  // #380: a photo mutation can change reel eligibility too, so it evicts
+  // both reads; category mutations keep their gallery-only eviction (AR3).
+  'gallery-photos': ['gallery', 'home-reel'],
   testimonials: ['testimonials'],
   'testimonial-submissions': ['testimonials'],
   'site-settings': ['site-settings'],
+  'home-reel': ['home-reel'],
   // media (presign mints URLs; binds happen inside entity saves),
   // addon-services + studio-services (no cached read embeds them): absent.
 };

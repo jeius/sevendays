@@ -7,6 +7,7 @@ import { branches } from './branches.js';
 import { frames } from './frames.js';
 import { galleryCategories } from './gallery-categories.js';
 import { galleryPhotos } from './gallery-photos.js';
+import { homeReelFrames } from './home-reel.js';
 import { packageInclusionAttires } from './package-inclusion-attires.js';
 import { packageInclusions } from './package-inclusions.js';
 import { printSizes } from './print-sizes.js';
@@ -62,6 +63,13 @@ export const galleryPhotosRelations = relations(galleryPhotos, ({ one }) => ({
   category: one(galleryCategories, {
     fields: [galleryPhotos.categoryId],
     references: [galleryCategories.id],
+  }),
+}));
+
+export const homeReelFramesRelations = relations(homeReelFrames, ({ one }) => ({
+  galleryPhoto: one(galleryPhotos, {
+    fields: [homeReelFrames.galleryPhotoId],
+    references: [galleryPhotos.id],
   }),
 }));
 

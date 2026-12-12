@@ -42,6 +42,9 @@ export const auditEntitySchema = z.enum([
   // M7 #215: the singleton site-settings save is a committed admin
   // mutation, one row per PUT (create on the first save, update after).
   'site-settings',
+  // #380: the homepage reel Save is a committed admin mutation, one row
+  // per PUT at collection grain (entityId null, action update).
+  'home-reel',
 ]);
 
 export type AuditEntity = z.infer<typeof auditEntitySchema>;

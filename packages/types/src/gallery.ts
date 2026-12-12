@@ -47,6 +47,15 @@ export const galleryPhotoSchema = z.object({
 
 export type GalleryPhoto = z.infer<typeof galleryPhotoSchema>;
 
+// The one public-eligibility predicate for a Gallery Photo (#380, the
+// reel pick rule): active AND categorized. Category activity is irrelevant
+// (AR3): an active photo in a deactivated category stays public.
+export function isGalleryPhotoPublic(
+  photo: Pick<GalleryPhoto, 'isActive' | 'categoryId'>
+): boolean {
+  return photo.isActive && photo.categoryId !== null;
+}
+
 // Spec-pinned create payload (§ The media pipeline): the staging key the
 // client just uploaded, plus optional metadata. The commit endpoint verifies
 // and promotes the key (#136/#137), a final key never appears on an input.

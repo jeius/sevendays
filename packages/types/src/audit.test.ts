@@ -40,7 +40,7 @@ describe('auditActionSchema', () => {
 });
 
 describe('auditEntitySchema', () => {
-  it('accepts the eleven route-segment names', () => {
+  it('accepts the twelve route-segment names', () => {
     for (const entity of [
       'branch',
       'print-size',
@@ -53,6 +53,7 @@ describe('auditEntitySchema', () => {
       'testimonial',
       'testimonial-submission',
       'site-settings',
+      'home-reel',
     ]) {
       expect(auditEntitySchema.parse(entity)).toBe(entity);
     }
