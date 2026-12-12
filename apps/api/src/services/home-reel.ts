@@ -107,7 +107,7 @@ export async function saveHomeReel(
       }
       // Position-targeted upsert (#380 final fix): concurrent first Saves
       // can no longer race delete+insert into the position unique
-      // constraint — the second waits on the speculative insert and then
+      // constraint: the second waits on the speculative insert and then
       // updates in place (last-writer-wins, never a spurious 500). The
       // row's opaque id is preserved on replacement; the published
       // contract is the new photo's photoUrl/title/galleryPhotoId.

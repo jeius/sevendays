@@ -1,6 +1,6 @@
 // The Home Reel card (#380 slice 1, Variant B): the independent
 // curatorial card in Settings → Site, a SIBLING of <SiteTab /> with its
-// own read, draft, and Save — neither Save touches the other, and nothing
+// own read, draft, and Save: neither Save touches the other, and nothing
 // publishes until this card's Save succeeds. One static lead: pick an
 // eligible public Gallery photo from the always-visible strip (or Clear)
 // to change the DRAFT only, then Save. A retained pick that stopped being
@@ -41,7 +41,7 @@ function photoLabel(photo: GalleryPhoto): string {
 
 // The reel's alt/title law is title-first (the landing lead's law): the
 // staff frame's title, else the chosen photo's title, else the untitled
-// fallback — never the caption-first strip label above.
+// fallback, never the caption-first strip label above.
 function reelTitle(title: string | null): string {
   return title ?? 'Untitled photo';
 }
@@ -161,7 +161,7 @@ export function HomeReelCard() {
   const savedPhoto =
     savedId === null ? null : (allPhotos.find((photo) => photo.id === savedId) ?? null);
   // Committed state renders from the STAFF REEL response (its own photoUrl,
-  // title, isPublic), never from the Gallery list — the two reads can
+  // title, isPublic), never from the Gallery list: the two reads can
   // disagree, and the Gallery list is only for draft choices/strip tiles.
   const savedTitle = savedFrame ? reelTitle(savedFrame.title) : null;
 
@@ -193,11 +193,11 @@ export function HomeReelCard() {
   const leadTitle = lead ? lead.title : BUILT_IN_TITLE;
   const leadCategory = lead ? lead.category : BUILT_IN_CATEGORY;
   const leadEyebrow = draftIneligible
-    ? 'Draft pick — cannot publish'
+    ? 'Draft pick: cannot publish'
     : dirty
       ? 'Would lead after Save'
       : isRetained
-        ? 'Saved pick — not public'
+        ? 'Saved pick: not public'
         : savedId === null
           ? 'Built-in photo'
           : 'Leading now';
@@ -284,15 +284,14 @@ export function HomeReelCard() {
             <p className='mt-2 max-w-[480px] text-[13px]'>
               {draftIneligible ? (
                 <>
-                  <strong>This pick is no longer public; choose another or clear</strong> — it is
+                  <strong>This pick is no longer public; choose another or clear.</strong> It is
                   kept as your draft but cannot be saved.{' '}
                   <span className='text-muted-foreground'>Still live now: {stillLive}.</span>
                 </>
               ) : dirty ? (
                 <>
-                  {draftId === null ? 'Draft cleared' : 'Draft change'} — nothing publishes until
-                  you Save.{' '}
-                  <span className='text-muted-foreground'>Still live now: {stillLive}.</span>
+                  {draftId === null ? 'Draft cleared' : 'Draft change'}: nothing publishes until you
+                  Save. <span className='text-muted-foreground'>Still live now: {stillLive}.</span>
                 </>
               ) : isRetained ? (
                 <>
@@ -387,7 +386,7 @@ export function HomeReelCard() {
           <div className='mt-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground text-xs'>
             <span className='inline-flex items-center gap-1.5'>
               <span aria-hidden='true' className='inline-block h-3 w-[18px] rounded bg-primary' />
-              In reel — saved lead
+              In reel · saved lead
             </span>
             <span className='inline-flex items-center gap-1.5'>
               <span
@@ -413,7 +412,7 @@ export function HomeReelCard() {
           <p className='min-w-0 text-muted-foreground text-xs'>
             {dirty
               ? 'Nothing publishes until you Save · Saves separately from Site settings'
-              : 'Saves separately from Site settings above — neither Save touches the other'}
+              : 'Saves separately from Site settings above · neither Save touches the other'}
           </p>
           <div className='flex shrink-0 items-center justify-end gap-2'>
             {draftId !== null ? (

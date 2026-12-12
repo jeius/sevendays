@@ -55,7 +55,7 @@ export function HomeComposition({
     : selection.heading;
 
   // The static homepage lead (#380 slice 1): the first eligible reel frame,
-  // or the built-in hero when the reel is empty or its read failed — and
+  // or the built-in hero when the reel is empty or its read failed, and
   // again when the curated image itself fails to load (#380 final fix: a
   // cached URL can outlive its Gallery object inside the cache window).
   const builtinLead = { src: HERO_PHOTO, alt: HERO_PHOTO_ALT };

@@ -5,7 +5,7 @@ import { isGalleryPhotoPublic } from '@sevendays/types';
 // seeded from the staff read (a retained nonpublic pick still seeds the
 // draft to its id), saved as the one-element (or empty) SaveHomeReelInput.
 // The strip source is the Gallery list filtered to currently public
-// photos (active AND categorized) — the retained pick drops out of the
+// photos (active AND categorized); the retained pick drops out of the
 // strip while it stays saved, per the pick rule in packages/types.
 
 /** `#380 seam: read → draft id`. No frames → null (built-in leads); the
@@ -19,7 +19,7 @@ export function buildHomeReelSavePayload(draftId: string | null): SaveHomeReelIn
   return { galleryPhotoIds: draftId === null ? [] : [draftId] };
 }
 
-/** `#380 seam: the strip's eligible photos` — currently public only, order kept. */
+/** `#380 seam: the strip's eligible photos`: currently public only, order kept. */
 export function eligibleHomeReelPhotos(photos: GalleryPhoto[]): GalleryPhoto[] {
   return photos.filter(isGalleryPhotoPublic);
 }

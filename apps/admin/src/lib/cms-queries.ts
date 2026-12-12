@@ -134,7 +134,7 @@ export const adminTestimonialSubmissionQueries = {
     }),
 };
 
-// #380: the Home Reel staff read — its own key, distinct from the Site
+// #380: the Home Reel staff read: its own key, distinct from the Site
 // settings singleton, so the card's Save never rides the Site tab's query.
 // Final-fix ruling: this card revalidates EXPLICITLY on mount and window
 // focus even while the 5-minute staleness window is still fresh, so the

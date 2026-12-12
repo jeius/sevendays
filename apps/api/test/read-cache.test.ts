@@ -360,7 +360,7 @@ describe('the home-reel public read cache (#380)', () => {
     const gallery = await loadGalleryFixtures(db);
     const { token } = await signUpSession(url, 'reel-cache-fill@test.local');
     // Save a reel fixture first so the cached body carries a title a fresh
-    // read could change out of band — an empty-reel body could never differ.
+    // read could change out of band; an empty-reel body could never differ.
     expect((await putReel(token, [gallery.photoA])).status).toBe(200);
     store.evict(...store.keys());
     const first = await app.request('/api/v1/home-reel', undefined, testEnv(url));

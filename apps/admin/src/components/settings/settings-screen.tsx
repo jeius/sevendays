@@ -44,7 +44,7 @@ export function SettingsScreen({ user }: { user: AccountUser }) {
         <UsersTab actorId={user.id} />
       ) : (
         // #380: the Home Reel card is its own sibling below the Site tab,
-        // with its own read/draft/Save — neither card's failure hides the
+        // with its own read/draft/Save: neither card's failure hides the
         // other, and SiteTab is not refactored to interleave it.
         <div className='space-y-6'>
           <SiteTab />
