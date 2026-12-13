@@ -6,7 +6,7 @@ import type { HomeReelHeroImage, ResolvedHomeReel } from '../lib/home-reel';
 
 // The curated homepage reel playback (#381 slice 2, restoring #369's
 // shipped behavior): the rotating list is the API's eligible frames in
-// staff order — the built-in hero is never injected into it. Static mode
+// staff order; the built-in hero is never injected into it. Static mode
 // (failed read, Off, 0/1 frames) renders one image with no controls. Any
 // active-image error switches to the built-in static still for this page
 // visit and tears playback/controls down (no retry, no loop when the

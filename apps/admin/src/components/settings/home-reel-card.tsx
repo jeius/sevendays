@@ -530,10 +530,10 @@ export function HomeReelCard() {
                           {!isPublic ? (
                             <p className='mt-0.5 text-[11px] text-muted-foreground'>
                               {isBlocker
-                                ? 'This pick is no longer public; remove it — it cannot be saved.'
+                                ? 'This pick is no longer public; remove it: it cannot be saved.'
                                 : isSaved
-                                  ? 'Not public — keeps its numbered slot and returns automatically if public again.'
-                                  : 'Not public — keeps its numbered slot.'}
+                                  ? 'Not public: keeps its numbered slot and returns automatically if public again.'
+                                  : 'Not public: keeps its numbered slot.'}
                             </p>
                           ) : null}
                         </div>

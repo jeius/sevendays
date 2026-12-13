@@ -4,7 +4,7 @@ import { galleryPhotos } from './gallery-photos.js';
 
 // The homepage reel rotation singleton (#381): its own reel-owned settings
 // row, NOT folded into Site settings. Exactly one possible row (id = 1,
-// PK + check); BORN-EMPTY like Site settings — no row is inserted by the
+// PK + check); BORN-EMPTY like Site settings: no row is inserted by the
 // migration, an absent row reads rotation Off, and the first Save upserts
 // id 1. Legacy #380 frames therefore read Off until the first toggle Save.
 export const homeReelSettings = pgTable(

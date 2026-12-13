@@ -49,7 +49,7 @@ export function isHomeReelDraftDirty(draft: HomeReelDraft, saved: HomeReelDraft)
   return draft.galleryPhotoIds.some((id, index) => id !== saved.galleryPhotoIds[index]);
 }
 
-/** `#381 seam: the Lead` — the first draft id whose Gallery photo is
+/** `#381 seam: the Lead`: the first draft id whose Gallery photo is
  * currently public (the shared Gallery predicate). Hidden/absent ids are
  * skipped, never the Lead; null when none are eligible. The API remains
  * the final eligibility authority at Save. */

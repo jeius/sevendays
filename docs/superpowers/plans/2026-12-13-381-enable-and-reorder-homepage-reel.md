@@ -21,11 +21,11 @@
 
 ## Review Focus
 
-- Legacy #380 frames with no toggle row still read Off and keep their lead — Task 1 migration-compatibility pin.
-- A newly chosen photo loses eligibility before Save; reject the write without stripping an already-saved hidden pick — Task 1 route pins and Task 2 draft pin.
-- Deleting the final Gallery pick while On does not clear rotation; the empty reel renders the built-in still — Tasks 1 and 3.
-- A reordered list and flipped toggle both roll back when audit fails — Task 1 real-Postgres rollback pin.
-- An image fails after playback advances; show the built-in still and stop playback for that page visit without writing anything — Task 3 browser pin.
+- Legacy #380 frames with no toggle row still read Off and keep their lead: Task 1 migration-compatibility pin.
+- A newly chosen photo loses eligibility before Save; reject the write without stripping an already-saved hidden pick: Task 1 route pins and Task 2 draft pin.
+- Deleting the final Gallery pick while On does not clear rotation; the empty reel renders the built-in still: Tasks 1 and 3.
+- A reordered list and flipped toggle both roll back when audit fails: Task 1 real-Postgres rollback pin.
+- An image fails after playback advances; show the built-in still and stop playback for that page visit without writing anything: Task 3 browser pin.
 
 ---
 

@@ -90,7 +90,7 @@ const frame = (n, title, image = `frame${n}.png`) => ({
   title,
 });
 
-// Mutable fixture scenario — each case varies ONLY the reel response.
+// Mutable fixture scenario: each case varies ONLY the reel response.
 const scenario = { status: 200, body: { rotationEnabled: false, frames: [] } };
 let writeAttempts = 0;
 
@@ -129,7 +129,7 @@ const stub = createServer((req, res) => {
 const results = [];
 function check(caseName, ok, detail) {
   results.push({ caseName, ok, detail });
-  console.log(`${ok ? 'PASS' : 'FAIL'} ${caseName} — ${detail}`);
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${caseName}: ${detail}`);
 }
 
 let landing;
@@ -143,7 +143,7 @@ let exitCode = 0;
 // must not skip cleanup (or strand the detached landing process group).
 // Every step is individually guarded (and the close steps time-boxed): a
 // hung browser/stub close must never skip the landing kill or the file
-// removal — verified by a SIGINT probe, which stranded all three before
+// removal: verified by a SIGINT probe, which stranded all three before
 // this hardening.
 let teardownPromise = null;
 function teardown() {
@@ -281,10 +281,10 @@ try {
   const envFile = join(tmp, 'fixture.env');
   await writeFile(envFile, `API_URL=${stubOrigin}\n`);
   // The Cloudflare vite plugin runs dev SSR inside workerd, whose env
-  // comes from .dev.vars (gitignored) — process/dotenv env alone never
+  // comes from .dev.vars (gitignored): process/dotenv env alone never
   // reaches process.env.API_URL in the worker (verified locally). Write
   // the same fixture value there ONLY when absent: an existing developer
-  // file is never backed up, overwritten, or removed — refuse to run.
+  // file is never backed up, overwritten, or removed: refuse to run.
   devVarsPath = join(checkout, 'apps/landing/.dev.vars');
   let devVarsExists = true;
   try {
@@ -348,7 +348,7 @@ try {
       if (m.type() === 'error') console.log(`  [console.error] ${m.text().slice(0, 200)}`);
     });
 
-    // Case 1: Off with multiple, On with none, On with one — static, no controls.
+    // Case 1: Off with multiple, On with none, On with one: static, no controls.
     const staticCases = [
       {
         name: 'static/off-multiple',
@@ -387,7 +387,7 @@ try {
       frames: [frame(1, 'Frame One'), frame(2, 'Frame Two'), frame(3, 'Frame Three')],
     };
 
-    // Case 2: On with three frames — advance, staff-order traversal, wrap, manual jump.
+    // Case 2: On with three frames: advance, staff-order traversal, wrap, manual jump.
     scenario.status = 200;
     scenario.body = threeFrames;
     await gotoHome(page);
@@ -430,7 +430,7 @@ try {
       `held 01 / 03 for 6s while paused=${stillFirst}, advanced after Resume`
     );
 
-    // Case 4: Reduced motion — no auto-advance, no CSS progression, manual works.
+    // Case 4: Reduced motion: no auto-advance, no CSS progression, manual works.
     const reducedContext = await browser.newContext({ reducedMotion: 'reduce' });
     const reducedPage = await reducedContext.newPage();
     scenario.status = 200;
@@ -459,7 +459,7 @@ try {
     );
     await reducedContext.close();
 
-    // Case 5a: Failed reel read — homepage + built-in photo still render.
+    // Case 5a: Failed reel read: homepage + built-in photo still render.
     scenario.status = 500;
     scenario.body = { error: 'fixture failure' };
     await gotoHome(page);
@@ -470,7 +470,7 @@ try {
       `alt="${altReadFail}" no controls`
     );
 
-    // Case 5b: A later frame's image 404s — switch to built-in still, controls torn down.
+    // Case 5b: A later frame's image 404s: switch to built-in still, controls torn down.
     scenario.status = 200;
     scenario.body = {
       rotationEnabled: true,
@@ -503,7 +503,7 @@ try {
     );
 
     // Case 5c: the FIRST curated frame 404s before hydration (client JS
-    // delayed long enough for the SSR image to fail first) — React's
+    // delayed long enough for the SSR image to fail first): React's
     // onError never fires for it, so the post-hydration guard must latch
     // the built-in still, tear controls down, and never advance.
     scenario.status = 200;

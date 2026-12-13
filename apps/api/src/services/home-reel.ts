@@ -101,7 +101,7 @@ export async function readAdminHomeReel(db: Database, env: ReelEnv): Promise<Adm
  * upserted first (serializing concurrent Saves as whole payloads), then
  * the requested Gallery photos are locked one row per statement in
  * canonical UUID order (the shared lock-order contract with the Gallery
- * reorder, below) and validated — a pick already in the saved list may
+ * reorder, below) and validated: a pick already in the saved list may
  * be currently hidden
  * (retained), a newly requested pick must exist and be public. An invalid
  * pick throws AdminSaveError so the upserted toggle rolls back with the
@@ -131,7 +131,7 @@ export async function saveHomeReel(
       // gallery_photos row locks in canonical (lowercase) UUID order, so
       // concurrent reel Save + Gallery reorder cannot deadlock. Lock
       // order is guaranteed by issuing ONE single-row SELECT … FOR
-      // UPDATE per requested id in sorted order — each statement locks
+      // UPDATE per requested id in sorted order: each statement locks
       // exactly one row. (A single SELECT … WHERE id IN (…) ORDER BY id
       // FOR UPDATE would NOT guarantee this: Postgres plans
       // LockRows -> Sort -> Seq Scan, locking rows in scan order.)

@@ -490,7 +490,7 @@ export async function setGalleryPhotoOrder(
     // writers acquire gallery_photos row locks in canonical (lowercase)
     // UUID order, so concurrent reel Save + Gallery reorder cannot
     // deadlock. Lock order is guaranteed by issuing ONE single-row
-    // UPDATE per id in sorted order — each statement locks exactly one
+    // UPDATE per id in sorted order; each statement locks exactly one
     // row. (A single SELECT … ORDER BY id FOR UPDATE would NOT
     // guarantee this: Postgres plans LockRows -> Sort -> Seq Scan, so
     // rows lock in scan order before the sort.) Positions still come

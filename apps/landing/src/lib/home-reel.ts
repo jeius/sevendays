@@ -2,8 +2,8 @@ import type { HomeReel } from '@sevendays/types';
 import { GALLERY_ALT_FALLBACK } from './viewer';
 
 // The homepage reel (#380 slice 1, #381 slice 2): the tolerant read keeps
-// slice 1's degrade-to-null contract; the resolver is the roll-forward law
-// — rotation On with 2+ eligible frames rotates in the API's staff order,
+// slice 1's degrade-to-null contract; the resolver is the roll-forward law:
+// rotation On with 2+ eligible frames rotates in the API's staff order,
 // every other case (failed read, Off, 0/1 frames) leads statically with
 // the first frame or the built-in hero. Nothing pads, sorts, or injects
 // the built-in photo into the rotating list; the source frames are never
