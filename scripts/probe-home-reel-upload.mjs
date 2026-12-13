@@ -15,7 +15,7 @@
 // ADMIN_EMAIL / ADMIN_PASSWORD name the disposable local staff user.
 // Credentials and auth headers are never printed.
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { chromium } from '@playwright/test';
 
@@ -127,6 +127,7 @@ const state = {
   mediaPuts: [],
   saves: [],
   staffReadAuth: [],
+  snapshotReads: 0,
   galleryWrites: 0,
   unexpectedWrites: [],
   unexpectedGets: [],
@@ -203,6 +204,12 @@ const fixture = createServer((req, res) => {
     }
     const hasAuth =
       typeof req.headers.authorization === 'string' && req.headers.authorization.length > 0;
+    // The probe's own direct snapshot fetches (tagged) are not staff
+    // reads: they must not pollute the staff-bearer record below.
+    const recordStaffRead = () => {
+      if (req.headers['x-probe-snapshot']) state.snapshotReads += 1;
+      else state.staffReadAuth.push(hasAuth);
+    };
     const path = url.pathname;
     const countKey = `${req.method} ${path}`;
     state.requestCounts[countKey] = (state.requestCounts[countKey] ?? 0) + 1;
@@ -243,7 +250,7 @@ const fixture = createServer((req, res) => {
       return json(200, { key, uploadUrl: `${fixtureOrigin}/media-upload/${key}` });
     }
     if (path === '/api/v1/admin/home-reel' && req.method === 'GET') {
-      state.staffReadAuth.push(hasAuth);
+      recordStaffRead();
       return json(200, state.staffReel);
     }
     if (path === '/api/v1/admin/home-reel' && req.method === 'PUT') {
@@ -261,7 +268,7 @@ const fixture = createServer((req, res) => {
     }
     // The admin thumb proxy's binary read (gallery strip thumbnails).
     if (req.method === 'GET' && /^\/api\/v1\/admin\/gallery-photos\/[^/]+\/thumb$/.test(path)) {
-      state.staffReadAuth.push(hasAuth);
+      recordStaffRead();
       res.writeHead(200, { ...cors, 'content-type': 'image/jpeg' });
       res.end(JPEG);
       return;
@@ -273,10 +280,10 @@ const fixture = createServer((req, res) => {
         case '/api/v1/home-reel':
           return json(200, publicReel());
         case '/api/v1/admin/gallery-categories':
-          state.staffReadAuth.push(hasAuth);
+          recordStaffRead();
           return json(200, [GALLERY_CATEGORY]);
         case '/api/v1/admin/gallery-photos':
-          state.staffReadAuth.push(hasAuth);
+          recordStaffRead();
           return json(200, [GALLERY_PHOTO]);
         case '/api/v1/admin/service-packages':
         case '/api/v1/admin/branches':
@@ -308,9 +315,36 @@ async function fixtureJson(path) {
   return res.json();
 }
 async function gallerySnapshot() {
-  const categories = await fixtureJson('/api/v1/admin/gallery-categories');
-  const photos = await fixtureJson('/api/v1/admin/gallery-photos');
-  return JSON.stringify({ categories, photos });
+  const tagged = { headers: { 'x-probe-snapshot': '1' } };
+  const categoriesRes = await fetch(`${fixtureOrigin}/api/v1/admin/gallery-categories`, tagged);
+  const photosRes = await fetch(`${fixtureOrigin}/api/v1/admin/gallery-photos`, tagged);
+  if (!categoriesRes.ok || !photosRes.ok) throw new Error('fixture Gallery read failed');
+  const categories = await categoriesRes.json();
+  const photos = await photosRes.json();
+  // Thumbnail readback per photo: the admin's derived thumb URL
+  // (thumbUrl(), apps/admin/src/lib/gallery-thumbs.ts: `/api/admin/
+  // gallery-photos/<id>/thumb?v=<updatedAt ms>`) plus the actual thumb
+  // bytes the fixture handler serves. The snapshot therefore covers
+  // original URL, derived thumbnail URL, and thumbnail bytes.
+  const thumbs = [];
+  let thumbOk = true;
+  for (const photo of photos) {
+    const derivedThumbUrl = `/api/admin/gallery-photos/${photo.id}/thumb?v=${new Date(photo.updatedAt).getTime()}`;
+    const thumbRes = await fetch(
+      `${fixtureOrigin}/api/v1/admin/gallery-photos/${photo.id}/thumb`,
+      tagged
+    );
+    if (!thumbRes.ok) throw new Error('fixture thumb read failed');
+    const bytes = Buffer.from(await thumbRes.arrayBuffer());
+    const servesBytes = bytes.equals(JPEG);
+    thumbOk = thumbOk && servesBytes;
+    thumbs.push({
+      derivedThumbUrl,
+      thumbSha256: createHash('sha256').update(bytes).digest('hex'),
+      servesBytes,
+    });
+  }
+  return { text: JSON.stringify({ categories, photos, thumbs }), thumbOk };
 }
 async function waitForSavedCount(n, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
@@ -595,23 +629,31 @@ try {
 
   await context.close();
 
-  // Case: Gallery originals never moved. Readback (incl. original +
-  // thumbnail-defining fields) is byte-identical before/after staging,
-  // Save, and removal, and no write reached any Gallery route.
+  // Case: Gallery originals never moved. Readback (incl. original URL,
+  // derived thumbnail URL, and thumbnail bytes) is byte-identical
+  // before/after staging, Save, and removal; the thumb handler serves
+  // the expected bytes at every stage; no write reached any Gallery route.
   const galleryAfterRemoval = await gallerySnapshot();
+  const thumbServedEverywhere =
+    galleryBefore.thumbOk &&
+    galleryAfterStaging.thumbOk &&
+    galleryAfterSave.thumbOk &&
+    galleryAfterRemoval.thumbOk;
   check(
     'gallery-originals',
-    deepEq(galleryAfterStaging, galleryBefore) &&
-      deepEq(galleryAfterSave, galleryBefore) &&
-      deepEq(galleryAfterRemoval, galleryBefore) &&
+    deepEq(galleryAfterStaging.text, galleryBefore.text) &&
+      deepEq(galleryAfterSave.text, galleryBefore.text) &&
+      deepEq(galleryAfterRemoval.text, galleryBefore.text) &&
+      thumbServedEverywhere &&
       state.galleryWrites === 0,
-    `staging=${deepEq(galleryAfterStaging, galleryBefore)} save=${deepEq(galleryAfterSave, galleryBefore)} removal=${deepEq(galleryAfterRemoval, galleryBefore)} galleryWrites=${state.galleryWrites}`
+    `staging=${deepEq(galleryAfterStaging.text, galleryBefore.text)} save=${deepEq(galleryAfterSave.text, galleryBefore.text)} removal=${deepEq(galleryAfterRemoval.text, galleryBefore.text)} thumbBytesServed=${thumbServedEverywhere} galleryWrites=${state.galleryWrites}`
   );
 
+  const staffAuthOk = state.staffReadAuth.length > 0 && state.staffReadAuth.every(Boolean);
   check(
     'no-unexpected-writes',
-    state.unexpectedWrites.length === 0 && state.galleryWrites === 0,
-    `unexpectedWrites=[${state.unexpectedWrites.join('; ')}] galleryWrites=${state.galleryWrites} authForwarded=${state.staffReadAuth.some(Boolean) && state.presigns.every((p) => p.hasAuth)}`
+    state.unexpectedWrites.length === 0 && state.galleryWrites === 0 && staffAuthOk,
+    `unexpectedWrites=[${state.unexpectedWrites.join('; ')}] galleryWrites=${state.galleryWrites} authForwarded=${staffAuthOk} (staffReads=${state.staffReadAuth.length}, snapshotReads=${state.snapshotReads}, presignAuth=${state.presigns.every((p) => p.hasAuth)})`
   );
 } catch (err) {
   console.error('probe error:', err instanceof Error ? err.message : err);
@@ -635,6 +677,9 @@ console.log(
       unexpectedWrites: state.unexpectedWrites,
       unexpectedGets: state.unexpectedGets,
       requestCounts: state.requestCounts,
+      staffReads: state.staffReadAuth.length,
+      staffAuthEvery: state.staffReadAuth.every(Boolean),
+      snapshotReads: state.snapshotReads,
     },
     null,
     2
