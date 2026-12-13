@@ -46,6 +46,21 @@ describe('mediaPresignRequestSchema', () => {
     expect(parsed.purpose).toBe('service-cover');
   });
 
+  it('accepts only JPEG for the reel purpose', () => {
+    expect(
+      mediaPresignRequestSchema.safeParse({ purpose: 'home-reel-photo', contentType: 'image/jpeg' })
+        .success
+    ).toBe(true);
+    expect(
+      mediaPresignRequestSchema.safeParse({ purpose: 'home-reel-photo', contentType: 'image/png' })
+        .success
+    ).toBe(false);
+    expect(
+      mediaPresignRequestSchema.safeParse({ purpose: 'home-reel-photo', contentType: 'image/webp' })
+        .success
+    ).toBe(false);
+  });
+
   it('rejects a non-jpeg contentType for a JPG-only purpose (the #170 cap: gallery stays JPG-only)', () => {
     expect(
       mediaPresignRequestSchema.safeParse({ purpose: 'gallery-photo', contentType: 'image/png' })

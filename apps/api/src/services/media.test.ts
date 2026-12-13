@@ -187,6 +187,86 @@ describe('commitUpload', () => {
     expect(result.finalKey).toMatch(/^covers\//);
   });
 
+  it('promotes two identical reel JPEGs to distinct keys at the cap', async () => {
+    const STAGING_A = 'tmp/00000000-0000-4000-8000-000000000001.jpg';
+    const STAGING_B = 'tmp/00000000-0000-4000-8000-000000000002.jpg';
+    const stub = stubBucket({
+      [STAGING_A]: { size: 10485760, contentType: 'image/jpeg' },
+      [STAGING_B]: { size: 10485760, contentType: 'image/jpeg' },
+    });
+    const a = await commitUpload(stub.bucket, {
+      stagingKey: STAGING_A,
+      purpose: 'home-reel-photo',
+    });
+    const b = await commitUpload(stub.bucket, {
+      stagingKey: STAGING_B,
+      purpose: 'home-reel-photo',
+    });
+    if (!a.ok) throw new Error(`expected ok, got ${a.reason}`);
+    if (!b.ok) throw new Error(`expected ok, got ${b.reason}`);
+    expect(a.finalKey).toMatch(/^home-reel\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.jpg$/);
+    expect(b.finalKey).toMatch(/^home-reel\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.jpg$/);
+    expect(a.finalKey).not.toBe(b.finalKey);
+    expect(stub.putCalls).toHaveLength(2);
+    for (const putCall of stub.putCalls) {
+      expect(putCall.value).toBe('staging-bytes');
+      expect(putCall.options).toEqual({
+        httpMetadata: {
+          contentType: 'image/jpeg',
+          cacheControl: 'public, max-age=31536000, immutable',
+        },
+      });
+    }
+    expect(stub.deleteCalls).toEqual([STAGING_A, STAGING_B]);
+  });
+
+  it('rejects invalid staging metadata without promoting', async () => {
+    // Over the 10 MiB cap (10485761 bytes).
+    const overCap = stubBucket({
+      [STAGING_KEY]: { size: 10485761, contentType: 'image/jpeg' },
+    });
+    const overCapResult = await commitUpload(overCap.bucket, {
+      stagingKey: STAGING_KEY,
+      purpose: 'home-reel-photo',
+    });
+    expect(overCapResult).toMatchObject({ ok: false, reason: 'cap_violation' });
+    expect(overCap.putCalls).toHaveLength(0);
+    expect(overCap.deleteCalls).toEqual([STAGING_KEY]);
+
+    // Stored as image/png: the reel purpose is JPEG-only.
+    const wrongType = stubBucket({
+      [STAGING_KEY]: { size: 1024, contentType: 'image/png' },
+    });
+    const wrongTypeResult = await commitUpload(wrongType.bucket, {
+      stagingKey: STAGING_KEY,
+      purpose: 'home-reel-photo',
+    });
+    expect(wrongTypeResult).toMatchObject({ ok: false, reason: 'cap_violation' });
+    expect(wrongType.putCalls).toHaveLength(0);
+    expect(wrongType.deleteCalls).toEqual([STAGING_KEY]);
+
+    // Missing staging object.
+    const missing = stubBucket();
+    const missingResult = await commitUpload(missing.bucket, {
+      stagingKey: STAGING_KEY,
+      purpose: 'home-reel-photo',
+    });
+    expect(missingResult).toMatchObject({ ok: false, reason: 'not_found' });
+    expect(missing.putCalls).toHaveLength(0);
+    expect(missing.deleteCalls).toEqual([]);
+
+    // A final key is foreign and must never be deleted.
+    const FOREIGN = 'home-reel/00000000-0000-4000-8000-000000000000.jpg';
+    const foreign = stubBucket({ [FOREIGN]: { size: 1024, contentType: 'image/jpeg' } });
+    const foreignResult = await commitUpload(foreign.bucket, {
+      stagingKey: FOREIGN,
+      purpose: 'home-reel-photo',
+    });
+    expect(foreignResult).toMatchObject({ ok: false, reason: 'foreign_key' });
+    expect(foreign.putCalls).toHaveLength(0);
+    expect(foreign.deleteCalls).toEqual([]);
+  });
+
   it('site-logo purpose promotes to brand/ (M7 #215: the logo gets its own immutable directory)', async () => {
     const stub = stubBucket({ [STAGING_KEY]: { size: 1024, contentType: 'image/jpeg' } });
     const result = await commitUpload(stub.bucket, {

@@ -38,6 +38,10 @@ const FINAL_PREFIXES: Record<MediaPurpose, string> = {
   // M9 #331: studio-service covers share the covers/ prefix, the
   // branch-cover ruling carried to the fifth purpose.
   'service-cover': 'covers',
+  // #382: Home Reel photos get their own immutable directory, a reel
+  // photo is not a cover (the purpose names the owner, the prefix
+  // names the class).
+  'home-reel-photo': 'home-reel',
 };
 
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';

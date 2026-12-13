@@ -289,6 +289,52 @@ describe('POST /api/v1/admin/media/presign', () => {
       "contentType 'image/png' is not allowed for purpose 'service-cover' (allowed: image/jpeg)"
     );
   });
+
+  it('accepts only JPEG for the reel purpose', async () => {
+    // Unauthenticated: the session gate answers 401 before validation.
+    const anon = await app.request(
+      '/api/v1/admin/media/presign',
+      {
+        method: 'POST',
+        body: JSON.stringify({ purpose: 'home-reel-photo', contentType: 'image/jpeg' }),
+        headers: { 'content-type': 'application/json' },
+      },
+      testEnv(url)
+    );
+    expect(anon.status).toBe(401);
+    expect(await anon.json()).toEqual({ error: 'Authentication required.' });
+
+    const { token } = await signUpSession(url, 'presign-home-reel-photo@sevendays.test');
+
+    // Staff JPEG: the existing presign shape, a tmp/<uuid>.jpg staging key.
+    const jpeg = await app.request(
+      '/api/v1/admin/media/presign',
+      {
+        method: 'POST',
+        body: JSON.stringify({ purpose: 'home-reel-photo', contentType: 'image/jpeg' }),
+        headers: { 'content-type': 'application/json', ...bearer(token) },
+      },
+      withCreds()
+    );
+    expect(jpeg.status).toBe(200);
+    const jpegBody = (await jpeg.json()) as { key: string; uploadUrl: string };
+    expect(Object.keys(jpegBody).sort()).toEqual(['key', 'uploadUrl']);
+    expect(jpegBody.key).toMatch(
+      /^tmp\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jpg$/
+    );
+
+    // Staff PNG: the reel purpose is JPEG-only, so the pair check 400s.
+    const png = await app.request(
+      '/api/v1/admin/media/presign',
+      {
+        method: 'POST',
+        body: JSON.stringify({ purpose: 'home-reel-photo', contentType: 'image/png' }),
+        headers: { 'content-type': 'application/json', ...bearer(token) },
+      },
+      withCreds()
+    );
+    expect(png.status).toBe(400);
+  });
 });
 
 describe('GET /api/v1/admin/gallery-photos/:id/thumb', () => {
