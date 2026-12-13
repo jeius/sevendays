@@ -10,7 +10,7 @@ import type {
   UpdateGalleryPhotoInput,
   UpdateTestimonialInput,
 } from '@sevendays/types';
-import { and, asc, eq, inArray, max, ne } from 'drizzle-orm';
+import { and, asc, eq, max, ne } from 'drizzle-orm';
 import type { Env } from '../env.js';
 import { logMediaFailure } from '../observability/events.js';
 import type { RequestLogger } from '../observability/logger.js';
@@ -486,21 +486,23 @@ export async function setGalleryPhotoOrder(
   const check = checkCompleteOrder(rows, photoIds, 'photoIds');
   if (!check.ok) return check;
   await db.transaction(async (tx) => {
-    // Shared lock-order contract with the reel Save (home-reel.ts): it
-    // locks selected gallery_photos rows in UUID order (ORDER BY id FOR
-    // UPDATE). Acquire every row's lock in UUID order FIRST, then assign
-    // positions in submitted display order — updating in display order
-    // alone could deadlock against a concurrent reel Save.
-    await tx
-      .select({ id: galleryPhotos.id })
-      .from(galleryPhotos)
-      .where(inArray(galleryPhotos.id, photoIds))
-      .orderBy(asc(galleryPhotos.id))
-      .for('update');
-    for (const [index, photoId] of photoIds.entries()) {
+    // Shared lock-order contract with the reel Save (home-reel.ts): both
+    // writers acquire gallery_photos row locks in canonical (lowercase)
+    // UUID order, so concurrent reel Save + Gallery reorder cannot
+    // deadlock. Lock order is guaranteed by issuing ONE single-row
+    // UPDATE per id in sorted order — each statement locks exactly one
+    // row. (A single SELECT … ORDER BY id FOR UPDATE would NOT
+    // guarantee this: Postgres plans LockRows -> Sort -> Seq Scan, so
+    // rows lock in scan order before the sort.) Positions still come
+    // from the submitted display order; gallery_photos.position has no
+    // unique constraint, so assigning in UUID order is safe.
+    const entries = photoIds
+      .map((id, index) => ({ id, position: index + 1 }))
+      .sort((a, b) => a.id.toLowerCase().localeCompare(b.id.toLowerCase()));
+    for (const { id: photoId, position } of entries) {
       await tx
         .update(galleryPhotos)
-        .set({ position: index + 1, updatedAt: new Date() })
+        .set({ position, updatedAt: new Date() })
         .where(eq(galleryPhotos.id, photoId));
     }
     // M6 #185: reorder is family-level, entityId AND summary are null
