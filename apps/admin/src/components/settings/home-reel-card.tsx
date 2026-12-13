@@ -34,7 +34,7 @@ import { toast } from '@sevendays/ui/components/sonner';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronDown, ChevronUp, GripVertical, ImageIcon, X } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PendingSpinner, QUERY_ERROR_LINE, QueryErrorState } from '#/components/cms/shared';
 import { saveAdminHomeReel } from '#/lib/admin.functions';
 import { adminGalleryQueries, adminHomeReelQuery } from '#/lib/cms-queries';
@@ -94,6 +94,7 @@ function SortableReelRow({
   return (
     <div
       ref={setNodeRef}
+      data-reel-row={id}
       style={{ transform: CSS.Transform.toString(transform), transition }}
       className={`flex min-w-0 items-start gap-1.5 rounded-lg px-1.5 py-2 ${
         isDragging ? 'relative z-10 bg-card shadow-sm' : ''
@@ -103,6 +104,7 @@ function SortableReelRow({
         type='button'
         ref={setActivatorNodeRef}
         disabled={disabled}
+        data-focus-target='grip'
         aria-label={dragLabel}
         className='mt-0.5 shrink-0 cursor-grab touch-none rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-50'
         {...attributes}
@@ -169,6 +171,38 @@ export function HomeReelCard() {
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
   );
+
+  // Focus restoration after a button-driven reorder/removal (#381 fix):
+  // the clicked direction button can become disabled/unmounted by its own
+  // activation, which would drop keyboard focus to <body>. The handler
+  // records where focus should land; the effect below, running after the
+  // draft commit, puts it on a still-enabled control in the resulting row
+  // (or the order heading when the list empties).
+  type PendingFocus = { rowId: string; target: 'grip' | 'up' | 'down' } | { heading: true };
+  const pendingFocusRef = useRef<PendingFocus | null>(null);
+  const orderHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed to the draft COMMIT (post-render DOM), not to reading `draft` in the body
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) {
+      return;
+    }
+    pendingFocusRef.current = null;
+    if ('heading' in pending) {
+      orderHeadingRef.current?.focus();
+      return;
+    }
+    const row = document.querySelector(`[data-reel-row="${pending.rowId}"]`);
+    for (const target of [pending.target, 'up', 'down', 'grip', 'remove']) {
+      const control = row?.querySelector<HTMLElement>(
+        `[data-focus-target="${target}"]:not([disabled])`
+      );
+      if (control) {
+        control.focus();
+        return;
+      }
+    }
+  }, [draft]);
 
   const save = useMutation({
     mutationFn: (payload: SaveHomeReelInput) => saveAdminHomeReel({ data: payload }),
@@ -290,7 +324,28 @@ export function HomeReelCard() {
     if (index < 0 || target === undefined) {
       return;
     }
+    const newIndex = index + delta;
+    // Land on the opposite direction button when the moved row reaches an
+    // edge (its clicked direction is about to become disabled).
+    pendingFocusRef.current = {
+      rowId: id,
+      target:
+        delta < 0
+          ? newIndex === 0
+            ? 'down'
+            : 'up'
+          : newIndex === draft.galleryPhotoIds.length - 1
+            ? 'up'
+            : 'down',
+    };
     updateDraft(reorderHomeReelDraft(draft, id, target));
+  };
+
+  const removeRow = (id: string, index: number) => {
+    const remaining = draft.galleryPhotoIds.filter((candidate) => candidate !== id);
+    const targetId = remaining[index] ?? remaining[index - 1];
+    pendingFocusRef.current = targetId ? { rowId: targetId, target: 'grip' } : { heading: true };
+    updateDraft({ ...draft, galleryPhotoIds: remaining });
   };
 
   const onDragEnd = (event: DragEndEvent) => {
@@ -400,7 +455,13 @@ export function HomeReelCard() {
 
         <div className='mt-[18px] min-w-0 border-border border-t pt-4'>
           <div className='flex min-w-0 flex-col items-start gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3'>
-            <h3 className='font-semibold text-[13px]'>Reel order</h3>
+            <h3
+              ref={orderHeadingRef}
+              tabIndex={-1}
+              className='font-semibold text-[13px] outline-none'
+            >
+              Reel order
+            </h3>
             <p className='min-w-0 text-muted-foreground text-xs'>
               {draft.galleryPhotoIds.length} of {MAX_FRAMES} frames
               {atCap ? ' · remove a frame to free a slot' : ''}
@@ -482,6 +543,7 @@ export function HomeReelCard() {
                             size='icon-sm'
                             type='button'
                             disabled={saving || atTop}
+                            data-focus-target='up'
                             aria-label={`Move ${title} up`}
                             onClick={() => moveBy(id, -1)}
                           >
@@ -492,6 +554,7 @@ export function HomeReelCard() {
                             size='icon-sm'
                             type='button'
                             disabled={saving || atBottom}
+                            data-focus-target='down'
                             aria-label={`Move ${title} down`}
                             onClick={() => moveBy(id, 1)}
                           >
@@ -502,15 +565,9 @@ export function HomeReelCard() {
                             size='icon-sm'
                             type='button'
                             disabled={saving}
+                            data-focus-target='remove'
                             aria-label={`Remove ${title} from the reel`}
-                            onClick={() =>
-                              updateDraft({
-                                ...draft,
-                                galleryPhotoIds: draft.galleryPhotoIds.filter(
-                                  (candidate) => candidate !== id
-                                ),
-                              })
-                            }
+                            onClick={() => removeRow(id, index)}
                           >
                             <X aria-hidden='true' />
                           </Button>
