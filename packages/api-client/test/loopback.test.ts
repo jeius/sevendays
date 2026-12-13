@@ -399,6 +399,7 @@ it('admin.homeReel.get parses the staff payload incl. the retained ineligible pi
 it('admin.homeReel.update round-trips a set body through the parse gate', async () => {
   const client = clientFor(mockApi);
   const saved = await client.admin.homeReel.update({
+    rotationEnabled: false,
     galleryPhotoIds: ['a0000000-0000-4000-8000-000000000010'],
   });
   expect(saved).toEqual({
@@ -406,6 +407,7 @@ it('admin.homeReel.update round-trips a set body through the parse gate', async 
     frames: [homeReelStaffPayload.frames[0]],
   });
   expect(JSON.parse(mockHomeReelCapture.lastRawBody ?? '{}')).toEqual({
+    rotationEnabled: false,
     galleryPhotoIds: ['a0000000-0000-4000-8000-000000000010'],
   });
   // The mock's public GET now answers the saved single public lead.
@@ -414,15 +416,17 @@ it('admin.homeReel.update round-trips a set body through the parse gate', async 
 
 it('admin.homeReel.update clears with the exact clear JSON and returns the empty reel', async () => {
   const client = clientFor(mockApi);
-  expect(await client.admin.homeReel.update({ galleryPhotoIds: [] })).toEqual(homeReelEmpty);
-  expect(mockHomeReelCapture.lastRawBody).toBe('{"galleryPhotoIds":[]}');
+  expect(
+    await client.admin.homeReel.update({ rotationEnabled: false, galleryPhotoIds: [] })
+  ).toEqual(homeReelEmpty);
+  expect(mockHomeReelCapture.lastRawBody).toBe('{"rotationEnabled":false,"galleryPhotoIds":[]}');
   expect(await client.homeReel.get()).toEqual(homeReelEmpty);
 });
 
 it('admin.homeReel.update surfaces a staff 400 as the ApiClientError envelope', async () => {
   const client = clientFor(mockApi);
   const err = await client.admin.homeReel
-    .update({ galleryPhotoIds: ['f0000000-0000-4000-8000-000000000000'] })
+    .update({ rotationEnabled: true, galleryPhotoIds: ['f0000000-0000-4000-8000-000000000000'] })
     .catch((e) => e);
   expect(err).toBeInstanceOf(ApiClientError);
   expect((err as ApiClientError).status).toBe(400);
@@ -430,6 +434,18 @@ it('admin.homeReel.update surfaces a staff 400 as the ApiClientError envelope', 
     error: 'Choose a public Gallery photo.',
     details: [{ path: ['galleryPhotoIds', '0'], message: 'Choose a public Gallery photo.' }],
   });
+});
+
+it('admin.homeReel.update rejects an invalid toggle as the ApiClientError envelope', async () => {
+  const client = clientFor(mockApi);
+  const err = await client.admin.homeReel
+    .update({
+      rotationEnabled: 'yes' as unknown as boolean,
+      galleryPhotoIds: ['a0000000-0000-4000-8000-000000000010'],
+    })
+    .catch((e) => e);
+  expect(err).toBeInstanceOf(ApiClientError);
+  expect((err as ApiClientError).status).toBe(400);
 });
 
 it('homeReel malformed 200s reject with ZodError (invalid URL, r2Key leak)', async () => {
@@ -446,6 +462,7 @@ it('staff homeReel malformed 200s reject with ZodError (invalid URL, invalid isP
   await expect(invalidUrl.admin.homeReel.get()).rejects.toBeInstanceOf(ZodError);
   await expect(
     invalidUrl.admin.homeReel.update({
+      rotationEnabled: false,
       galleryPhotoIds: ['a0000000-0000-4000-8000-000000000010'],
     })
   ).rejects.toBeInstanceOf(ZodError);
@@ -453,6 +470,7 @@ it('staff homeReel malformed 200s reject with ZodError (invalid URL, invalid isP
   await expect(invalidIsPublic.admin.homeReel.get()).rejects.toBeInstanceOf(ZodError);
   await expect(
     invalidIsPublic.admin.homeReel.update({
+      rotationEnabled: false,
       galleryPhotoIds: ['a0000000-0000-4000-8000-000000000010'],
     })
   ).rejects.toBeInstanceOf(ZodError);

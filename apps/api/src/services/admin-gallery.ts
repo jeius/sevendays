@@ -486,10 +486,23 @@ export async function setGalleryPhotoOrder(
   const check = checkCompleteOrder(rows, photoIds, 'photoIds');
   if (!check.ok) return check;
   await db.transaction(async (tx) => {
-    for (const [index, photoId] of photoIds.entries()) {
+    // Shared lock-order contract with the reel Save (home-reel.ts): both
+    // writers acquire gallery_photos row locks in canonical (lowercase)
+    // UUID order, so concurrent reel Save + Gallery reorder cannot
+    // deadlock. Lock order is guaranteed by issuing ONE single-row
+    // UPDATE per id in sorted order; each statement locks exactly one
+    // row. (A single SELECT … ORDER BY id FOR UPDATE would NOT
+    // guarantee this: Postgres plans LockRows -> Sort -> Seq Scan, so
+    // rows lock in scan order before the sort.) Positions still come
+    // from the submitted display order; gallery_photos.position has no
+    // unique constraint, so assigning in UUID order is safe.
+    const entries = photoIds
+      .map((id, index) => ({ id, position: index + 1 }))
+      .sort((a, b) => a.id.toLowerCase().localeCompare(b.id.toLowerCase()));
+    for (const { id: photoId, position } of entries) {
       await tx
         .update(galleryPhotos)
-        .set({ position: index + 1, updatedAt: new Date() })
+        .set({ position, updatedAt: new Date() })
         .where(eq(galleryPhotos.id, photoId));
     }
     // M6 #185: reorder is family-level, entityId AND summary are null
