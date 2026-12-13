@@ -1,0 +1,409 @@
+// #381 slice 2, the local homepage-reel browser probe. Starts its own
+// loopback fixture API (raw JSON success bodies for the six homepage GETs,
+// fixture images incl. a deliberate 404, writes rejected) and the named
+// checkout's landing dev server (API_URL via a fixture env file), then
+// drives Chromium through the real SSR loader over five case groups
+// (static modes, 5s rotation + manual selection, pause/resume, reduced
+// motion, read/image failure). Browser page.route() cannot intercept the
+// initial SSR reel request, so the stub answers it. Main-side tooling
+// only: never part of pnpm check or the deployed smoke/visual suites
+// (ADR-0022). Every owned process is shut down in `finally`.
+//
+// Usage:
+//   pnpm exec playwright install chromium   (once)
+//   node scripts/probe-home-reel.mjs --checkout <path> --port <port>
+// The stub API port is derived (10000 + landing port) so it can never
+// collide with the real API on 8787.
+
+import { spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { chromium } from '@playwright/test';
+
+const args = process.argv.slice(2);
+const checkout = resolve(args[args.indexOf('--checkout') + 1] ?? '.');
+const port = Number(args[args.indexOf('--port') + 1] ?? '3000');
+const stubPort = 10000 + port;
+const base = `http://127.0.0.1:${port}`;
+const stubOrigin = `http://127.0.0.1:${stubPort}`;
+
+// Match EMPTY_SITE_SETTINGS (packages/types/src/site-settings.ts).
+const EMPTY_SITE_SETTINGS = {
+  brandName: null,
+  brandTagline: null,
+  logoImageUrl: null,
+  homeTitle: null,
+  homeDescription: null,
+  packagesTitle: null,
+  packagesDescription: null,
+  branchesTitle: null,
+  branchesDescription: null,
+  servicesTitle: null,
+  servicesDescription: null,
+  aboutTitle: null,
+  aboutDescription: null,
+  aboutStory: null,
+  kickerGallery: null,
+  kickerPackages: null,
+  kickerServices: null,
+  kickerTestimonials: null,
+  socialInstagram: null,
+  socialFacebook: null,
+  socialTiktok: null,
+  bannerTitle: null,
+  bannerBody: null,
+  bannerIsActive: false,
+  contactEmail: null,
+  contactPhone: null,
+};
+
+const BUILTIN_ALT =
+  'Photographer holding a Canon DSLR by the studio window (the studio’s own photo)';
+
+// 1x1 transparent PNG.
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+  'base64'
+);
+
+const frame = (n, title, image = `frame${n}.png`) => ({
+  id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+  photoUrl: `${stubOrigin}/images/${image}`,
+  title,
+});
+
+// Mutable fixture scenario — each case varies ONLY the reel response.
+const scenario = { status: 200, body: { rotationEnabled: false, frames: [] } };
+let writeAttempts = 0;
+
+const stub = createServer((req, res) => {
+  const url = new URL(req.url ?? '/', stubOrigin);
+  const json = (status, body) => {
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(body));
+  };
+  if (req.method !== 'GET') {
+    writeAttempts += 1;
+    json(405, { error: 'probe stub rejects writes' });
+    return;
+  }
+  switch (url.pathname) {
+    case '/api/v1/site-settings':
+      return json(200, EMPTY_SITE_SETTINGS);
+    case '/api/v1/service-packages':
+    case '/api/v1/studio-services':
+    case '/api/v1/testimonials':
+      return json(200, []);
+    case '/api/v1/gallery':
+      return json(200, { categories: [], photos: [] });
+    case '/api/v1/home-reel':
+      return json(scenario.status, scenario.body);
+    default:
+      if (url.pathname.startsWith('/images/') && url.pathname !== '/images/broken.png') {
+        res.writeHead(200, { 'content-type': 'image/png' });
+        res.end(PNG);
+        return;
+      }
+      return json(404, { error: 'not found' });
+  }
+});
+
+const results = [];
+function check(caseName, ok, detail) {
+  results.push({ caseName, ok, detail });
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${caseName} — ${detail}`);
+}
+
+let landing;
+let browser;
+let tmp;
+let devVarsPath;
+let devVarsBackup;
+let exitCode = 0;
+
+async function waitForCounter(page, expected, timeoutMs = 8000) {
+  await page.waitForFunction((exp) => document.body?.innerText.includes(exp) ?? false, expected, {
+    timeout: timeoutMs,
+  });
+}
+
+const heroImg = (page) =>
+  page.locator('[data-home-composition="darkroom-atelier"] section img').first();
+
+async function gotoHome(page) {
+  await page.goto(`${base}/`, { waitUntil: 'networkidle', timeout: 60_000 });
+  await page.waitForSelector('[data-home-composition="darkroom-atelier"]', { timeout: 30_000 });
+}
+
+try {
+  await new Promise((resolveListen) => stub.listen(stubPort, '127.0.0.1', resolveListen));
+  tmp = await mkdtemp(join(tmpdir(), 'probe-home-reel-'));
+  const envFile = join(tmp, 'fixture.env');
+  await writeFile(envFile, `API_URL=${stubOrigin}\n`);
+  // The Cloudflare vite plugin runs dev SSR inside workerd, whose env
+  // comes from .dev.vars (gitignored) — process/dotenv env alone never
+  // reaches process.env.API_URL in the worker (verified locally). Write
+  // the same fixture value there, backing up any existing file and
+  // restoring it in `finally`.
+  devVarsPath = join(checkout, 'apps/landing/.dev.vars');
+  try {
+    devVarsBackup = await readFile(devVarsPath, 'utf8');
+  } catch {
+    devVarsBackup = null;
+  }
+  await writeFile(devVarsPath, `API_URL=${stubOrigin}\n`);
+
+  landing = spawn(
+    'pnpm',
+    [
+      '--filter',
+      '@sevendays/landing',
+      'exec',
+      'dotenv',
+      '-e',
+      envFile,
+      '--',
+      'vite',
+      'dev',
+      '--port',
+      String(port),
+      '--strictPort',
+    ],
+    { cwd: checkout, detached: true, stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+  let landingLog = '';
+  landing.stdout.on('data', (d) => (landingLog += d));
+  landing.stderr.on('data', (d) => (landingLog += d));
+
+  const deadline = Date.now() + 120_000;
+  let up = false;
+  while (Date.now() < deadline) {
+    if (landing.exitCode !== null) break;
+    try {
+      const res = await fetch(`${base}/`, { signal: AbortSignal.timeout(3000) });
+      if (res.status < 500) {
+        up = true;
+        break;
+      }
+    } catch {
+      // not up yet
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  if (!up) {
+    console.error(`landing dev server did not come up on ${base}\n${landingLog.slice(-3000)}`);
+    process.exitCode = 1;
+  } else {
+    browser = await chromium.launch();
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    page.on('console', (m) => {
+      if (m.type() === 'error') console.log(`  [console.error] ${m.text().slice(0, 200)}`);
+    });
+
+    // Case 1: Off with multiple, On with none, On with one — static, no controls.
+    const staticCases = [
+      {
+        name: 'static/off-multiple',
+        body: { rotationEnabled: false, frames: [frame(1, 'Frame One'), frame(2, 'Frame Two')] },
+        alt: 'Frame One',
+      },
+      {
+        name: 'static/on-none',
+        body: { rotationEnabled: true, frames: [] },
+        alt: BUILTIN_ALT,
+      },
+      {
+        name: 'static/on-one',
+        body: { rotationEnabled: true, frames: [frame(1, 'Frame One')] },
+        alt: 'Frame One',
+      },
+    ];
+    for (const c of staticCases) {
+      scenario.status = 200;
+      scenario.body = c.body;
+      await gotoHome(page);
+      const alt1 = await heroImg(page).getAttribute('alt');
+      const pauseCount = await page.getByLabel('Pause studio reel').count();
+      const segmentCount = await page.getByLabel(/Show studio frame/).count();
+      await page.waitForTimeout(5500);
+      const alt2 = await heroImg(page).getAttribute('alt');
+      check(
+        c.name,
+        alt1 === c.alt && alt2 === c.alt && pauseCount === 0 && segmentCount === 0,
+        `alt="${alt2}" controls=${pauseCount + segmentCount}, unchanged past one interval`
+      );
+    }
+
+    const threeFrames = {
+      rotationEnabled: true,
+      frames: [frame(1, 'Frame One'), frame(2, 'Frame Two'), frame(3, 'Frame Three')],
+    };
+
+    // Case 2: On with three frames — advance, staff-order traversal, wrap, manual jump.
+    scenario.status = 200;
+    scenario.body = threeFrames;
+    await gotoHome(page);
+    await waitForCounter(page, '01 / 03');
+    const altOnLoad = await heroImg(page).getAttribute('alt');
+    const activeSegmentClass = await page
+      .getByLabel('Show studio frame 1')
+      .locator('span')
+      .getAttribute('class');
+    await waitForCounter(page, '02 / 03', 9000);
+    const altAfterAdvance = await heroImg(page).getAttribute('alt');
+    await page.getByLabel('Show studio frame 3').click();
+    await waitForCounter(page, '03 / 03');
+    const altAfterJump = await heroImg(page).getAttribute('alt');
+    await waitForCounter(page, '01 / 03', 9000);
+    check(
+      'rotating/three-frames',
+      altOnLoad === 'Frame One' &&
+        altAfterAdvance === 'Frame Two' &&
+        altAfterJump === 'Frame Three' &&
+        (activeSegmentClass ?? '').includes('animate-reel-progress'),
+      `load="${altOnLoad}" → advance="${altAfterAdvance}" segmentProgress=${(activeSegmentClass ?? '').includes('animate-reel-progress')} → jump="${altAfterJump}" → wrapped to 01 / 03`
+    );
+
+    // Case 3: Pause holds past one interval; Resume advances again.
+    scenario.status = 200;
+    scenario.body = threeFrames;
+    await gotoHome(page);
+    await waitForCounter(page, '01 / 03');
+    await page.getByLabel('Pause studio reel').click();
+    await page.waitForTimeout(6000);
+    const pausedText = await page.evaluate(() => document.body.innerText);
+    const stillFirst =
+      pausedText.includes('01 / 03') && (await heroImg(page).getAttribute('alt')) === 'Frame One';
+    await page.getByLabel('Resume studio reel').click();
+    await waitForCounter(page, '02 / 03', 9000);
+    check(
+      'pause-resume',
+      stillFirst,
+      `held 01 / 03 for 6s while paused=${stillFirst}, advanced after Resume`
+    );
+
+    // Case 4: Reduced motion — no auto-advance, no CSS progression, manual works.
+    const reducedContext = await browser.newContext({ reducedMotion: 'reduce' });
+    const reducedPage = await reducedContext.newPage();
+    scenario.status = 200;
+    scenario.body = threeFrames;
+    await gotoHome(reducedPage);
+    await waitForCounter(reducedPage, '01 / 03');
+    await reducedPage.waitForTimeout(6000);
+    const reducedText = await reducedPage.evaluate(() => document.body.innerText);
+    const animName = await reducedPage
+      .getByLabel('Show studio frame 1')
+      .locator('span')
+      .evaluate((el) => getComputedStyle(el).animationName);
+    const heldReduced = reducedText.includes('01 / 03');
+    await reducedPage.getByLabel('Show studio frame 2').click();
+    await waitForCounter(reducedPage, '02 / 03');
+    const altReducedManual = await heroImg(reducedPage).getAttribute('alt');
+    await reducedPage.waitForTimeout(5500);
+    const altReducedHeld = await heroImg(reducedPage).getAttribute('alt');
+    check(
+      'reduced-motion',
+      heldReduced &&
+        animName === 'none' &&
+        altReducedManual === 'Frame Two' &&
+        altReducedHeld === 'Frame Two',
+      `held 01 / 03=${heldReduced} activeSegmentAnimation=${animName} manual→"${altReducedManual}" held="${altReducedHeld}"`
+    );
+    await reducedContext.close();
+
+    // Case 5a: Failed reel read — homepage + built-in photo still render.
+    scenario.status = 500;
+    scenario.body = { error: 'fixture failure' };
+    await gotoHome(page);
+    const altReadFail = await heroImg(page).getAttribute('alt');
+    check(
+      'failure/read',
+      altReadFail === BUILTIN_ALT && (await page.getByLabel('Pause studio reel').count()) === 0,
+      `alt="${altReadFail}" no controls`
+    );
+
+    // Case 5b: A later frame's image 404s — switch to built-in still, controls torn down.
+    scenario.status = 200;
+    scenario.body = {
+      rotationEnabled: true,
+      frames: [
+        frame(1, 'Frame One'),
+        frame(9, 'Broken Frame', 'broken.png'),
+        frame(3, 'Frame Three'),
+      ],
+    };
+    await gotoHome(page);
+    await waitForCounter(page, '01 / 03');
+    await page.getByLabel('Show studio frame 2').click();
+    await page.waitForFunction(
+      (alt) => {
+        const img = document.querySelector(
+          '[data-home-composition="darkroom-atelier"] section img'
+        );
+        return img?.getAttribute('alt') === alt;
+      },
+      BUILTIN_ALT,
+      { timeout: 8000 }
+    );
+    const controlsAfterFailure = await page.getByLabel('Pause studio reel').count();
+    await page.waitForTimeout(5500);
+    const altImageFailHeld = await heroImg(page).getAttribute('alt');
+    check(
+      'failure/image',
+      controlsAfterFailure === 0 && altImageFailHeld === BUILTIN_ALT,
+      `switched to built-in alt="${altImageFailHeld}" controls=${controlsAfterFailure}, held past one interval`
+    );
+
+    await context.close();
+  }
+} catch (err) {
+  console.error('probe error:', err);
+  exitCode = 1;
+} finally {
+  if (browser) await browser.close().catch(() => {});
+  if (landing && landing.exitCode === null) {
+    try {
+      process.kill(-landing.pid, 'SIGTERM');
+    } catch {
+      landing.kill('SIGTERM');
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+    if (landing.exitCode === null) {
+      try {
+        process.kill(-landing.pid, 'SIGKILL');
+      } catch {
+        landing.kill('SIGKILL');
+      }
+    }
+  }
+  await new Promise((r) => stub.close(r));
+  if (devVarsPath) {
+    if (devVarsBackup !== null && devVarsBackup !== undefined) {
+      await writeFile(devVarsPath, devVarsBackup).catch(() => {});
+    } else {
+      await rm(devVarsPath, { force: true }).catch(() => {});
+    }
+  }
+  if (tmp) await rm(tmp, { recursive: true, force: true }).catch(() => {});
+}
+
+const failures = results.filter((r) => !r.ok);
+console.log(
+  JSON.stringify(
+    {
+      checkout,
+      port,
+      stubPort,
+      cases: results.length,
+      failures: failures.map((f) => f.caseName),
+      writeAttempts,
+    },
+    null,
+    2
+  )
+);
+if (failures.length > 0 || results.length === 0 || writeAttempts > 0) exitCode = 1;
+process.exit(exitCode || process.exitCode || 0);

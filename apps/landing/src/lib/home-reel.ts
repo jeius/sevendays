@@ -1,11 +1,14 @@
 import type { HomeReel } from '@sevendays/types';
 import { GALLERY_ALT_FALLBACK } from './viewer';
 
-// The homepage lead (#380 slice 1): the first eligible frame of the shared
-// CMS-curated reel leads statically; an empty or failed read degrades to
-// the built-in hero fallback only, never to a thrown loader/Suspense read
-// and never rewriting the saved reel. The alt law is the gallery's own
-// (title verbatim, the shared fallback otherwise).
+// The homepage reel (#380 slice 1, #381 slice 2): the tolerant read keeps
+// slice 1's degrade-to-null contract; the resolver is the roll-forward law
+// — rotation On with 2+ eligible frames rotates in the API's staff order,
+// every other case (failed read, Off, 0/1 frames) leads statically with
+// the first frame or the built-in hero. Nothing pads, sorts, or injects
+// the built-in photo into the rotating list; the source frames are never
+// mutated. The alt law is the gallery's own (title verbatim, the shared
+// fallback otherwise).
 export async function loadHomeReel(read: () => Promise<HomeReel>): Promise<HomeReel | null> {
   try {
     return await read();
@@ -14,27 +17,23 @@ export async function loadHomeReel(read: () => Promise<HomeReel>): Promise<HomeR
   }
 }
 
-export function resolveHomeReelLead(
-  reel: HomeReel | null,
-  fallback: { src: string; alt: string }
-): { src: string; alt: string } {
-  const first = reel?.frames[0];
-  if (!first) return fallback;
-  return { src: first.photoUrl, alt: first.title ?? GALLERY_ALT_FALLBACK };
-}
+export type HomeReelHeroImage = { id: string; src: string; alt: string };
 
-/**
- * The broken-image transition (#380 final fix): a cached reel URL can
- * outlive its Gallery object inside the ADR-0025 cache window, so a failed
- * CURATED load falls back to the built-in image AND its alt. A failure of
- * the built-in itself never loops back (srcs equal → unchanged).
- */
-export function leadAfterImageError(
-  lead: { src: string; alt: string },
-  failedSrc: string | null,
-  fallback: { src: string; alt: string }
-): { src: string; alt: string } {
-  return failedSrc !== null && lead.src === failedSrc && lead.src !== fallback.src
-    ? fallback
-    : lead;
+export type ResolvedHomeReel =
+  | { mode: 'static'; lead: HomeReelHeroImage }
+  | { mode: 'rotating'; frames: readonly HomeReelHeroImage[] };
+
+export function resolveHomeReel(
+  reel: HomeReel | null,
+  fallback: HomeReelHeroImage
+): ResolvedHomeReel {
+  const frames = (reel?.frames ?? []).map((frame) => ({
+    id: frame.id,
+    src: frame.photoUrl,
+    alt: frame.title ?? GALLERY_ALT_FALLBACK,
+  }));
+  if (reel?.rotationEnabled && frames.length >= 2) {
+    return { mode: 'rotating', frames };
+  }
+  return { mode: 'static', lead: frames[0] ?? fallback };
 }
