@@ -1,12 +1,15 @@
-// The Home Reel card (#381 slice 2): the independent curatorial card in
-// Settings → Site, a SIBLING of <SiteTab /> with its own read, draft, and
-// Save: neither Save touches the other, and nothing publishes until this
-// card's Save succeeds. The draft is the whole Save payload (rotation
-// toggle + 0–5 ordered Gallery picks). Rows drag by a dedicated grip (or
-// the Move up/down buttons) over one local order; hidden retained picks
-// keep their numbered slots, are never the Lead, and return automatically
-// if public again. Only currently public Gallery photos can be newly
-// picked; the Lead is the first eligible draft frame.
+// The Home Reel card (#381 slice 2, reel-only uploads #382): the
+// independent curatorial card in Settings → Site, a SIBLING of <SiteTab />
+// with its own read, draft, and Save: neither Save touches the other, and
+// nothing publishes until this card's Save succeeds — an upload is staged
+// only (its row rides the draft by staging key) until Save promotes it.
+// The draft is the whole Save payload (rotation toggle + 0–5 ordered
+// frames: Gallery picks, retained reel-only frames, fresh uploads). Rows
+// drag by a dedicated grip (or the Move up/down buttons) over one local
+// order; hidden retained Gallery picks keep their numbered slots, are
+// never the Lead, and return automatically if public again. Only
+// currently public Gallery photos can be newly picked; the Lead is the
+// first eligible draft frame.
 import {
   closestCenter,
   DndContext,
@@ -23,12 +26,19 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import type { GalleryPhoto, SaveHomeReelInput } from '@sevendays/types';
+import type {
+  GalleryPhoto,
+  HomeReelSaveFrame,
+  MediaPresignRequest,
+  SaveHomeReelInput,
+} from '@sevendays/types';
 import { isGalleryPhotoPublic } from '@sevendays/types';
 import { Badge } from '@sevendays/ui/components/badge';
 import { Button } from '@sevendays/ui/components/button';
 import { Card, CardContent } from '@sevendays/ui/components/card';
 import { Checkbox } from '@sevendays/ui/components/checkbox';
+import { Input } from '@sevendays/ui/components/input';
+import { Label } from '@sevendays/ui/components/label';
 import { Skeleton } from '@sevendays/ui/components/skeleton';
 import { toast } from '@sevendays/ui/components/sonner';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -36,12 +46,14 @@ import { Check, ChevronDown, ChevronUp, GripVertical, ImageIcon, X } from 'lucid
 import type { ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { PendingSpinner, QUERY_ERROR_LINE, QueryErrorState } from '#/components/cms/shared';
-import { saveAdminHomeReel } from '#/lib/admin.functions';
+import { presignAdminCoverUpload, saveAdminHomeReel } from '#/lib/admin.functions';
 import { adminGalleryQueries, adminHomeReelQuery } from '#/lib/cms-queries';
+import { type CoverUploadStatus, uploadCover } from '#/lib/cover-upload';
 import { thumbUrl } from '#/lib/gallery-thumbs';
 import {
   draftFromReel,
   firstEligibleReelPick,
+  homeReelFrameRowId,
   type HomeReelDraft,
   isHomeReelDraftDirty,
   reorderHomeReelDraft,
@@ -54,6 +66,11 @@ import {
 } from '#/lib/site-settings-state';
 
 const BUILT_IN_TITLE = 'Built-in studio photo';
+const CLEANUP_WARNING = 'The reel was updated, but photo cleanup couldn’t be confirmed.';
+const REMOVAL_WARNING =
+  'If you save this removal, you’ll need to upload this photo again to add it back to the reel.';
+
+type PendingUpload = { id: string; alt: string; status: CoverUploadStatus };
 const BUILT_IN_CATEGORY = "The studio's own photo";
 const MAX_FRAMES = 5;
 
@@ -148,7 +165,7 @@ export function HomeReelCard() {
   // and is never overwritten by a refetch.
   const [draft, setDraft] = useState<HomeReelDraft>({
     rotationEnabled: false,
-    galleryPhotoIds: [],
+    frames: [],
   });
   const [isSeeded, setIsSeeded] = useState(false);
   const [prevSaved, setPrevSaved] = useState<HomeReelDraft | null>(null);
@@ -166,6 +183,41 @@ export function HomeReelCard() {
   }
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  // Transient upload state (#382): pending rows reserve a slot and block
+  // Save; bound staging previews are display-only (the draft carries the
+  // staging key, never the preview). Neither rides the Save payload
+  // beyond the frame it becomes.
+  const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
+  const [uploadAlt, setUploadAlt] = useState('');
+  const [boundPreviews, setBoundPreviews] = useState<Record<string, string>>({});
+  const boundPreviewsRef = useRef<Record<string, string>>({});
+  const [cleanupWarning, setCleanupWarning] = useState(false);
+  const uploadFileRef = useRef<HTMLInputElement | null>(null);
+
+  const revokeAllBoundPreviews = () => {
+    for (const url of Object.values(boundPreviewsRef.current)) {
+      URL.revokeObjectURL(url);
+    }
+    boundPreviewsRef.current = {};
+    setBoundPreviews({});
+  };
+  const revokeBoundPreview = (stagingKey: string) => {
+    const url = boundPreviewsRef.current[stagingKey];
+    if (url) {
+      URL.revokeObjectURL(url);
+      const next = { ...boundPreviewsRef.current };
+      delete next[stagingKey];
+      boundPreviewsRef.current = next;
+      setBoundPreviews(next);
+    }
+  };
+  useEffect(() => {
+    return () => {
+      for (const url of Object.values(boundPreviewsRef.current)) {
+        URL.revokeObjectURL(url);
+      }
+    };
+  }, []);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
@@ -208,18 +260,30 @@ export function HomeReelCard() {
     mutationFn: (payload: SaveHomeReelInput) => saveAdminHomeReel({ data: payload }),
     onSuccess: async (result) => {
       if (result.ok) {
-        toast.success('Saved.');
+        // Both committed outcomes reseed from the returned snapshot; only
+        // `complete` earns the normal confirmation — `unconfirmed` shows
+        // the cleanup warning instead and is never resubmitted.
+        const { photoCleanup, ...reelData } = result.data;
+        if (photoCleanup === 'complete') {
+          toast.success('Saved.');
+        } else {
+          toast.warning(CLEANUP_WARNING);
+        }
+        setCleanupWarning(photoCleanup === 'unconfirmed');
         // Cancel any outstanding reel read BEFORE installing the Save
         // response, so an older in-flight GET cannot overwrite it.
         await queryClient.cancelQueries({ queryKey: adminHomeReelQuery.all().queryKey });
-        queryClient.setQueryData(adminHomeReelQuery.all().queryKey, result.data);
+        queryClient.setQueryData(adminHomeReelQuery.all().queryKey, reelData);
         // Reseed the draft from the refreshed read; the committed snapshot
         // moves only here, on success.
-        const next = draftFromReel(result.data);
+        const next = draftFromReel(reelData);
         setDraft(next);
         setPrevSaved(next);
         setIsSeeded(true);
         setFieldErrors({});
+        setPendingUploads([]);
+        setUploadAlt('');
+        revokeAllBoundPreviews();
       } else {
         // Failure preserves the draft and the committed snapshot alike.
         setFieldErrors(fieldErrorsFromDetails(result.details));
@@ -263,8 +327,16 @@ export function HomeReelCard() {
   const allPhotos = photos ?? [];
   const eligible = allPhotos.filter(isGalleryPhotoPublic);
   const photoById = new Map(allPhotos.map((photo) => [photo.id, photo]));
+  const allSavedFrames = reel?.frames ?? [];
   const savedFrameByGalleryId = new Map(
-    (reel?.frames ?? []).map((frame) => [frame.galleryPhotoId, frame])
+    allSavedFrames.flatMap((frame) =>
+      frame.source === 'gallery' ? [[frame.galleryPhotoId, frame] as const] : []
+    )
+  );
+  const savedReelOnlyById = new Map(
+    allSavedFrames.flatMap((frame) =>
+      frame.source === 'reel-only' ? [[frame.id, frame] as const] : []
+    )
   );
   // Current public-ness from the Gallery read; a photo the Gallery list no
   // longer carries falls back to its saved staff frame for display/lead.
@@ -278,28 +350,73 @@ export function HomeReelCard() {
 
   const dirty = isHomeReelDraftDirty(draft, savedDraft);
   const saving = save.isPending;
-  const leadId = firstEligibleReelPick(draft, allPhotos);
-  const eligibleInDraft = draft.galleryPhotoIds.filter(isCurrentlyPublic).length;
+  const draftGalleryIds = draft.frames.flatMap((f) =>
+    f.source === 'gallery' ? [f.galleryPhotoId] : []
+  );
+  const savedGalleryIds = savedDraft.frames.flatMap((f) =>
+    f.source === 'gallery' ? [f.galleryPhotoId] : []
+  );
+  // Pending uploads reserve a slot: the shared five-slot count covers
+  // publishable frames plus in-flight uploads alike.
+  const slotsUsed = draft.frames.length + pendingUploads.length;
+  const leadRowId = firstEligibleReelPick(draft, allPhotos);
+  const leadDraftFrame = leadRowId
+    ? draft.frames.find((f) => homeReelFrameRowId(f) === leadRowId)
+    : undefined;
+  const eligibleInDraft = draft.frames.filter(
+    (f) => f.source !== 'gallery' || isCurrentlyPublic(f.galleryPhotoId)
+  ).length;
   // A NEWLY added pick that stopped being public blocks this draft; an
   // already-saved retained (hidden) row never blocks retaining it. The
   // API remains the final authority either way.
-  const blockerIds = draft.galleryPhotoIds.filter(
-    (id) => !savedDraft.galleryPhotoIds.includes(id) && !isCurrentlyPublic(id)
+  const blockerIds = draftGalleryIds.filter(
+    (id) => !savedGalleryIds.includes(id) && !isCurrentlyPublic(id)
   );
   const hasBlocker = blockerIds.length > 0;
-  const atCap = draft.galleryPhotoIds.length >= MAX_FRAMES;
-  const draftPosition = new Map(draft.galleryPhotoIds.map((id, index) => [id, index + 1]));
+  const hasBlankAlt = draft.frames.some((f) => f.source !== 'gallery' && !f.alt.trim());
+  const atCap = slotsUsed >= MAX_FRAMES;
+  const draftPosition = new Map(
+    draft.frames.flatMap((f, index) =>
+      f.source === 'gallery' ? [[f.galleryPhotoId, index + 1] as const] : []
+    )
+  );
+  const draftReelOnlyIds = new Set(
+    draft.frames.flatMap((f) => (f.source === 'reel-only' ? [f.frameId] : []))
+  );
+  const removedReelOnly = savedDraft.frames.flatMap((f, index) =>
+    f.source === 'reel-only' && !draftReelOnlyIds.has(f.frameId)
+      ? [{ frameId: f.frameId, alt: f.alt, savedIndex: index }]
+      : []
+  );
 
-  const leadPhoto = leadId ? photoById.get(leadId) : undefined;
-  const leadFrame = leadId ? savedFrameByGalleryId.get(leadId) : undefined;
-  const leadSrc = leadPhoto?.photoUrl ?? leadFrame?.photoUrl ?? null;
-  const leadTitle = leadId ? reelTitle(leadPhoto?.title ?? leadFrame?.title) : BUILT_IN_TITLE;
-  const leadCategory = leadPhoto ? categoryName(leadPhoto) : BUILT_IN_CATEGORY;
+  const leadGalleryId = leadDraftFrame?.source === 'gallery' ? leadDraftFrame.galleryPhotoId : null;
+  const leadPhoto = leadGalleryId ? photoById.get(leadGalleryId) : undefined;
+  const leadSavedGallery = leadGalleryId ? savedFrameByGalleryId.get(leadGalleryId) : undefined;
+  const leadSrc =
+    leadDraftFrame?.source === 'gallery'
+      ? (leadPhoto?.photoUrl ?? leadSavedGallery?.photoUrl ?? null)
+      : leadDraftFrame?.source === 'reel-only'
+        ? (savedReelOnlyById.get(leadDraftFrame.frameId)?.photoUrl ?? null)
+        : leadDraftFrame?.source === 'reel-upload'
+          ? (boundPreviews[leadDraftFrame.stagingKey] ?? null)
+          : null;
+  const leadTitle = leadDraftFrame
+    ? leadDraftFrame.source === 'gallery'
+      ? reelTitle(leadPhoto?.title ?? leadSavedGallery?.title)
+      : leadDraftFrame.alt
+    : BUILT_IN_TITLE;
+  const leadCategory = leadPhoto
+    ? categoryName(leadPhoto)
+    : leadDraftFrame?.source === 'reel-only'
+      ? 'Reel photo'
+      : leadDraftFrame?.source === 'reel-upload'
+        ? 'New reel upload'
+        : BUILT_IN_CATEGORY;
   const leadEyebrow = hasBlocker
     ? 'Draft: a new pick cannot publish'
     : dirty
       ? 'Would lead after Save'
-      : leadId
+      : leadDraftFrame
         ? 'Leading now'
         : 'Built-in photo';
 
@@ -316,11 +433,13 @@ export function HomeReelCard() {
   const updateDraft = (next: HomeReelDraft) => {
     setDraft(next);
     setFieldErrors({});
+    setCleanupWarning(false);
   };
 
   const moveBy = (id: string, delta: number) => {
-    const index = draft.galleryPhotoIds.indexOf(id);
-    const target = draft.galleryPhotoIds[index + delta];
+    const rowIds = draft.frames.map(homeReelFrameRowId);
+    const index = rowIds.indexOf(id);
+    const target = rowIds[index + delta];
     if (index < 0 || target === undefined) {
       return;
     }
@@ -334,7 +453,7 @@ export function HomeReelCard() {
           ? newIndex === 0
             ? 'down'
             : 'up'
-          : newIndex === draft.galleryPhotoIds.length - 1
+          : newIndex === draft.frames.length - 1
             ? 'up'
             : 'down',
     };
@@ -342,10 +461,108 @@ export function HomeReelCard() {
   };
 
   const removeRow = (id: string, index: number) => {
-    const remaining = draft.galleryPhotoIds.filter((candidate) => candidate !== id);
-    const targetId = remaining[index] ?? remaining[index - 1];
-    pendingFocusRef.current = targetId ? { rowId: targetId, target: 'grip' } : { heading: true };
-    updateDraft({ ...draft, galleryPhotoIds: remaining });
+    const removed = draft.frames.find((f) => homeReelFrameRowId(f) === id);
+    if (removed?.source === 'reel-upload') {
+      revokeBoundPreview(removed.stagingKey);
+    }
+    const remaining = draft.frames.filter((f) => homeReelFrameRowId(f) !== id);
+    const target = remaining[index] ?? remaining[index - 1];
+    pendingFocusRef.current = target
+      ? { rowId: homeReelFrameRowId(target), target: 'grip' }
+      : { heading: true };
+    updateDraft({ ...draft, frames: remaining });
+  };
+
+  const updateFrameAlt = (index: number, alt: string) => {
+    updateDraft({
+      ...draft,
+      frames: draft.frames.map((f, i) =>
+        i === index && f.source !== 'gallery' ? { ...f, alt } : f
+      ),
+    });
+  };
+
+  // Undo a draft-only removal of a published reel-only frame: it returns
+  // at its saved position with its saved alt, and never past the cap.
+  const undoReelOnlyRemoval = (frameId: string, savedIndex: number) => {
+    if (slotsUsed >= MAX_FRAMES) {
+      return;
+    }
+    const saved = savedDraft.frames.find((f) => f.source === 'reel-only' && f.frameId === frameId);
+    if (saved?.source !== 'reel-only') {
+      return;
+    }
+    const frames = [...draft.frames];
+    frames.splice(Math.min(savedIndex, frames.length), 0, {
+      source: 'reel-only',
+      frameId,
+      alt: saved.alt,
+    });
+    updateDraft({ ...draft, frames });
+  };
+
+  // --- The upload loop (#382): presign → XHR PUT → bound draft frame ---
+  // The staged row is NOT published by the upload; it rides the next Save
+  // (the only publication point) as a reel-upload frame.
+
+  const presignReelUpload = async (req: MediaPresignRequest) => {
+    const result = await presignAdminCoverUpload({ data: req });
+    if (!result.ok) {
+      throw new Error(result.message);
+    }
+    return result.data;
+  };
+
+  const handlePendingStatus = (id: string, alt: string, next: CoverUploadStatus) => {
+    if (next.phase === 'bound') {
+      boundPreviewsRef.current = {
+        ...boundPreviewsRef.current,
+        [next.stagingKey]: next.previewUrl,
+      };
+      setBoundPreviews(boundPreviewsRef.current);
+      setPendingUploads((prev) => prev.filter((pending) => pending.id !== id));
+      setDraft((prev) => {
+        if (prev.frames.length >= MAX_FRAMES) {
+          return prev;
+        }
+        const frame: HomeReelSaveFrame = {
+          source: 'reel-upload',
+          stagingKey: next.stagingKey,
+          alt: alt.trim(),
+        };
+        return { ...prev, frames: [...prev.frames, frame] };
+      });
+      setFieldErrors({});
+      return;
+    }
+    setPendingUploads((prev) =>
+      prev.map((pending) => (pending.id === id ? { ...pending, status: next } : pending))
+    );
+  };
+
+  const startReelUpload = async (file: File) => {
+    const alt = uploadAlt.trim();
+    if (!alt || slotsUsed >= MAX_FRAMES) {
+      return;
+    }
+    const id = crypto.randomUUID();
+    setPendingUploads((prev) => [...prev, { id, alt, status: { phase: 'presigning' } }]);
+    setUploadAlt('');
+    try {
+      await uploadCover(
+        file,
+        presignReelUpload,
+        (status) => handlePendingStatus(id, alt, status),
+        'home-reel-photo'
+      );
+    } catch {
+      // The failed status already landed on the pending row (with a
+      // remove/abandon control); nothing further to surface here.
+    }
+  };
+
+  const removePendingUpload = (id: string) => {
+    setPendingUploads((prev) => prev.filter((pending) => pending.id !== id));
   };
 
   const onDragEnd = (event: DragEndEvent) => {
@@ -370,7 +587,7 @@ export function HomeReelCard() {
             {headerBadge}
           </Badge>
           <span className='text-muted-foreground text-xs'>
-            {draft.galleryPhotoIds.length} of {MAX_FRAMES}
+            {slotsUsed} of {MAX_FRAMES}
           </span>
         </div>
         <p className='mt-1.5 max-w-xl text-[13px] text-muted-foreground'>
@@ -404,7 +621,7 @@ export function HomeReelCard() {
                 dirty ? '' : 'bg-black/55 text-white backdrop-blur-sm'
               }`}
             >
-              {leadId ? 'Lead' : 'Built-in'}
+              {leadRowId ? 'Lead' : 'Built-in'}
             </Badge>
           </div>
           <div className='min-w-0 flex-1 pt-0.5'>
@@ -424,7 +641,7 @@ export function HomeReelCard() {
                 </>
               ) : dirty ? (
                 <>Draft change: nothing publishes until you Save.</>
-              ) : leadId ? (
+              ) : leadDraftFrame ? (
                 <>
                   “{leadTitle}” is the first eligible frame and leads the homepage on both editions.
                 </>
@@ -463,40 +680,59 @@ export function HomeReelCard() {
               Reel order
             </h3>
             <p className='min-w-0 text-muted-foreground text-xs'>
-              {draft.galleryPhotoIds.length} of {MAX_FRAMES} frames
+              {slotsUsed} of {MAX_FRAMES} frames
               {atCap ? ' · remove a frame to free a slot' : ''}
             </p>
           </div>
 
-          {draft.galleryPhotoIds.length === 0 ? (
+          {draft.frames.length === 0 && pendingUploads.length === 0 ? (
             <p className='mt-3 text-[13px] text-muted-foreground'>
-              No frames yet. Add public Gallery photos below; until then the built-in photo leads.
+              No frames yet. Choose public Gallery photos or upload one below; until then the
+              built-in photo leads.
             </p>
           ) : (
             <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
-              <SortableContext items={draft.galleryPhotoIds} strategy={verticalListSortingStrategy}>
+              <SortableContext
+                items={draft.frames.map(homeReelFrameRowId)}
+                strategy={verticalListSortingStrategy}
+              >
                 <div className='mt-2 divide-y divide-border rounded-xl ring-1 ring-foreground/10'>
-                  {draft.galleryPhotoIds.map((id, index) => {
-                    const photo = photoById.get(id);
-                    const frame = savedFrameByGalleryId.get(id);
-                    const title = reelTitle(photo?.title ?? frame?.title);
-                    const src = photo ? thumbUrl(photo) : (frame?.photoUrl ?? null);
-                    const isPublic = isCurrentlyPublic(id);
-                    const isLead = id === leadId;
-                    const isSaved = savedDraft.galleryPhotoIds.includes(id);
-                    const isBlocker = blockerIds.includes(id);
+                  {draft.frames.map((frame, index) => {
+                    const rowId = homeReelFrameRowId(frame);
+                    const isGalleryFrame = frame.source === 'gallery';
+                    const galleryId = isGalleryFrame ? frame.galleryPhotoId : null;
+                    const photo = galleryId ? photoById.get(galleryId) : undefined;
+                    const savedGalleryFrame = galleryId
+                      ? savedFrameByGalleryId.get(galleryId)
+                      : undefined;
+                    const title = isGalleryFrame
+                      ? reelTitle(photo?.title ?? savedGalleryFrame?.title)
+                      : frame.alt;
+                    const src = isGalleryFrame
+                      ? photo
+                        ? thumbUrl(photo)
+                        : (savedGalleryFrame?.photoUrl ?? null)
+                      : frame.source === 'reel-only'
+                        ? (savedReelOnlyById.get(frame.frameId)?.photoUrl ?? null)
+                        : (boundPreviews[frame.stagingKey] ?? null);
+                    const isPublic = isGalleryFrame ? isCurrentlyPublic(galleryId ?? '') : true;
+                    const isLead = rowId === leadRowId;
+                    const isSaved = isGalleryFrame
+                      ? savedGalleryIds.includes(galleryId ?? '')
+                      : frame.source === 'reel-only';
+                    const isBlocker = isGalleryFrame && blockerIds.includes(galleryId ?? '');
                     const atTop = index === 0;
-                    const atBottom = index === draft.galleryPhotoIds.length - 1;
+                    const atBottom = index === draft.frames.length - 1;
                     return (
                       <SortableReelRow
-                        key={id}
-                        id={id}
+                        key={rowId}
+                        id={rowId}
                         disabled={saving}
                         dragLabel={`Drag to reorder ${title}`}
                       >
                         <span className='mt-0.5 w-5 shrink-0 text-center font-semibold text-muted-foreground text-xs tabular-nums'>
                           {index + 1}
-                          <span className='sr-only'> of {draft.galleryPhotoIds.length}</span>
+                          <span className='sr-only'> of {draft.frames.length}</span>
                         </span>
                         <span className='relative block aspect-[4/3] w-16 shrink-0 overflow-hidden rounded-[8px] bg-muted ring-1 ring-foreground/10'>
                           {src ? (
@@ -522,10 +758,21 @@ export function HomeReelCard() {
                               {title}
                             </span>
                             {isLead ? <Badge>Lead</Badge> : null}
+                            {!isGalleryFrame ? (
+                              <Badge variant='secondary'>
+                                {frame.source === 'reel-upload' ? 'New' : 'Reel photo'}
+                              </Badge>
+                            ) : null}
                             {!isPublic ? <Badge variant='secondary'>Not public</Badge> : null}
                           </div>
                           <p className='truncate text-[11px] text-muted-foreground'>
-                            {photo ? categoryName(photo) : 'Gallery'}
+                            {isGalleryFrame
+                              ? photo
+                                ? categoryName(photo)
+                                : 'Gallery'
+                              : frame.source === 'reel-only'
+                                ? 'Reel photo'
+                                : 'New upload — not published until Save'}
                           </p>
                           {!isPublic ? (
                             <p className='mt-0.5 text-[11px] text-muted-foreground'>
@@ -536,6 +783,26 @@ export function HomeReelCard() {
                                   : 'Not public: keeps its numbered slot.'}
                             </p>
                           ) : null}
+                          {!isGalleryFrame ? (
+                            <div className='mt-1.5 max-w-xs'>
+                              <Label htmlFor={`reelAlt-${index}`} className='sr-only'>
+                                Alt description
+                              </Label>
+                              <Input
+                                id={`reelAlt-${index}`}
+                                value={frame.alt}
+                                disabled={saving}
+                                placeholder='Alt description'
+                                className='h-8 text-xs'
+                                onChange={(event) => updateFrameAlt(index, event.target.value)}
+                              />
+                              {!frame.alt.trim() ? (
+                                <p className='mt-1 text-[11px] text-destructive'>
+                                  Alt description is required.
+                                </p>
+                              ) : null}
+                            </div>
+                          ) : null}
                         </div>
                         <div className='flex shrink-0 items-center gap-0.5'>
                           <Button
@@ -545,7 +812,7 @@ export function HomeReelCard() {
                             disabled={saving || atTop}
                             data-focus-target='up'
                             aria-label={`Move ${title} up`}
-                            onClick={() => moveBy(id, -1)}
+                            onClick={() => moveBy(rowId, -1)}
                           >
                             <ChevronUp aria-hidden='true' />
                           </Button>
@@ -556,7 +823,7 @@ export function HomeReelCard() {
                             disabled={saving || atBottom}
                             data-focus-target='down'
                             aria-label={`Move ${title} down`}
-                            onClick={() => moveBy(id, 1)}
+                            onClick={() => moveBy(rowId, 1)}
                           >
                             <ChevronDown aria-hidden='true' />
                           </Button>
@@ -567,12 +834,66 @@ export function HomeReelCard() {
                             disabled={saving}
                             data-focus-target='remove'
                             aria-label={`Remove ${title} from the reel`}
-                            onClick={() => removeRow(id, index)}
+                            onClick={() => removeRow(rowId, index)}
                           >
                             <X aria-hidden='true' />
                           </Button>
                         </div>
                       </SortableReelRow>
+                    );
+                  })}
+                  {pendingUploads.map((pending) => {
+                    const status = pending.status;
+                    const statusLine =
+                      status.phase === 'presigning'
+                        ? 'Starting upload…'
+                        : status.phase === 'uploading'
+                          ? `Uploading… ${status.total > 0 ? Math.round((status.sent / status.total) * 100) : 0}%`
+                          : status.phase === 'failed'
+                            ? status.message
+                            : 'Preparing…';
+                    return (
+                      <div
+                        key={pending.id}
+                        className='flex min-w-0 items-start gap-1.5 px-1.5 py-2'
+                      >
+                        <span className='mt-0.5 w-5 shrink-0' aria-hidden='true' />
+                        <span className='grid aspect-[4/3] w-16 shrink-0 place-items-center overflow-hidden rounded-[8px] bg-muted text-muted-foreground ring-1 ring-foreground/10'>
+                          <ImageIcon className='size-5' aria-hidden='true' />
+                        </span>
+                        <div className='min-w-0 flex-1'>
+                          <div className='flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'>
+                            <span className='min-w-0 truncate font-medium text-[13px]'>
+                              {pending.alt}
+                            </span>
+                            <Badge variant='secondary'>Uploading</Badge>
+                          </div>
+                          <p
+                            className={`truncate text-[11px] ${
+                              status.phase === 'failed'
+                                ? 'text-destructive'
+                                : 'text-muted-foreground'
+                            }`}
+                            role={status.phase === 'failed' ? 'alert' : undefined}
+                          >
+                            {statusLine}
+                          </p>
+                        </div>
+                        {status.phase === 'failed' ? (
+                          <div className='flex shrink-0 items-center gap-0.5'>
+                            <Button
+                              variant='ghost'
+                              size='icon-sm'
+                              type='button'
+                              disabled={saving}
+                              aria-label={`Remove upload ${pending.alt}`}
+                              onClick={() => removePendingUpload(pending.id)}
+                            >
+                              <X aria-hidden='true' />
+                            </Button>
+                          </div>
+                        ) : null}
+                      </div>
                     );
                   })}
                 </div>
@@ -581,9 +902,31 @@ export function HomeReelCard() {
           )}
         </div>
 
+        {removedReelOnly.length > 0 ? (
+          <div className='mt-3 flex flex-col gap-2'>
+            {removedReelOnly.map((removed) => (
+              <div
+                key={removed.frameId}
+                className='flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-lg px-3 py-2 ring-1 ring-foreground/10'
+              >
+                <p className='min-w-0 text-[13px]'>{REMOVAL_WARNING}</p>
+                <Button
+                  variant='ghost'
+                  size='sm'
+                  type='button'
+                  disabled={saving || atCap}
+                  onClick={() => undoReelOnlyRemoval(removed.frameId, removed.savedIndex)}
+                >
+                  Undo removal
+                </Button>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
         <div className='mt-[18px] min-w-0 border-border border-t pt-4'>
           <div className='flex min-w-0 flex-col items-start gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3'>
-            <h3 className='font-semibold text-[13px]'>Add from Gallery</h3>
+            <h3 className='font-semibold text-[13px]'>Choose from Gallery</h3>
             <p className='min-w-0 text-muted-foreground text-xs'>
               Public photos only{atCap ? ' · reel is full (5 of 5)' : ''}
             </p>
@@ -612,12 +955,12 @@ export function HomeReelCard() {
                     }`}
                     disabled={saving || inDraft || atCap}
                     onClick={() => {
-                      if (inDraft || draft.galleryPhotoIds.length >= MAX_FRAMES) {
+                      if (inDraft || slotsUsed >= MAX_FRAMES) {
                         return;
                       }
                       updateDraft({
                         ...draft,
-                        galleryPhotoIds: [...draft.galleryPhotoIds, photo.id],
+                        frames: [...draft.frames, { source: 'gallery', galleryPhotoId: photo.id }],
                       });
                     }}
                     className='block w-full min-w-0 text-left disabled:cursor-not-allowed'
@@ -664,14 +1007,88 @@ export function HomeReelCard() {
           </div>
         </div>
 
+        <div className='mt-[18px] min-w-0 border-border border-t pt-4'>
+          <div className='flex min-w-0 flex-col items-start gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3'>
+            <h3 className='font-semibold text-[13px]'>Upload to Reel</h3>
+            <p className='min-w-0 text-muted-foreground text-xs'>
+              {atCap
+                ? 'Reel is full (5 of 5)'
+                : `${MAX_FRAMES - slotsUsed} slot${MAX_FRAMES - slotsUsed === 1 ? '' : 's'} available`}
+            </p>
+          </div>
+          <p className='mt-1.5 max-w-xl text-[13px] text-muted-foreground'>
+            Upload a photo that lives only in the reel (it never joins the Gallery). Alt description
+            is required, and nothing publishes until you Save.
+          </p>
+          <div className='mt-3 flex min-w-0 flex-wrap items-end gap-3'>
+            <div className='min-w-0'>
+              <Label htmlFor='reelUploadAlt' className='text-[13px]'>
+                Alt description
+              </Label>
+              <Input
+                id='reelUploadAlt'
+                value={uploadAlt}
+                disabled={saving}
+                placeholder='Describe this photo'
+                className='mt-1 w-64 max-w-full'
+                onChange={(event) => setUploadAlt(event.target.value)}
+              />
+            </div>
+            <Button
+              type='button'
+              disabled={saving || atCap || uploadAlt.trim() === ''}
+              onClick={() => uploadFileRef.current?.click()}
+            >
+              Upload to Reel
+            </Button>
+            <input
+              ref={uploadFileRef}
+              type='file'
+              accept='image/jpeg'
+              className='sr-only'
+              aria-label='Choose a photo to upload to the reel'
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (file) {
+                  void startReelUpload(file);
+                }
+              }}
+            />
+          </div>
+          {uploadAlt.trim() === '' ? (
+            <p className='mt-2 text-xs text-muted-foreground'>
+              Alt description is required before uploading.
+            </p>
+          ) : null}
+          {atCap ? (
+            <p className='mt-2 text-xs text-muted-foreground'>Remove a frame to free a slot.</p>
+          ) : null}
+        </div>
+
+        {pendingUploads.length > 0 ? (
+          <p className='mt-3 text-xs text-muted-foreground'>
+            An upload is in progress — Save unlocks when it is ready or removed.
+          </p>
+        ) : null}
+        {hasBlankAlt ? (
+          <p role='alert' className='mt-3 text-destructive text-xs'>
+            Alt description is required for every reel photo.
+          </p>
+        ) : null}
+        {cleanupWarning ? (
+          <p role='alert' className='mt-3 text-[13px]'>
+            {CLEANUP_WARNING}
+          </p>
+        ) : null}
         {hasBlocker ? (
           <p role='alert' className='mt-3 text-destructive text-xs'>
             A newly added pick is no longer public. Remove it before saving.
           </p>
         ) : null}
-        {fieldErrors.galleryPhotoIds ? (
+        {fieldErrors.frames ? (
           <p role='alert' className='mt-3 text-destructive text-xs'>
-            {fieldErrors.galleryPhotoIds}
+            {fieldErrors.frames}
           </p>
         ) : null}
         {fieldErrors.rotationEnabled ? (
@@ -689,7 +1106,7 @@ export function HomeReelCard() {
           <div className='flex shrink-0 items-center justify-end gap-2'>
             <Button
               type='button'
-              disabled={!dirty || saving || hasBlocker}
+              disabled={!dirty || saving || hasBlocker || hasBlankAlt || pendingUploads.length > 0}
               aria-busy={saving}
               onClick={() => {
                 setFieldErrors({});

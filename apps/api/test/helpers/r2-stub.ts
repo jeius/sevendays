@@ -5,7 +5,13 @@
 // against the recorded calls, so promote/delete semantics are pinned
 // without a mock's looseness.
 export function stubCommitBucket(
-  initial: Record<string, { size: number; contentType: string }> = {}
+  initial: Record<string, { size: number; contentType: string }> = {},
+  options: {
+    /** Return true for a key whose delete must reject (retirement-failure pin, #382). */
+    failDelete?: (key: string) => boolean;
+    /** Awaited inside every delete, before the failure check (commit-visibility hook, #382). */
+    onDelete?: (key: string) => void | Promise<void>;
+  } = {}
 ) {
   const objects = new Map(
     Object.entries(initial).map(([key, meta]) => [key, { ...meta, deleted: false }])
@@ -36,6 +42,12 @@ export function stubCommitBucket(
     async delete(keys: string | string[]) {
       for (const key of [keys].flat()) {
         deleteCalls.push(key);
+        await options.onDelete?.(key);
+        if (options.failDelete?.(key)) {
+          // The key rides the message on purpose: the sanitized-log pin
+          // asserts it never reaches a log line.
+          throw new Error(`forced delete failure for ${key}`);
+        }
         const existing = objects.get(key);
         if (existing) objects.set(key, { ...existing, deleted: true });
       }

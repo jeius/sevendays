@@ -1,20 +1,32 @@
 import type { Database } from '@sevendays/db';
 import { galleryPhotos, homeReelFrames, homeReelSettings } from '@sevendays/db';
-import type { AdminHomeReel, HomeReel, SaveHomeReelInput } from '@sevendays/types';
+import type {
+  AdminHomeReel,
+  AdminHomeReelSaveResult,
+  HomeReel,
+  HomeReelSaveFrame,
+  SaveHomeReelInput,
+} from '@sevendays/types';
 import { isGalleryPhotoPublic } from '@sevendays/types';
-import { asc, eq, sql } from 'drizzle-orm';
+import { asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { Env } from '../env.js';
-import { type AdminCreateResult, type AdminDetail, AdminSaveError } from './admin-shared.js';
+import { logMediaFailure } from '../observability/events.js';
+import type { RequestLogger } from '../observability/logger.js';
+import { type AdminDetail, type AdminWriteFailure, AdminSaveError } from './admin-shared.js';
 import { type AuditActor, type AuditTx, writeAuditRow } from './audit.js';
 import { publicGalleryPhotoFilter } from './gallery.js';
-import { resolveMediaUrl } from './media.js';
+import { commitUpload, resolveMediaUrl } from './media.js';
 
-// The homepage reel seam (#380/#381): its own ordered collection of Gallery
-// picks plus the reel-owned rotation toggle, read fresh from live Gallery
-// eligibility. The save carries the whole ordered list and the toggle in
-// one audited transaction.
+// The homepage reel seam (#380/#381, reel-only uploads #382): its own
+// ordered collection mixing Gallery picks and reel-owned uploads, plus
+// the reel-owned rotation toggle, read fresh from live Gallery
+// eligibility (reel-only frames are always eligible — they publish
+// exactly as saved). The save carries the whole ordered list and the
+// toggle in one audited transaction; it is the ONLY publication point
+// for an upload (staging objects promoted by the Save become the frame's
+// immutable home-reel/ object).
 
-type ReelEnv = Pick<Env, 'MEDIA_PUBLIC_BASE_URL'>;
+type ReelEnv = Pick<Env, 'MEDIA_PUBLIC_BASE_URL' | 'MEDIA_BUCKET'>;
 type ReelExecutor = Database | AuditTx;
 
 async function readReel(
@@ -22,31 +34,39 @@ async function readReel(
   env: ReelEnv,
   publicOnly: boolean
 ): Promise<AdminHomeReel> {
-  // One statement: FULL JOIN the singleton to the Gallery-joined frame
-  // subquery (eligibility filtered INSIDE the public subquery). A missing
+  // One statement: FULL JOIN the singleton to the frame subquery
+  // (eligibility filtered INSIDE the public subquery: reel-only rows
+  // always pass, Gallery rows only while currently public). A missing
   // settings row keeps legacy frames at Off; a settings-only row (no
-  // eligible frames) supplies the toggle with a null frame.
+  // eligible frames) supplies the toggle with a null frame. The Gallery
+  // side is a LEFT JOIN so reel-only rows (no Gallery FK) read through.
   const frameQuery = exec
     .select({
       id: homeReelFrames.id,
       position: homeReelFrames.position,
       galleryPhotoId: homeReelFrames.galleryPhotoId,
+      reelPhotoKey: homeReelFrames.reelPhotoKey,
+      reelPhotoAlt: homeReelFrames.reelPhotoAlt,
       r2Key: galleryPhotos.r2Key,
       title: galleryPhotos.title,
       isActive: galleryPhotos.isActive,
       categoryId: galleryPhotos.categoryId,
     })
     .from(homeReelFrames)
-    .innerJoin(galleryPhotos, eq(homeReelFrames.galleryPhotoId, galleryPhotos.id));
-  const framed = (publicOnly ? frameQuery.where(publicGalleryPhotoFilter()) : frameQuery).as(
-    'home_reel_frames_joined'
-  );
+    .leftJoin(galleryPhotos, eq(homeReelFrames.galleryPhotoId, galleryPhotos.id));
+  const framed = (
+    publicOnly
+      ? frameQuery.where(or(isNull(homeReelFrames.galleryPhotoId), publicGalleryPhotoFilter()))
+      : frameQuery
+  ).as('home_reel_frames_joined');
 
   const rows = await exec
     .select({
       rotationEnabled: homeReelSettings.rotationEnabled,
       id: framed.id,
       galleryPhotoId: framed.galleryPhotoId,
+      reelPhotoKey: framed.reelPhotoKey,
+      reelPhotoAlt: framed.reelPhotoAlt,
       r2Key: framed.r2Key,
       title: framed.title,
       isActive: framed.isActive,
@@ -59,24 +79,44 @@ async function readReel(
   const frames: AdminHomeReel['frames'] = [];
   for (const row of rows) {
     if (row.id === null) continue;
-    if (row.galleryPhotoId === null || row.r2Key === null) {
-      // The Gallery invariant: a missing resolved URL is an error, never a
-      // raw key or a null image on the wire.
-      throw new Error('home reel read: a gallery photo row carried no r2Key');
+    if (row.galleryPhotoId !== null) {
+      if (row.r2Key === null) {
+        // The Gallery invariant: a missing resolved URL is an error, never a
+        // raw key or a null image on the wire.
+        throw new Error('home reel read: a gallery photo row carried no r2Key');
+      }
+      const photoUrl = resolveMediaUrl(env, row.r2Key);
+      if (!photoUrl) {
+        throw new Error('home reel read: a gallery photo row carried no r2Key');
+      }
+      frames.push({
+        id: row.id,
+        photoUrl,
+        title: row.title,
+        galleryPhotoId: row.galleryPhotoId,
+        isPublic: isGalleryPhotoPublic({
+          isActive: row.isActive ?? false,
+          categoryId: row.categoryId ?? null,
+        }),
+        source: 'gallery',
+      });
+      continue;
     }
-    const photoUrl = resolveMediaUrl(env, row.r2Key);
+    // Reel-only frame: the stored key resolves at read time and the saved
+    // alt surfaces through `title` (the public projection's one title).
+    if (!row.reelPhotoKey || !row.reelPhotoAlt?.trim()) {
+      throw new Error('home reel read: a reel-only frame carried no key or alt');
+    }
+    const photoUrl = resolveMediaUrl(env, row.reelPhotoKey);
     if (!photoUrl) {
-      throw new Error('home reel read: a gallery photo row carried no r2Key');
+      throw new Error('home reel read: a reel-only frame carried no key');
     }
     frames.push({
       id: row.id,
       photoUrl,
-      title: row.title,
-      galleryPhotoId: row.galleryPhotoId,
-      isPublic: isGalleryPhotoPublic({
-        isActive: row.isActive ?? false,
-        categoryId: row.categoryId ?? null,
-      }),
+      title: row.reelPhotoAlt,
+      isPublic: true,
+      source: 'reel-only',
     });
   }
   return { rotationEnabled: rows[0]?.rotationEnabled ?? false, frames };
@@ -96,28 +136,162 @@ export async function readAdminHomeReel(db: Database, env: ReelEnv): Promise<Adm
   return readReel(db, env, false);
 }
 
+const GALLERY_PICK_MESSAGE = 'Choose a public Gallery photo.';
+const SAVED_REEL_MESSAGE = 'Choose a saved reel photo.';
+
 /**
- * The slice-2 Save, ONE audited transaction: the fixed settings row is
- * upserted first (serializing concurrent Saves as whole payloads), then
- * the requested Gallery photos are locked one row per statement in
+ * The known-reference gate, run BEFORE any bucket I/O (a rejected Save
+ * never promotes): a Gallery frame must resolve to a photo that is either
+ * already in the saved list (retained while hidden) or currently public;
+ * a reel-only frame must name a currently bound reel-only frame (never a
+ * Gallery frame id). Upload staging objects are verified by the commit
+ * gate instead. `current` is supplied by the caller so the same law
+ * re-runs against locked state inside the transaction.
+ */
+function referenceDetails(
+  input: SaveHomeReelInput,
+  photosById: Map<string, { isActive: boolean; categoryId: string | null }>,
+  currentGalleryIds: ReadonlySet<string>,
+  currentReelOnlyIds: ReadonlySet<string>
+): AdminDetail[] {
+  const details: AdminDetail[] = [];
+  input.frames.forEach((frame: HomeReelSaveFrame, index: number) => {
+    if (frame.source === 'gallery') {
+      const photo = photosById.get(frame.galleryPhotoId);
+      if (
+        !photo ||
+        (!currentGalleryIds.has(frame.galleryPhotoId) && !isGalleryPhotoPublic(photo))
+      ) {
+        details.push({
+          path: ['frames', String(index), 'galleryPhotoId'],
+          message: GALLERY_PICK_MESSAGE,
+        });
+      }
+    } else if (frame.source === 'reel-only') {
+      if (!currentReelOnlyIds.has(frame.frameId)) {
+        details.push({
+          path: ['frames', String(index), 'frameId'],
+          message: SAVED_REEL_MESSAGE,
+        });
+      }
+    }
+  });
+  return details;
+}
+
+async function currentFrameState(exec: ReelExecutor) {
+  const rows = await exec
+    .select({
+      id: homeReelFrames.id,
+      galleryPhotoId: homeReelFrames.galleryPhotoId,
+      reelPhotoKey: homeReelFrames.reelPhotoKey,
+    })
+    .from(homeReelFrames);
+  const galleryIds = new Set<string>();
+  const reelOnly = new Map<string, string>();
+  for (const row of rows) {
+    if (row.galleryPhotoId !== null) {
+      galleryIds.add(row.galleryPhotoId);
+    } else if (row.reelPhotoKey !== null) {
+      reelOnly.set(row.id, row.reelPhotoKey);
+    }
+  }
+  return { galleryIds, reelOnly };
+}
+
+function invalidFailure(details: AdminDetail[]): AdminWriteFailure {
+  return {
+    ok: false,
+    reason: 'invalid',
+    message: details[0]?.message ?? 'Invalid reel save.',
+    details,
+  };
+}
+
+/**
+ * The #382 Save, ONE audited transaction preceded by bucket promotion:
+ * known-invalid references reject before any promotion; new staging
+ * uploads verify + promote through commitUpload outside the transaction
+ * (bucket I/O never holds a tx open; a promoted-but-unbound object after
+ * a later rollback is outside the DB rollback's scope). Inside the
+ * transaction the settings upsert serializes concurrent Saves as whole
+ * payloads, the requested Gallery photos lock one row per statement in
  * canonical UUID order (the shared lock-order contract with the Gallery
- * reorder, below) and validated: a pick already in the saved list may
- * be currently hidden
- * (retained), a newly requested pick must exist and be public. An invalid
- * pick throws AdminSaveError so the upserted toggle rolls back with the
- * order. Frames are deleted and reinserted at positions 1..N (no transient
- * unique-position collisions); the staff read is materialized inside the
- * transaction and the audit row lands last, so any failure after the
- * writes rolls everything back. Neither path touches Gallery rows/media.
+ * reorder), references revalidate against locked/current state, departed
+ * reel-owned keys are captured, and frames persist at positions 1..N —
+ * retained reel-only frames keeping their id and key. The staff read is
+ * materialized inside the transaction and the audit row lands last.
+ * AFTER commit, departed reel-owned keys are deleted (Gallery originals
+ * are never touched); a rejected delete flips the outcome to
+ * `unconfirmed` (still HTTP 200, still evicted + mutation-logged) with
+ * one sanitized retirement warning per failed attempt — never a rollback,
+ * never a retry. Neither path touches Gallery rows/media.
  */
 export async function saveHomeReel(
   db: Database,
   env: ReelEnv,
   audit: AuditActor,
-  input: SaveHomeReelInput
-): Promise<AdminCreateResult<AdminHomeReel>> {
+  input: SaveHomeReelInput,
+  log?: RequestLogger
+): Promise<AdminWriteFailure | { ok: true; row: AdminHomeReelSaveResult }> {
+  // (1) Known-invalid references reject before promotion (zero puts).
+  const galleryIds = input.frames.flatMap((f) =>
+    f.source === 'gallery' ? [f.galleryPhotoId] : []
+  );
+  const photoRows =
+    galleryIds.length > 0
+      ? await db
+          .select({
+            id: galleryPhotos.id,
+            isActive: galleryPhotos.isActive,
+            categoryId: galleryPhotos.categoryId,
+          })
+          .from(galleryPhotos)
+          .where(inArray(galleryPhotos.id, galleryIds))
+      : [];
+  const photosById = new Map(photoRows.map((photo) => [photo.id, photo]));
+  const current = await currentFrameState(db);
+  const knownDetails = referenceDetails(
+    input,
+    photosById,
+    current.galleryIds,
+    new Set(current.reelOnly.keys())
+  );
+  if (knownDetails.length > 0) {
+    return invalidFailure(knownDetails);
+  }
+
+  // (2) Verify + promote new staging uploads (the existing media gate).
+  const promoted = new Map<string, string>();
+  for (const [index, frame] of input.frames.entries()) {
+    if (frame.source !== 'reel-upload') continue;
+    const commit = await commitUpload(env.MEDIA_BUCKET, {
+      stagingKey: frame.stagingKey,
+      purpose: 'home-reel-photo',
+    });
+    if (!commit.ok) {
+      if (log) {
+        logMediaFailure(log, { op: 'commit', reason: commit.reason });
+      }
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: commit.message,
+        details: (commit.details ?? [{ path: ['key'], message: commit.message }]).map(
+          (detail): AdminDetail => ({
+            path: ['frames', String(index), 'stagingKey'],
+            message: detail.message,
+          })
+        ),
+      };
+    }
+    promoted.set(frame.stagingKey, commit.finalKey);
+  }
+
+  // (3) The audited transaction.
+  let committed: { row: AdminHomeReel; departedKeys: string[] };
   try {
-    return await db.transaction(async (tx) => {
+    committed = await db.transaction(async (tx) => {
       await tx
         .insert(homeReelSettings)
         .values({ id: 1, rotationEnabled: input.rotationEnabled })
@@ -135,10 +309,10 @@ export async function saveHomeReel(
       // exactly one row. (A single SELECT … WHERE id IN (…) ORDER BY id
       // FOR UPDATE would NOT guarantee this: Postgres plans
       // LockRows -> Sort -> Seq Scan, locking rows in scan order.)
-      const lockOrder = [...input.galleryPhotoIds].sort((a, b) =>
+      const lockOrder = [...galleryIds].sort((a, b) =>
         a.toLowerCase().localeCompare(b.toLowerCase())
       );
-      const requested: { id: string; isActive: boolean; categoryId: string | null }[] = [];
+      const locked: { id: string; isActive: boolean; categoryId: string | null }[] = [];
       for (const id of lockOrder) {
         const [photo] = await tx
           .select({
@@ -149,41 +323,63 @@ export async function saveHomeReel(
           .from(galleryPhotos)
           .where(eq(galleryPhotos.id, id))
           .for('update');
-        if (photo) requested.push(photo);
+        if (photo) locked.push(photo);
       }
-      const byId = new Map(requested.map((photo) => [photo.id, photo]));
+      const lockedById = new Map(locked.map((photo) => [photo.id, photo]));
 
-      const currentRows = await tx
-        .select({ galleryPhotoId: homeReelFrames.galleryPhotoId })
-        .from(homeReelFrames);
-      const current = new Set(currentRows.map((row) => row.galleryPhotoId));
-
-      const details: AdminDetail[] = [];
-      input.galleryPhotoIds.forEach((id, index) => {
-        const photo = byId.get(id);
-        if (!photo || (!current.has(id) && !isGalleryPhotoPublic(photo))) {
-          details.push({
-            path: ['galleryPhotoIds', String(index)],
-            message: 'Choose a public Gallery photo.',
-          });
-        }
-      });
+      const txCurrent = await currentFrameState(tx);
+      const details = referenceDetails(
+        input,
+        lockedById,
+        txCurrent.galleryIds,
+        new Set(txCurrent.reelOnly.keys())
+      );
       if (details.length > 0) {
-        throw new AdminSaveError({
-          ok: false,
-          reason: 'invalid',
-          message: 'Choose a public Gallery photo.',
-          details,
-        });
+        throw new AdminSaveError(invalidFailure(details));
       }
+
+      // Departed reel-owned keys retire AFTER commit (never a Gallery key).
+      const retainedIds = new Set(
+        input.frames.flatMap((f) => (f.source === 'reel-only' ? [f.frameId] : []))
+      );
+      const departedKeys = [...txCurrent.reelOnly.entries()]
+        .filter(([id]) => !retainedIds.has(id))
+        .map(([, key]) => key);
 
       await tx.delete(homeReelFrames);
-      if (input.galleryPhotoIds.length > 0) {
+      if (input.frames.length > 0) {
         await tx.insert(homeReelFrames).values(
-          input.galleryPhotoIds.map((galleryPhotoId, index) => ({
-            position: index + 1,
-            galleryPhotoId,
-          }))
+          input.frames.map((frame, index) => {
+            const position = index + 1;
+            if (frame.source === 'gallery') {
+              return {
+                position,
+                galleryPhotoId: frame.galleryPhotoId,
+                reelPhotoKey: null,
+                reelPhotoAlt: null,
+              };
+            }
+            if (frame.source === 'reel-upload') {
+              const reelPhotoKey = promoted.get(frame.stagingKey);
+              if (!reelPhotoKey) {
+                throw new Error('home reel save: a promoted upload vanished');
+              }
+              return { position, galleryPhotoId: null, reelPhotoKey, reelPhotoAlt: frame.alt };
+            }
+            const reelPhotoKey = txCurrent.reelOnly.get(frame.frameId);
+            if (!reelPhotoKey) {
+              throw new Error('home reel save: a retained reel frame vanished');
+            }
+            // The retained frame keeps its id and key; only its position
+            // and alt move with this Save.
+            return {
+              id: frame.frameId,
+              position,
+              galleryPhotoId: null,
+              reelPhotoKey,
+              reelPhotoAlt: frame.alt,
+            };
+          })
         );
       }
 
@@ -194,10 +390,26 @@ export async function saveHomeReel(
         action: 'update',
         summary: null,
       });
-      return { ok: true as const, row };
+      return { row, departedKeys };
     });
   } catch (error) {
     if (error instanceof AdminSaveError) return error.failure;
     throw error;
   }
+
+  // (4) Post-commit retirement: attempt every departed key; a rejection
+  // never rolls back the committed Save and never retries — it only
+  // flips the verdict to `unconfirmed` with a sanitized warning.
+  let photoCleanup: AdminHomeReelSaveResult['photoCleanup'] = 'complete';
+  for (const key of committed.departedKeys) {
+    try {
+      await env.MEDIA_BUCKET.delete(key);
+    } catch {
+      photoCleanup = 'unconfirmed';
+      if (log) {
+        logMediaFailure(log, { op: 'retire', reason: 'delete_failed' });
+      }
+    }
+  }
+  return { ok: true, row: { ...committed.row, photoCleanup } };
 }

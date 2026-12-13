@@ -1,10 +1,15 @@
 import { z } from 'zod';
+import { mediaStagingKeySchema } from './media.js';
 
-// The homepage reel (#380/#381): the dedicated ordered-collection wire.
-// This is NOT the Site settings singleton and NOT the Gallery wire: reads
-// resolve each saved Gallery pick to a public frame (id + resolved
-// photoUrl + title, no storage keys, no positions). rotationEnabled is
-// persisted since #381 (absent settings row = Off).
+// The homepage reel (#380/#381, mixed uploads #382): the dedicated
+// ordered-collection wire. This is NOT the Site settings singleton and NOT
+// the Gallery wire: reads resolve each saved pick to a public frame
+// (id + resolved photoUrl + title, no storage keys, no positions).
+// rotationEnabled is persisted since #381 (absent settings row = Off).
+// A saved Gallery pick and a saved reel-only upload sit in ONE ordered
+// list; the public projection is identical for both (the stored alt of a
+// reel-only frame surfaces through `title`), so the landing resolver never
+// learns a frame's source.
 export const homeReelFrameSchema = z.strictObject({
   id: z.uuid(),
   photoUrl: z.url(),
@@ -13,13 +18,27 @@ export const homeReelFrameSchema = z.strictObject({
 
 export type HomeReelFrame = z.infer<typeof homeReelFrameSchema>;
 
-export const adminHomeReelFrameSchema = z.strictObject({
-  id: z.uuid(),
-  photoUrl: z.url(),
-  title: z.string().nullable(),
-  galleryPhotoId: z.uuid(),
-  isPublic: z.boolean(),
-});
+// The staff frame: a discriminated union on `source`. A Gallery frame
+// carries its pick's id and the pick's live public-ness; a reel-only
+// frame carries the saved alt as its title and is always public. Neither
+// shape exposes storage keys.
+export const adminHomeReelFrameSchema = z.discriminatedUnion('source', [
+  z.strictObject({
+    id: z.uuid(),
+    photoUrl: z.url(),
+    title: z.string().nullable(),
+    galleryPhotoId: z.uuid(),
+    isPublic: z.boolean(),
+    source: z.literal('gallery'),
+  }),
+  z.strictObject({
+    id: z.uuid(),
+    photoUrl: z.url(),
+    title: z.string(),
+    isPublic: z.literal(true),
+    source: z.literal('reel-only'),
+  }),
+]);
 
 export type AdminHomeReelFrame = z.infer<typeof adminHomeReelFrameSchema>;
 
@@ -37,23 +56,81 @@ export const adminHomeReelSchema = z.strictObject({
 
 export type AdminHomeReel = z.infer<typeof adminHomeReelSchema>;
 
-// Slice-2 Save (#381): the whole ordered list plus the required rotation
-// toggle, atomically. 0-5 unique UUIDs (order = rotation order), the
-// toggle present and strictly boolean (no coercion). Retained picks may
-// be currently ineligible; that is a service rule, not a wire rule.
-// UUIDs canonicalize to lowercase (Postgres returns lowercase) so the
-// uniqueness check and the API's map lookup see one form: uppercase picks
-// resolve, case-variant duplicates reject.
+// The Save result (#382): the staff read after publication PLUS the
+// post-commit cleanup verdict. Both committed outcomes answer HTTP 200
+// (cache eviction and the mutation log follow publication either way);
+// only `complete` earns the editor's normal confirmation.
+export const adminHomeReelSaveResultSchema = adminHomeReelSchema.extend({
+  photoCleanup: z.enum(['complete', 'unconfirmed']),
+});
+
+export type AdminHomeReelSaveResult = z.infer<typeof adminHomeReelSaveResultSchema>;
+
+// The mixed Save (#382): the whole ordered list plus the required rotation
+// toggle, atomically. 0-5 frames in staff order, the toggle present and
+// strictly boolean (no coercion). Each frame names its source: an
+// existing Gallery pick, a fresh staging upload (promoted by this Save,
+// the only publication point), or a saved reel-only frame retained by id
+// (its alt may be edited). UUIDs canonicalize to lowercase (Postgres
+// returns lowercase) so the uniqueness check and the API's map lookup see
+// one form: uppercase ids resolve, case-variant duplicates reject. Alt
+// is trimmed and must be nonblank after trimming.
 const lowercaseUuid = z.uuid().transform((id) => id.toLowerCase());
 
-export const saveHomeReelSchema = z.strictObject({
-  rotationEnabled: z.boolean(),
-  galleryPhotoIds: z
-    .array(lowercaseUuid)
-    .max(5)
-    .refine((ids) => new Set(ids).size === ids.length, {
-      error: 'Duplicate gallery photo ids are not allowed.',
-    }),
-});
+const reelAltSchema = z.string().trim().min(1, 'Alt description is required.');
+
+export const homeReelSaveFrameSchema = z.discriminatedUnion('source', [
+  z.strictObject({
+    source: z.literal('gallery'),
+    galleryPhotoId: lowercaseUuid,
+  }),
+  z.strictObject({
+    source: z.literal('reel-upload'),
+    stagingKey: mediaStagingKeySchema,
+    alt: reelAltSchema,
+  }),
+  z.strictObject({
+    source: z.literal('reel-only'),
+    frameId: lowercaseUuid,
+    alt: reelAltSchema,
+  }),
+]);
+
+export type HomeReelSaveFrame = z.infer<typeof homeReelSaveFrameSchema>;
+
+export const saveHomeReelSchema = z
+  .strictObject({
+    rotationEnabled: z.boolean(),
+    frames: z.array(homeReelSaveFrameSchema).max(5),
+  })
+  .superRefine((input, ctx) => {
+    // A repeated reference of any source rejects on the SECOND
+    // occurrence's own field (the published order is staff order, so the
+    // duplicate is the later entry).
+    const seen = {
+      gallery: new Set<string>(),
+      'reel-upload': new Set<string>(),
+      'reel-only': new Set<string>(),
+    } as const;
+    const refOf = (frame: HomeReelSaveFrame): { key: string; field: string } =>
+      frame.source === 'gallery'
+        ? { key: frame.galleryPhotoId, field: 'galleryPhotoId' }
+        : frame.source === 'reel-upload'
+          ? { key: frame.stagingKey, field: 'stagingKey' }
+          : { key: frame.frameId, field: 'frameId' };
+    input.frames.forEach((frame, index) => {
+      const { key, field } = refOf(frame);
+      const bucket = seen[frame.source];
+      if (bucket.has(key)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['frames', String(index), field],
+          message: 'Duplicate reel frames are not allowed.',
+        });
+        return;
+      }
+      bucket.add(key);
+    });
+  });
 
 export type SaveHomeReelInput = z.infer<typeof saveHomeReelSchema>;
