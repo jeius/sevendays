@@ -16,6 +16,7 @@
 // collide with the real API on 8787.
 
 import { spawn } from 'node:child_process';
+import { rmSync } from 'node:fs';
 import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -140,39 +141,123 @@ let exitCode = 0;
 
 // Idempotent teardown shared by `finally` and the signal handlers: Ctrl-C
 // must not skip cleanup (or strand the detached landing process group).
+// Every step is individually guarded (and the close steps time-boxed): a
+// hung browser/stub close must never skip the landing kill or the file
+// removal — verified by a SIGINT probe, which stranded all three before
+// this hardening.
 let teardownPromise = null;
 function teardown() {
   if (!teardownPromise) {
     teardownPromise = (async () => {
-      if (browser) await browser.close().catch(() => {});
-      if (landing && landing.exitCode === null) {
+      const step = async (fn, timeoutMs) => {
         try {
-          process.kill(-landing.pid, 'SIGTERM');
-        } catch {
-          landing.kill('SIGTERM');
-        }
-        await new Promise((r) => setTimeout(r, 2000));
-        if (landing.exitCode === null) {
-          try {
-            process.kill(-landing.pid, 'SIGKILL');
-          } catch {
-            landing.kill('SIGKILL');
+          if (timeoutMs) {
+            // Attach a catch BEFORE racing: the abandoned loser promise
+            // (a slow browser close) must not surface as an unhandled
+            // rejection and kill the process mid-teardown.
+            const running = fn();
+            running.catch(() => {});
+            await Promise.race([running, new Promise((r) => setTimeout(r, timeoutMs))]);
+          } else {
+            await fn();
           }
+        } catch {
+          // teardown continues to the next step regardless
         }
-      }
-      await new Promise((r) => stub.close(() => r()));
+      };
+      // Landing kill + file removal FIRST: in the SIGINT probe the
+      // process died ~50ms into browser.close() (before any later step
+      // could run), stranding the landing group and .dev.vars. Cleanup
+      // that must not strand therefore precedes the browser/stub closes.
+      await step(async () => {
+        if (!landing) return;
+        const groupAlive = () => {
+          try {
+            process.kill(-landing.pid, 0);
+            return true;
+          } catch {
+            return false;
+          }
+        };
+        const signalGroup = (signal) => {
+          try {
+            process.kill(-landing.pid, signal);
+          } catch {
+            try {
+              landing.kill(signal);
+            } catch {
+              // group already gone
+            }
+          }
+        };
+        if (landing.exitCode === null) signalGroup('SIGTERM');
+        // Escalate until the group is actually gone (the pnpm wrapper
+        // may report exit while vite/workerd children linger, and a
+        // single SIGKILL raced one signal-test run): bounded loop.
+        for (let attempt = 0; attempt < 6 && groupAlive(); attempt += 1) {
+          signalGroup('SIGKILL');
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      });
       // Remove ONLY the .dev.vars this probe created (never a developer's).
       if (devVarsPath && devVarsCreated) {
         await rm(devVarsPath, { force: true }).catch(() => {});
       }
       if (tmp) await rm(tmp, { recursive: true, force: true }).catch(() => {});
+      await step(async () => {
+        if (browser) await browser.close();
+      }, 5000);
+      await step(async () => {
+        stub.closeAllConnections?.();
+        await new Promise((r) => stub.close(() => r()));
+      }, 3000);
     })();
   }
   return teardownPromise;
 }
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
-    void teardown().finally(() => process.exit(signal === 'SIGINT' ? 130 : 143));
+    const code = signal === 'SIGINT' ? 130 : 143;
+    // Synchronous critical cleanup FIRST: in the SIGINT probe the
+    // process died ~100ms into async teardown (the Playwright driver
+    // exits on the signal and the process follows before later awaited
+    // steps run). Kill the landing group and remove probe-created
+    // files synchronously, before any await can be preempted.
+    try {
+      if (landing) {
+        try {
+          process.kill(-landing.pid, 'SIGTERM');
+        } catch {
+          landing.kill('SIGTERM');
+        }
+        try {
+          process.kill(-landing.pid, 'SIGKILL');
+        } catch {
+          try {
+            landing.kill('SIGKILL');
+          } catch {
+            // group already gone
+          }
+        }
+      }
+    } catch {}
+    if (devVarsPath && devVarsCreated) {
+      try {
+        rmSync(devVarsPath, { force: true });
+      } catch {}
+    }
+    if (tmp) {
+      try {
+        rmSync(tmp, { recursive: true, force: true });
+      } catch {}
+    }
+    // Hard fallback: exit nonzero even if teardown somehow stalls.
+    setTimeout(() => process.exit(code), 20_000);
+    void teardown()
+      .catch(() => {})
+      .finally(() => {
+        process.exit(code);
+      });
   });
 }
 
