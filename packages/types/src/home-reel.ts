@@ -41,10 +41,15 @@ export type AdminHomeReel = z.infer<typeof adminHomeReelSchema>;
 // toggle, atomically. 0-5 unique UUIDs (order = rotation order), the
 // toggle present and strictly boolean (no coercion). Retained picks may
 // be currently ineligible; that is a service rule, not a wire rule.
+// UUIDs canonicalize to lowercase (Postgres returns lowercase) so the
+// uniqueness check and the API's map lookup see one form: uppercase picks
+// resolve, case-variant duplicates reject.
+const lowercaseUuid = z.uuid().transform((id) => id.toLowerCase());
+
 export const saveHomeReelSchema = z.strictObject({
   rotationEnabled: z.boolean(),
   galleryPhotoIds: z
-    .array(z.uuid())
+    .array(lowercaseUuid)
     .max(5)
     .refine((ids) => new Set(ids).size === ids.length, {
       error: 'Duplicate gallery photo ids are not allowed.',

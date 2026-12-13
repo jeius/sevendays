@@ -421,11 +421,20 @@ describe('home reel reads and audited save/clear', () => {
     expect(await (await publicGet()).json()).toEqual(beforePub);
     expect((await auditRows()).length).toBe(auditsBefore);
 
-    // Reactivate (and recategorize) the saved photo through Gallery: it
-    // returns at the same relative position with no reel Save.
+    // Hide BOTH picks and Save On: no eligible frames, but the saved
+    // rotation flag still rides the public read.
+    expect((await putPhoto(token, fx.photoB, { isActive: false })).status).toBe(200);
+    expect(
+      (await save(token, { rotationEnabled: true, galleryPhotoIds: [fx.photoA, fx.photoB] })).status
+    ).toBe(200);
+    expect(await (await publicGet()).json()).toEqual({ rotationEnabled: true, frames: [] });
+
+    // Reactivate (and recategorize) both saved photos through Gallery:
+    // they return at the same relative order with no reel Save.
     expect(
       (await putPhoto(token, fx.photoA, { isActive: true, categoryId: fx.categoryA })).status
     ).toBe(200);
+    expect((await putPhoto(token, fx.photoB, { isActive: true })).status).toBe(200);
     pub = (await (await publicGet()).json()) as typeof pub;
     expect(pub.frames.map((f) => f.title)).toEqual(['Lead candidate A', 'Lead candidate B']);
   });

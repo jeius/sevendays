@@ -37,6 +37,16 @@ describe('saveHomeReelSchema (slice 2: toggle + ordered picks, strict, bounded)'
     }
   });
 
+  it('accepts uppercase UUIDs and normalizes them to lowercase', () => {
+    const letterId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const upper = letterId.toUpperCase();
+    expect(upper).not.toBe(letterId);
+    expect(saveHomeReelSchema.parse({ rotationEnabled: true, galleryPhotoIds: [upper] })).toEqual({
+      rotationEnabled: true,
+      galleryPhotoIds: [letterId],
+    });
+  });
+
   it('rejects missing and non-boolean toggles, duplicates, malformed IDs, and six picks', () => {
     const bodies: unknown[] = [
       { galleryPhotoIds: [] },
@@ -44,6 +54,14 @@ describe('saveHomeReelSchema (slice 2: toggle + ordered picks, strict, bounded)'
       { rotationEnabled: 1, galleryPhotoIds: [] },
       { rotationEnabled: null, galleryPhotoIds: [] },
       { rotationEnabled: true, galleryPhotoIds: [galleryId, galleryId] },
+      // Case-variant duplicates: canonicalized before the uniqueness check.
+      {
+        rotationEnabled: true,
+        galleryPhotoIds: [
+          'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+        ],
+      },
       { rotationEnabled: true, galleryPhotoIds: ['invalid'] },
       { rotationEnabled: false, galleryPhotoIds: pickIds },
       { rotationEnabled: true, galleryPhotoIds: [], extra: true },

@@ -10,7 +10,7 @@ import type {
   UpdateGalleryPhotoInput,
   UpdateTestimonialInput,
 } from '@sevendays/types';
-import { and, asc, eq, max, ne } from 'drizzle-orm';
+import { and, asc, eq, inArray, max, ne } from 'drizzle-orm';
 import type { Env } from '../env.js';
 import { logMediaFailure } from '../observability/events.js';
 import type { RequestLogger } from '../observability/logger.js';
@@ -486,6 +486,17 @@ export async function setGalleryPhotoOrder(
   const check = checkCompleteOrder(rows, photoIds, 'photoIds');
   if (!check.ok) return check;
   await db.transaction(async (tx) => {
+    // Shared lock-order contract with the reel Save (home-reel.ts): it
+    // locks selected gallery_photos rows in UUID order (ORDER BY id FOR
+    // UPDATE). Acquire every row's lock in UUID order FIRST, then assign
+    // positions in submitted display order — updating in display order
+    // alone could deadlock against a concurrent reel Save.
+    await tx
+      .select({ id: galleryPhotos.id })
+      .from(galleryPhotos)
+      .where(inArray(galleryPhotos.id, photoIds))
+      .orderBy(asc(galleryPhotos.id))
+      .for('update');
     for (const [index, photoId] of photoIds.entries()) {
       await tx
         .update(galleryPhotos)
