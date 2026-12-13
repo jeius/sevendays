@@ -1,9 +1,10 @@
 import type { HomeReel } from '@sevendays/types';
 import { describe, expect, it } from 'vitest';
-import { leadAfterImageError, loadHomeReel, resolveHomeReelLead } from './home-reel';
+import { loadHomeReel, resolveHomeReel } from './home-reel';
 import { GALLERY_ALT_FALLBACK } from './viewer';
 
 const hero = {
+  id: 'built-in-hero',
   src: '/photos/cover_photo.jpg',
   alt: 'Photographer holding a Canon DSLR by the studio window (the studio’s own photo)',
 };
@@ -19,80 +20,96 @@ function frame(overrides: Partial<HomeReel['frames'][number]> = {}): HomeReel['f
   };
 }
 
-describe('resolveHomeReelLead (#380 slice 1: static lead)', () => {
-  it('the curated first frame leads, src = photoUrl, title → alt verbatim', () => {
-    const f = frame({ title: 'The curated lead' });
-    const curated: HomeReel = { rotationEnabled: false, frames: [f] };
-    expect(resolveHomeReelLead(curated, hero)).toEqual({ src: f.photoUrl, alt: f.title });
+describe('resolveHomeReel (#381 slice 2: ordered reel)', () => {
+  it('null reel (failed read) resolves statically to the built-in hero', () => {
+    expect(resolveHomeReel(null, hero)).toEqual({ mode: 'static', lead: hero });
   });
 
-  it('a null title falls back to the shared gallery alt law', () => {
-    const f = frame({ title: null });
-    const untitled: HomeReel = { rotationEnabled: false, frames: [f] };
-    expect(resolveHomeReelLead(untitled, hero)).toEqual({
-      src: f.photoUrl,
-      alt: 'Studio gallery photograph',
+  it('no eligible frames resolves statically to the built-in hero for both flags', () => {
+    expect(resolveHomeReel({ rotationEnabled: false, frames: [] }, hero)).toEqual({
+      mode: 'static',
+      lead: hero,
+    });
+    expect(resolveHomeReel({ rotationEnabled: true, frames: [] }, hero)).toEqual({
+      mode: 'static',
+      lead: hero,
+    });
+  });
+
+  it('On with one eligible frame resolves statically to that frame', () => {
+    const f = frame({ title: 'The only frame' });
+    const reel: HomeReel = { rotationEnabled: true, frames: [f] };
+    expect(resolveHomeReel(reel, hero)).toEqual({
+      mode: 'static',
+      lead: { id: f.id, src: f.photoUrl, alt: 'The only frame' },
+    });
+  });
+
+  it('Off with multiple eligible frames resolves statically to the first frame', () => {
+    const first = frame({ title: 'First chosen' });
+    const second = frame({ title: 'Second chosen' });
+    const reel: HomeReel = { rotationEnabled: false, frames: [first, second] };
+    expect(resolveHomeReel(reel, hero)).toEqual({
+      mode: 'static',
+      lead: { id: first.id, src: first.photoUrl, alt: 'First chosen' },
+    });
+  });
+
+  it('On with two or more resolves rotating in response order, title verbatim then fallback alt', () => {
+    const first = frame({ title: 'First chosen' });
+    const second = frame({ title: null });
+    const third = frame({ title: 'Third chosen' });
+    const reel: HomeReel = { rotationEnabled: true, frames: [first, second, third] };
+    expect(resolveHomeReel(reel, hero)).toEqual({
+      mode: 'rotating',
+      frames: [
+        { id: first.id, src: first.photoUrl, alt: 'First chosen' },
+        { id: second.id, src: second.photoUrl, alt: 'Studio gallery photograph' },
+        { id: third.id, src: third.photoUrl, alt: 'Third chosen' },
+      ],
     });
     expect(GALLERY_ALT_FALLBACK).toBe('Studio gallery photograph');
   });
 
-  it('an empty reel resolves to the built-in hero fallback', () => {
-    expect(resolveHomeReelLead({ rotationEnabled: false, frames: [] }, hero)).toEqual(hero);
-  });
-
-  it('a null reel (failed read) resolves to the built-in hero fallback', () => {
-    expect(resolveHomeReelLead(null, hero)).toEqual(hero);
-  });
-
-  it('with two eligible frames in order, only the first leads (static)', () => {
-    const first = frame({ title: 'First chosen' });
-    const second = frame({ title: 'Second chosen' });
-    const twoEligibleInOrder: HomeReel = { rotationEnabled: false, frames: [first, second] };
-    expect(resolveHomeReelLead(twoEligibleInOrder, hero)).toEqual({
-      src: first.photoUrl,
-      alt: first.title,
+  it('nonconsecutive eligibility (API served [A, C]) neither pads nor sorts, and source frames are untouched', () => {
+    const a = frame({ title: 'A' });
+    const c = frame({ title: 'C' });
+    const frames = [a, c];
+    const reel: HomeReel = { rotationEnabled: true, frames };
+    const snapshot = frames.map((f) => ({ ...f }));
+    expect(resolveHomeReel(reel, hero)).toEqual({
+      mode: 'rotating',
+      frames: [
+        { id: a.id, src: a.photoUrl, alt: 'A' },
+        { id: c.id, src: c.photoUrl, alt: 'C' },
+      ],
     });
+    expect(frames).toEqual(snapshot);
+    expect(reel.frames).toBe(frames);
   });
 });
 
-describe('loadHomeReel (#380 slice 1: tolerant read)', () => {
+describe('loadHomeReel (#381: tolerant read)', () => {
   it('resolves the reel on a successful read', async () => {
-    const reel: HomeReel = { rotationEnabled: false, frames: [frame()] };
+    const reel: HomeReel = { rotationEnabled: true, frames: [frame()] };
     await expect(loadHomeReel(() => Promise.resolve(reel))).resolves.toEqual(reel);
   });
 
-  it('resolves null on a rejected transport read, and the lead falls back to the hero', async () => {
+  it('resolves null on a rejected transport read, and the reel falls back to the hero', async () => {
     const rejectedRead = () => Promise.reject(new Error('transport failure'));
     await expect(loadHomeReel(rejectedRead)).resolves.toBeNull();
-    expect(resolveHomeReelLead(await loadHomeReel(rejectedRead), hero)).toEqual(hero);
+    expect(resolveHomeReel(await loadHomeReel(rejectedRead), hero)).toEqual({
+      mode: 'static',
+      lead: hero,
+    });
   });
 
-  // Synthetic parse-rejection pin: this pins the catch-all contract that
-  // ANY rejection (incl. an api-client Zod parse failure) degrades to
-  // null; the REAL api-client parser rejection is pinned in the
-  // api-client loopback suite (packages/api-client).
   it('resolves null on a synthetic parse-style rejection (catch-all contract)', async () => {
     const parseRejection = () => Promise.reject(new Error('ZodError: invalid url'));
     await expect(loadHomeReel(parseRejection)).resolves.toBeNull();
-    expect(resolveHomeReelLead(await loadHomeReel(parseRejection), hero)).toEqual(hero);
-  });
-});
-
-describe('leadAfterImageError (#380 final fix: broken curated image)', () => {
-  const curated = { src: 'https://pub-test.r2.dev/gallery/old.jpg', alt: 'Curated lead' };
-
-  it('a failed curated load falls back to the built-in image and its alt', () => {
-    expect(leadAfterImageError(curated, curated.src, hero)).toEqual(hero);
-  });
-
-  it('no failure (or a different src failing) leaves the curated lead', () => {
-    expect(leadAfterImageError(curated, null, hero)).toEqual(curated);
-    expect(leadAfterImageError(curated, 'https://pub-test.r2.dev/other.jpg', hero)).toEqual(
-      curated
-    );
-  });
-
-  it('a failed built-in load never loops: the built-in stays', () => {
-    expect(leadAfterImageError(hero, hero.src, hero)).toEqual(hero);
+    expect(resolveHomeReel(await loadHomeReel(parseRejection), hero)).toEqual({
+      mode: 'static',
+      lead: hero,
+    });
   });
 });

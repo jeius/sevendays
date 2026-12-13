@@ -18,24 +18,58 @@ const frame = (n: number) => ({
 const sixFrames = [1, 2, 3, 4, 5, 6].map(frame);
 const fiveFrames = [1, 2, 3, 4, 5].map(frame);
 
-describe('saveHomeReelSchema (slice 1: set or clear, strict, bounded)', () => {
-  it('accepts empty clear and a single pick', () => {
-    expect(saveHomeReelSchema.safeParse({ galleryPhotoIds: [] }).success).toBe(true);
-    expect(saveHomeReelSchema.safeParse({ galleryPhotoIds: [galleryId] }).success).toBe(true);
+describe('saveHomeReelSchema (slice 2: toggle + ordered picks, strict, bounded)', () => {
+  const pickIds = [
+    galleryId,
+    otherId,
+    '33333333-3333-4333-8333-333333333333',
+    '44444444-4444-4444-8444-444444444444',
+    '55555555-5555-4555-8555-555555555555',
+    '66666666-6666-4666-8666-666666666666',
+  ];
+
+  it('accepts zero through five unique UUIDs and a strict boolean toggle', () => {
+    for (let n = 0; n <= 5; n += 1) {
+      for (const rotationEnabled of [false, true]) {
+        const body = { rotationEnabled, galleryPhotoIds: pickIds.slice(0, n) };
+        expect(saveHomeReelSchema.parse(body)).toEqual(body);
+      }
+    }
   });
 
-  it('rejects duplicates, multiple slots, invalid uuids, omitted field, and stray rotationEnabled', () => {
-    expect(saveHomeReelSchema.safeParse({ galleryPhotoIds: [galleryId, galleryId] }).success).toBe(
-      false
-    );
-    expect(saveHomeReelSchema.safeParse({ galleryPhotoIds: [galleryId, otherId] }).success).toBe(
-      false
-    );
-    expect(saveHomeReelSchema.safeParse({ galleryPhotoIds: ['invalid'] }).success).toBe(false);
-    expect(saveHomeReelSchema.safeParse({}).success).toBe(false);
-    expect(
-      saveHomeReelSchema.safeParse({ galleryPhotoIds: [], rotationEnabled: true }).success
-    ).toBe(false);
+  it('accepts uppercase UUIDs and normalizes them to lowercase', () => {
+    const letterId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const upper = letterId.toUpperCase();
+    expect(upper).not.toBe(letterId);
+    expect(saveHomeReelSchema.parse({ rotationEnabled: true, galleryPhotoIds: [upper] })).toEqual({
+      rotationEnabled: true,
+      galleryPhotoIds: [letterId],
+    });
+  });
+
+  it('rejects missing and non-boolean toggles, duplicates, malformed IDs, and six picks', () => {
+    const bodies: unknown[] = [
+      { galleryPhotoIds: [] },
+      { rotationEnabled: 'true', galleryPhotoIds: [] },
+      { rotationEnabled: 1, galleryPhotoIds: [] },
+      { rotationEnabled: null, galleryPhotoIds: [] },
+      { rotationEnabled: true, galleryPhotoIds: [galleryId, galleryId] },
+      // Case-variant duplicates: canonicalized before the uniqueness check.
+      {
+        rotationEnabled: true,
+        galleryPhotoIds: [
+          'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+        ],
+      },
+      { rotationEnabled: true, galleryPhotoIds: ['invalid'] },
+      { rotationEnabled: false, galleryPhotoIds: pickIds },
+      { rotationEnabled: true, galleryPhotoIds: [], extra: true },
+      { rotationEnabled: true },
+    ];
+    for (const body of bodies) {
+      expect(saveHomeReelSchema.safeParse(body).success).toBe(false);
+    }
   });
 });
 

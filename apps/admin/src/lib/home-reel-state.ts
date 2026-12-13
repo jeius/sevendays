@@ -1,25 +1,68 @@
 import type { AdminHomeReel, GalleryPhoto, SaveHomeReelInput } from '@sevendays/types';
 import { isGalleryPhotoPublic } from '@sevendays/types';
 
-// The Home Reel editor seam (#380 slice 1): one static Gallery-backed lead,
-// seeded from the staff read (a retained nonpublic pick still seeds the
-// draft to its id), saved as the one-element (or empty) SaveHomeReelInput.
-// The strip source is the Gallery list filtered to currently public
-// photos (active AND categorized); the retained pick drops out of the
-// strip while it stays saved, per the pick rule in packages/types.
+// The Home Reel editor seam (#381 slice 2): the ordered draft behind the
+// card. The draft IS the Save payload (toggle + 0–5 ordered Gallery ids);
+// hidden retained picks keep their slots in the draft exactly as saved.
 
-/** `#380 seam: read → draft id`. No frames → null (built-in leads); the
- * first frame's galleryPhotoId otherwise, public or retained. */
-export function homeReelDraftFromRead(read: AdminHomeReel): string | null {
-  return read.frames[0]?.galleryPhotoId ?? null;
+export type HomeReelDraft = SaveHomeReelInput;
+
+/** `#381 seam: read → draft`. Frames in read order (= position order),
+ * hidden middle picks included; the saved toggle rides along. */
+export function draftFromReel(reel: AdminHomeReel): HomeReelDraft {
+  return {
+    rotationEnabled: reel.rotationEnabled,
+    galleryPhotoIds: reel.frames.map((frame) => frame.galleryPhotoId),
+  };
 }
 
-/** `#380 seam: draft → the Save payload`. A pick sets position 1; null clears. */
-export function buildHomeReelSavePayload(draftId: string | null): SaveHomeReelInput {
-  return { galleryPhotoIds: draftId === null ? [] : [draftId] };
+/** `#381 seam: local reorder by row identity` (the package-editor law):
+ * arrayMove over the draft ids, immutable; unknown or equal ids no-op. */
+export function reorderHomeReelDraft(
+  draft: HomeReelDraft,
+  activeId: string,
+  overId: string
+): HomeReelDraft {
+  if (activeId === overId) {
+    return draft;
+  }
+  const from = draft.galleryPhotoIds.indexOf(activeId);
+  const to = draft.galleryPhotoIds.indexOf(overId);
+  if (from < 0 || to < 0) {
+    return draft;
+  }
+  const galleryPhotoIds = [...draft.galleryPhotoIds];
+  const [moved] = galleryPhotoIds.splice(from, 1);
+  galleryPhotoIds.splice(to, 0, moved as string);
+  return { ...draft, galleryPhotoIds };
 }
 
-/** `#380 seam: the strip's eligible photos`: currently public only, order kept. */
-export function eligibleHomeReelPhotos(photos: GalleryPhoto[]): GalleryPhoto[] {
-  return photos.filter(isGalleryPhotoPublic);
+/** `#381 seam: draft vs saved`. Toggle-only and order-only edits are dirty;
+ * an equal snapshot is clean. */
+export function isHomeReelDraftDirty(draft: HomeReelDraft, saved: HomeReelDraft): boolean {
+  if (draft.rotationEnabled !== saved.rotationEnabled) {
+    return true;
+  }
+  if (draft.galleryPhotoIds.length !== saved.galleryPhotoIds.length) {
+    return true;
+  }
+  return draft.galleryPhotoIds.some((id, index) => id !== saved.galleryPhotoIds[index]);
+}
+
+/** `#381 seam: the Lead`: the first draft id whose Gallery photo is
+ * currently public (the shared Gallery predicate). Hidden/absent ids are
+ * skipped, never the Lead; null when none are eligible. The API remains
+ * the final eligibility authority at Save. */
+export function firstEligibleReelPick(
+  draft: HomeReelDraft,
+  photos: readonly Pick<GalleryPhoto, 'id' | 'isActive' | 'categoryId'>[]
+): string | null {
+  const byId = new Map(photos.map((photo) => [photo.id, photo]));
+  for (const id of draft.galleryPhotoIds) {
+    const photo = byId.get(id);
+    if (photo && isGalleryPhotoPublic(photo)) {
+      return id;
+    }
+  }
+  return null;
 }

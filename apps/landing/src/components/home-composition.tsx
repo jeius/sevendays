@@ -13,16 +13,17 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ABOUT_ANCHOR_IDS } from '../lib/about-anchors';
 import { selectFeaturedPackages } from '../lib/featured';
 import { peso } from '../lib/format';
-import { leadAfterImageError, resolveHomeReelLead } from '../lib/home-reel';
+import { resolveHomeReel } from '../lib/home-reel';
 import { serviceImage } from '../lib/service-image';
 import { GALLERY_ALT_FALLBACK, photoSlides } from '../lib/viewer';
 import { CoverPanel } from './cover-panel';
 import { HERO_PHOTO, HERO_PHOTO_ALT } from './home-copy';
+import { HomeReelPlayback } from './home-reel-playback';
 import { inclusionPhrase } from './inclusions-list';
 import { PhotoViewer } from './photo-viewer';
 
 // The production home composition (Darkroom × Atelier, #366): B's cinematic
-// viewfinder hero carrying the CMS-curated static lead (#380 slice 1), the
+// viewfinder hero carrying the CMS-curated reel (#380 lead, #381 playback), the
 // sticky package index rail + exhibition plates, the dark-floor gallery wall +
 // viewer, C's expanding services strip, and the spotlight testimonials.
 // Typography tiers: Instrument Serif on large titles (3xl+), Instrument Sans
@@ -54,14 +55,12 @@ export function HomeComposition({
     ? (settings.kickerPackages ?? selection.heading)
     : selection.heading;
 
-  // The static homepage lead (#380 slice 1): the first eligible reel frame,
-  // or the built-in hero when the reel is empty or its read failed, and
-  // again when the curated image itself fails to load (#380 final fix: a
-  // cached URL can outlive its Gallery object inside the cache window).
-  const builtinLead = { src: HERO_PHOTO, alt: HERO_PHOTO_ALT };
-  const curatedLead = resolveHomeReelLead(homeReel, builtinLead);
-  const [failedLeadSrc, setFailedLeadSrc] = useState<string | null>(null);
-  const lead = leadAfterImageError(curatedLead, failedLeadSrc, builtinLead);
+  // The curated homepage reel (#381 slice 2): On with 2+ eligible frames
+  // rotates in staff order; every other case leads statically (first
+  // frame, or the built-in hero on empty/failed read). Playback and the
+  // broken-image fallback to the built-in still live in HomeReelPlayback.
+  const builtinLead = { id: 'built-in-hero', src: HERO_PHOTO, alt: HERO_PHOTO_ALT };
+  const resolvedReel = resolveHomeReel(homeReel, builtinLead);
 
   const [activePkgIndex, setActivePkgIndex] = useState(0);
   const pkgRefs = useRef<(HTMLDivElement | null)[]>([]);
@@ -159,18 +158,7 @@ export function HomeComposition({
     <div data-home-composition='darkroom-atelier'>
       {/* 1. Hero: Full-Viewport Viewfinder with Rack-Focus Entrance */}
       <section className='relative -mt-14 flex min-h-[82vh] items-end overflow-hidden bg-brand-ink pt-24 pb-14 md:pb-20'>
-        <div ref={heroBgRef} className='pointer-events-none absolute inset-0 will-change-transform'>
-          <img
-            src={lead.src}
-            alt={lead.alt}
-            onError={() => {
-              // Only a curated failure transitions; a built-in failure
-              // leaves the built-in in place (no flip-flop loop).
-              if (lead.src !== builtinLead.src) setFailedLeadSrc(lead.src);
-            }}
-            className='size-full animate-rack-focus object-cover object-right opacity-65'
-          />
-        </div>
+        <HomeReelPlayback reel={resolvedReel} fallback={builtinLead} backgroundRef={heroBgRef} />
         <div
           aria-hidden='true'
           className='pointer-events-none absolute inset-0 bg-gradient-to-r from-brand-ink/95 via-brand-ink/65 to-brand-ink/20'

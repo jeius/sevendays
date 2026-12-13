@@ -344,7 +344,7 @@ describe('the home-reel public read cache (#380)', () => {
       {
         method: 'PUT',
         headers: { ...bearer(token), 'content-type': 'application/json' },
-        body: JSON.stringify({ galleryPhotoIds: ids }),
+        body: JSON.stringify({ rotationEnabled: false, galleryPhotoIds: ids }),
       },
       testEnv(url)
     );
