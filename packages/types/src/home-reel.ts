@@ -1,10 +1,10 @@
 import { z } from 'zod';
 
-// The homepage reel (#380): the dedicated ordered-collection wire. This is
-// NOT the Site settings singleton and NOT the Gallery wire: reads resolve
-// each saved Gallery pick to a public frame (id + resolved photoUrl +
-// title, no storage keys, no positions). Every read in slice 1 returns
-// rotationEnabled false; #381 adds persistence without changing this type.
+// The homepage reel (#380/#381): the dedicated ordered-collection wire.
+// This is NOT the Site settings singleton and NOT the Gallery wire: reads
+// resolve each saved Gallery pick to a public frame (id + resolved
+// photoUrl + title, no storage keys, no positions). rotationEnabled is
+// persisted since #381 (absent settings row = Off).
 export const homeReelFrameSchema = z.strictObject({
   id: z.uuid(),
   photoUrl: z.url(),
@@ -37,11 +37,18 @@ export const adminHomeReelSchema = z.strictObject({
 
 export type AdminHomeReel = z.infer<typeof adminHomeReelSchema>;
 
-// Slice-1 Save (set or clear one Gallery-backed lead): [] clears,
-// [galleryPhotoId] sets/replaces position 1. Duplicates, multiple slots,
-// an omitted field, and a stray rotationEnabled are not valid writes.
+// Slice-2 Save (#381): the whole ordered list plus the required rotation
+// toggle, atomically. 0-5 unique UUIDs (order = rotation order), the
+// toggle present and strictly boolean (no coercion). Retained picks may
+// be currently ineligible; that is a service rule, not a wire rule.
 export const saveHomeReelSchema = z.strictObject({
-  galleryPhotoIds: z.array(z.uuid()).max(1),
+  rotationEnabled: z.boolean(),
+  galleryPhotoIds: z
+    .array(z.uuid())
+    .max(5)
+    .refine((ids) => new Set(ids).size === ids.length, {
+      error: 'Duplicate gallery photo ids are not allowed.',
+    }),
 });
 
 export type SaveHomeReelInput = z.infer<typeof saveHomeReelSchema>;

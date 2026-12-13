@@ -336,6 +336,7 @@ describe('admin_mutation events (M6 #183, one per committed CMS write)', () => {
     if (!photo) throw new Error('photo fixture missing');
     const lines = captureLines();
     const res = await authed('PUT', '/api/v1/admin/home-reel', 'mut-reel@sevendays.test', {
+      rotationEnabled: false,
       galleryPhotoIds: [photo.id],
     });
     expect(res.status).toBe(200);

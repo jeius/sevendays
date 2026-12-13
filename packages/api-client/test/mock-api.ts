@@ -274,6 +274,7 @@ const HOME_REEL_STAFF_FRAMES = [
   },
 ];
 let MOCK_HOME_REEL_STAFF_FRAMES = [...HOME_REEL_STAFF_FRAMES];
+let MOCK_HOME_REEL_ROTATION = false;
 const homeReelStaffFrameFor = (galleryPhotoId: string) =>
   HOME_REEL_STAFF_FRAMES.find((f) => f.galleryPhotoId === galleryPhotoId);
 type BrokenHomeReelKind = 'invalid-url' | 'r2key' | 'invalid-is-public';
@@ -391,7 +392,7 @@ const makeApi = ({
         frames: frames.map((f) => ({ ...f, r2Key: 'gallery/secret-key.jpg' })),
       });
     }
-    return c.json({ rotationEnabled: false, frames });
+    return c.json({ rotationEnabled: MOCK_HOME_REEL_ROTATION, frames });
   });
 
   const studioServices = new Hono<MockEnv>().get('/', (c) =>
@@ -503,7 +504,7 @@ const makeApi = ({
         frames: HOME_REEL_STAFF_FRAMES.map((f) => ({ ...f, isPublic: 'yes' })),
       };
     }
-    return { rotationEnabled: false, frames: MOCK_HOME_REEL_STAFF_FRAMES };
+    return { rotationEnabled: MOCK_HOME_REEL_ROTATION, frames: MOCK_HOME_REEL_STAFF_FRAMES };
   };
 
   // M7 #213: a minimal admin subtree, the delete wrappers' loopback leg.
@@ -564,24 +565,35 @@ const makeApi = ({
           return c.json(staffHomeReelPayload());
         }
         const input = c.req.valid('json');
+        MOCK_HOME_REEL_ROTATION = input.rotationEnabled;
         if (input.galleryPhotoIds.length === 0) {
           MOCK_HOME_REEL_STAFF_FRAMES = [];
-          return c.json({ rotationEnabled: false, frames: MOCK_HOME_REEL_STAFF_FRAMES });
+          return c.json({
+            rotationEnabled: MOCK_HOME_REEL_ROTATION,
+            frames: MOCK_HOME_REEL_STAFF_FRAMES,
+          });
         }
-        const frame = homeReelStaffFrameFor(input.galleryPhotoIds[0] ?? '');
-        if (!frame) {
+        const frames = input.galleryPhotoIds.map((id) => homeReelStaffFrameFor(id));
+        const missingIndex = frames.findIndex((f) => !f);
+        if (missingIndex !== -1) {
           return c.json(
             {
               error: 'Choose a public Gallery photo.',
               details: [
-                { path: ['galleryPhotoIds', '0'], message: 'Choose a public Gallery photo.' },
+                {
+                  path: ['galleryPhotoIds', String(missingIndex)],
+                  message: 'Choose a public Gallery photo.',
+                },
               ],
             },
             400
           );
         }
-        MOCK_HOME_REEL_STAFF_FRAMES = [{ ...frame, isPublic: true }];
-        return c.json({ rotationEnabled: false, frames: MOCK_HOME_REEL_STAFF_FRAMES });
+        MOCK_HOME_REEL_STAFF_FRAMES = frames.flatMap((f) => (f ? [{ ...f, isPublic: true }] : []));
+        return c.json({
+          rotationEnabled: MOCK_HOME_REEL_ROTATION,
+          frames: MOCK_HOME_REEL_STAFF_FRAMES,
+        });
       }
     )
     .get('/testimonial-submissions', (c) => c.json(MOCK_SUBMISSIONS))
