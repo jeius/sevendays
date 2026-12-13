@@ -432,8 +432,14 @@ try {
     };
     const delayedContext = await browser.newContext();
     const delayedPage = await delayedContext.newPage();
+    // Delay ONLY the first script (the client entry): hydration cannot
+    // start until it lands seconds later, while the SSR <img> 404 from
+    // the stub completes almost immediately. Delaying every chunk would
+    // stall networkidle past the navigation timeout.
+    let entryDelayed = false;
     await delayedPage.route('**/*', async (route) => {
-      if (route.request().resourceType() === 'script') {
+      if (route.request().resourceType() === 'script' && !entryDelayed) {
+        entryDelayed = true;
         await new Promise((r) => setTimeout(r, 5000));
       }
       await route.continue();
