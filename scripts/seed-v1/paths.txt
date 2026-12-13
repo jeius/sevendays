@@ -37,7 +37,7 @@ docs/plan.md
 docs/progress.md
 docs/specs
 docs/agents
-docs/superpowers
+docs/plans
 docs/drafts
 docs/adr/0005-hourly-slot-grid-capacity.md
 docs/adr/0012-exactly-one-booked-offering.md
