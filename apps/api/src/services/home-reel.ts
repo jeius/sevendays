@@ -2,7 +2,7 @@ import type { Database } from '@sevendays/db';
 import { galleryPhotos, homeReelFrames, homeReelSettings } from '@sevendays/db';
 import type { AdminHomeReel, HomeReel, SaveHomeReelInput } from '@sevendays/types';
 import { isGalleryPhotoPublic } from '@sevendays/types';
-import { asc, eq, inArray, sql } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import type { Env } from '../env.js';
 import { type AdminCreateResult, type AdminDetail, AdminSaveError } from './admin-shared.js';
 import { type AuditActor, type AuditTx, writeAuditRow } from './audit.js';
@@ -99,8 +99,10 @@ export async function readAdminHomeReel(db: Database, env: ReelEnv): Promise<Adm
 /**
  * The slice-2 Save, ONE audited transaction: the fixed settings row is
  * upserted first (serializing concurrent Saves as whole payloads), then
- * the requested Gallery photos are locked in deterministic ID order and
- * validated — a pick already in the saved list may be currently hidden
+ * the requested Gallery photos are locked one row per statement in
+ * canonical UUID order (the shared lock-order contract with the Gallery
+ * reorder, below) and validated — a pick already in the saved list may
+ * be currently hidden
  * (retained), a newly requested pick must exist and be public. An invalid
  * pick throws AdminSaveError so the upserted toggle rolls back with the
  * order. Frames are deleted and reinserted at positions 1..N (no transient
@@ -124,19 +126,31 @@ export async function saveHomeReel(
           set: { rotationEnabled: input.rotationEnabled },
         });
 
-      const requested =
-        input.galleryPhotoIds.length > 0
-          ? await tx
-              .select({
-                id: galleryPhotos.id,
-                isActive: galleryPhotos.isActive,
-                categoryId: galleryPhotos.categoryId,
-              })
-              .from(galleryPhotos)
-              .where(inArray(galleryPhotos.id, input.galleryPhotoIds))
-              .orderBy(asc(galleryPhotos.id))
-              .for('update')
-          : [];
+      // Shared lock-order contract with the Gallery reorder
+      // (setGalleryPhotoOrder, admin-gallery.ts): both writers acquire
+      // gallery_photos row locks in canonical (lowercase) UUID order, so
+      // concurrent reel Save + Gallery reorder cannot deadlock. Lock
+      // order is guaranteed by issuing ONE single-row SELECT … FOR
+      // UPDATE per requested id in sorted order — each statement locks
+      // exactly one row. (A single SELECT … WHERE id IN (…) ORDER BY id
+      // FOR UPDATE would NOT guarantee this: Postgres plans
+      // LockRows -> Sort -> Seq Scan, locking rows in scan order.)
+      const lockOrder = [...input.galleryPhotoIds].sort((a, b) =>
+        a.toLowerCase().localeCompare(b.toLowerCase())
+      );
+      const requested: { id: string; isActive: boolean; categoryId: string | null }[] = [];
+      for (const id of lockOrder) {
+        const [photo] = await tx
+          .select({
+            id: galleryPhotos.id,
+            isActive: galleryPhotos.isActive,
+            categoryId: galleryPhotos.categoryId,
+          })
+          .from(galleryPhotos)
+          .where(eq(galleryPhotos.id, id))
+          .for('update');
+        if (photo) requested.push(photo);
+      }
       const byId = new Map(requested.map((photo) => [photo.id, photo]));
 
       const currentRows = await tx
