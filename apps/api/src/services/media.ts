@@ -103,28 +103,31 @@ export async function presignUpload(
   return { key, uploadUrl: signed.url };
 }
 
+export type VerifyStagingResult =
+  | { ok: true; stagingKey: string; contentType: string }
+  | {
+      ok: false;
+      reason: 'foreign_key' | 'not_found' | 'cap_violation';
+      details: { path: string[]; message: string }[];
+    };
+
 /**
- * The commit contract (trust-but-verify, closed): HEAD-verify the staging
- * object → enforce the caps (10 MiB, image/jpeg, PNG for the site-logo
- * purpose only, #246, the presigned PUT carried
- * no size condition, so this is the real gate) → promote to the immutable
- * final key via the binding (no S3 credentials involved) → delete the
- * staging key → hand the final key back for the caller to persist (#137).
- * Miss or violation deletes the object and answers the typed 400 shape. A
- * staging key that was never minted by presign (anything not tmp/<uuid>.jpg)
- * is refused WITHOUT deleting, the commit path must never be able to delete
- * an arbitrary (promoted) object.
+ * The non-destructive staging preflight (#382): the same closed checks
+ * commitUpload runs (presign-minted shape → HEAD → caps by purpose) but
+ * WITHOUT promoting or deleting anything, so a multi-upload Save can
+ * validate every staging key before it touches the first one. A key
+ * that was never minted by presign is refused without any bucket write,
+ * exactly as on the commit path.
  */
-export async function commitUpload(
+export async function verifyStagingObject(
   bucket: R2Bucket,
   input: { stagingKey: string; purpose: MediaPurpose }
-): Promise<CommitUploadResult> {
+): Promise<VerifyStagingResult> {
   const stagingKey = mediaStagingKeySchema.safeParse(input.stagingKey);
   if (!stagingKey.success) {
     return {
       ok: false,
       reason: 'foreign_key',
-      message: 'Invalid staging key.',
       details: [
         {
           path: ['key'],
@@ -138,7 +141,6 @@ export async function commitUpload(
     return {
       ok: false,
       reason: 'not_found',
-      message: 'Upload not found: the PUT may have failed, expired, or been already committed.',
       details: [{ path: ['key'], message: 'no object at the staging key' }],
     };
   }
@@ -161,15 +163,58 @@ export async function commitUpload(
     });
   }
   if (violations.length > 0) {
-    await bucket.delete(stagingKey.data);
+    return { ok: false, reason: 'cap_violation', details: violations };
+  }
+  return { ok: true, stagingKey: stagingKey.data, contentType };
+}
+
+/**
+ * The commit contract (trust-but-verify, closed): HEAD-verify the staging
+ * object → enforce the caps (10 MiB, image/jpeg, PNG for the site-logo
+ * purpose only, #246, the presigned PUT carried
+ * no size condition, so this is the real gate) → promote to the immutable
+ * final key via the binding (no S3 credentials involved) → delete the
+ * staging key → hand the final key back for the caller to persist (#137).
+ * A miss answers the typed 400 shape untouched; a cap violation deletes the
+ * staging object (the #382 preflight above never does). A
+ * staging key that was never minted by presign (anything not tmp/<uuid>.jpg)
+ * is refused WITHOUT deleting, the commit path must never be able to delete
+ * an arbitrary (promoted) object.
+ */
+export async function commitUpload(
+  bucket: R2Bucket,
+  input: { stagingKey: string; purpose: MediaPurpose }
+): Promise<CommitUploadResult> {
+  const verified = await verifyStagingObject(bucket, input);
+  if (!verified.ok) {
+    if (verified.reason === 'foreign_key') {
+      return {
+        ok: false,
+        reason: verified.reason,
+        message: 'Invalid staging key.',
+        details: verified.details,
+      };
+    }
+    if (verified.reason === 'not_found') {
+      return {
+        ok: false,
+        reason: verified.reason,
+        message: 'Upload not found: the PUT may have failed, expired, or been already committed.',
+        details: verified.details,
+      };
+    }
+    // Cap violation on the commit path: the object is deleted (the
+    // preflight itself never deletes; this is the commit's own cleanup).
+    await bucket.delete(input.stagingKey);
     return {
       ok: false,
-      reason: 'cap_violation',
+      reason: verified.reason,
       message: 'Upload failed the media caps and was deleted.',
-      details: violations,
+      details: verified.details,
     };
   }
-  const src = await bucket.get(stagingKey.data);
+  const { stagingKey, contentType } = verified;
+  const src = await bucket.get(stagingKey);
   if (!src) {
     // Vanished between head and get (strongly consistent binding, this is a
     // concurrent commit winning the race, or a manual delete). Nothing to
@@ -185,7 +230,7 @@ export async function commitUpload(
   await bucket.put(finalKey, src.body, {
     httpMetadata: { contentType, cacheControl: IMMUTABLE_CACHE_CONTROL },
   });
-  await bucket.delete(stagingKey.data);
+  await bucket.delete(stagingKey);
   return { ok: true, finalKey };
 }
 

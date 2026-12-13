@@ -15,7 +15,7 @@ import type { RequestLogger } from '../observability/logger.js';
 import { type AdminDetail, type AdminWriteFailure, AdminSaveError } from './admin-shared.js';
 import { type AuditActor, type AuditTx, writeAuditRow } from './audit.js';
 import { publicGalleryPhotoFilter } from './gallery.js';
-import { commitUpload, resolveMediaUrl } from './media.js';
+import { commitUpload, resolveMediaUrl, verifyStagingObject } from './media.js';
 
 // The homepage reel seam (#380/#381, reel-only uploads #382): its own
 // ordered collection mixing Gallery picks and reel-owned uploads, plus
@@ -26,7 +26,11 @@ import { commitUpload, resolveMediaUrl } from './media.js';
 // for an upload (staging objects promoted by the Save become the frame's
 // immutable home-reel/ object).
 
-type ReelEnv = Pick<Env, 'MEDIA_PUBLIC_BASE_URL' | 'MEDIA_BUCKET'>;
+type ReelEnv = Pick<Env, 'MEDIA_PUBLIC_BASE_URL' | 'MEDIA_BUCKET'> & {
+  // Injectable retirement bound (#382 review): a slow bucket delete must
+  // not hold the committed Save's confirmation hostage.
+  MEDIA_RETIRE_TIMEOUT_MS?: string | number;
+};
 type ReelExecutor = Database | AuditTx;
 
 async function readReel(
@@ -138,6 +142,8 @@ export async function readAdminHomeReel(db: Database, env: ReelEnv): Promise<Adm
 
 const GALLERY_PICK_MESSAGE = 'Choose a public Gallery photo.';
 const SAVED_REEL_MESSAGE = 'Choose a saved reel photo.';
+const STALE_OMISSION_MESSAGE =
+  'A reel-only photo was added in another session. Refresh before saving.';
 
 /**
  * The known-reference gate, run BEFORE any bucket I/O (a rejected Save
@@ -176,6 +182,22 @@ function referenceDetails(
       }
     }
   });
+  // Explicit removal acknowledgement (#382 review Critical): a currently
+  // saved reel-only frame the payload neither retains nor acknowledges as
+  // removed is a stale omission — some other session published it after
+  // this editor loaded. Rejecting here (both checks) means no promotion,
+  // no retirement, no audit: the frame-owned file can never be deleted by
+  // a Save that never saw it. Ids already gone are simply not in the
+  // current set and are ignored.
+  const retainedIds = new Set(
+    input.frames.flatMap((f) => (f.source === 'reel-only' ? [f.frameId] : []))
+  );
+  const acknowledged = new Set(input.removedReelOnlyFrameIds);
+  for (const id of currentReelOnlyIds) {
+    if (!retainedIds.has(id) && !acknowledged.has(id)) {
+      details.push({ path: ['removedReelOnlyFrameIds'], message: STALE_OMISSION_MESSAGE });
+    }
+  }
   return details;
 }
 
@@ -208,6 +230,56 @@ function invalidFailure(details: AdminDetail[]): AdminWriteFailure {
   };
 }
 
+function retireTimeoutMs(env: ReelEnv): number {
+  const parsed = Number(env.MEDIA_RETIRE_TIMEOUT_MS);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1000;
+}
+
+/**
+ * Post-commit retirement, bounded (#382 review Important 4): every
+ * departed key is attempted exactly once, concurrently; each attempt is
+ * capped at the injectable timeout. A rejection or timeout flips the
+ * verdict to `unconfirmed` with one sanitized warning per failed key —
+ * never a rollback of the committed Save, never a retry, never a bucket
+ * recheck. The returned promise is what the route awaits AFTER logging
+ * the mutation and requesting eviction, so a slow bucket cannot delay
+ * either.
+ */
+async function retireDepartedKeys(
+  env: ReelEnv,
+  keys: readonly string[],
+  log?: RequestLogger
+): Promise<AdminHomeReelSaveResult['photoCleanup']> {
+  if (keys.length === 0) {
+    return 'complete';
+  }
+  const timeoutMs = retireTimeoutMs(env);
+  const attempts = keys.map(async (key) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        env.MEDIA_BUCKET.delete(key),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('retire timeout')), timeoutMs);
+        }),
+      ]);
+      return true;
+    } catch {
+      if (log) {
+        logMediaFailure(log, { op: 'retire', reason: 'delete_failed' });
+      }
+      return false;
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
+  });
+  const settled = await Promise.allSettled(attempts);
+  const anyFailed = settled.some((r) => r.status === 'rejected' || r.value === false);
+  return anyFailed ? 'unconfirmed' : 'complete';
+}
+
 /**
  * The #382 Save, ONE audited transaction preceded by bucket promotion:
  * known-invalid references reject before any promotion; new staging
@@ -233,7 +305,14 @@ export async function saveHomeReel(
   audit: AuditActor,
   input: SaveHomeReelInput,
   log?: RequestLogger
-): Promise<AdminWriteFailure | { ok: true; row: AdminHomeReelSaveResult }> {
+): Promise<
+  | AdminWriteFailure
+  | {
+      ok: true;
+      row: AdminHomeReel;
+      cleanup: Promise<AdminHomeReelSaveResult['photoCleanup']>;
+    }
+> {
   // (1) Known-invalid references reject before promotion (zero puts).
   const galleryIds = input.frames.flatMap((f) =>
     f.source === 'gallery' ? [f.galleryPhotoId] : []
@@ -261,7 +340,34 @@ export async function saveHomeReel(
     return invalidFailure(knownDetails);
   }
 
-  // (2) Verify + promote new staging uploads (the existing media gate).
+  // (2) Preflight EVERY new upload non-destructively (#382 review
+  // Important 3): HEAD/size/type only — zero puts, zero deletes — so a
+  // later invalid row can never consume an earlier valid staging key.
+  // Staff can drop the offending row and retry the same staging keys.
+  const preflightDetails: AdminDetail[] = [];
+  for (const [index, frame] of input.frames.entries()) {
+    if (frame.source !== 'reel-upload') continue;
+    const verified = await verifyStagingObject(env.MEDIA_BUCKET, {
+      stagingKey: frame.stagingKey,
+      purpose: 'home-reel-photo',
+    });
+    if (!verified.ok) {
+      if (log) {
+        logMediaFailure(log, { op: 'commit', reason: verified.reason });
+      }
+      for (const detail of verified.details) {
+        preflightDetails.push({
+          path: ['frames', String(index), 'stagingKey'],
+          message: detail.message,
+        });
+      }
+    }
+  }
+  if (preflightDetails.length > 0) {
+    return invalidFailure(preflightDetails);
+  }
+
+  // (2b) Verify + promote new staging uploads (the existing media gate).
   const promoted = new Map<string, string>();
   for (const [index, frame] of input.frames.entries()) {
     if (frame.source !== 'reel-upload') continue;
@@ -397,19 +503,9 @@ export async function saveHomeReel(
     throw error;
   }
 
-  // (4) Post-commit retirement: attempt every departed key; a rejection
-  // never rolls back the committed Save and never retries — it only
-  // flips the verdict to `unconfirmed` with a sanitized warning.
-  let photoCleanup: AdminHomeReelSaveResult['photoCleanup'] = 'complete';
-  for (const key of committed.departedKeys) {
-    try {
-      await env.MEDIA_BUCKET.delete(key);
-    } catch {
-      photoCleanup = 'unconfirmed';
-      if (log) {
-        logMediaFailure(log, { op: 'retire', reason: 'delete_failed' });
-      }
-    }
-  }
-  return { ok: true, row: { ...committed.row, photoCleanup } };
+  // (4) Post-commit retirement starts at the commit boundary; the caller
+  // (route) logs + evicts first, then awaits this bounded promise for the
+  // verdict it stamps onto the response.
+  const cleanup = retireDepartedKeys(env, committed.departedKeys, log);
+  return { ok: true, row: committed.row, cleanup };
 }

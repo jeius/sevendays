@@ -208,6 +208,8 @@ describe('commitUpload', () => {
     expect(b.finalKey).toMatch(/^home-reel\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.jpg$/);
     expect(a.finalKey).not.toBe(b.finalKey);
     expect(stub.putCalls).toHaveLength(2);
+    expect(stub.putCalls[0]?.key).toBe(a.finalKey);
+    expect(stub.putCalls[1]?.key).toBe(b.finalKey);
     for (const putCall of stub.putCalls) {
       expect(putCall.value).toBe('staging-bytes');
       expect(putCall.options).toEqual({

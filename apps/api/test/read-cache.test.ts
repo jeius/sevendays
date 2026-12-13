@@ -348,6 +348,7 @@ describe('the home-reel public read cache (#380)', () => {
         body: JSON.stringify({
           rotationEnabled: false,
           frames: ids.map((id) => ({ source: 'gallery', galleryPhotoId: id })),
+          removedReelOnlyFrameIds: [],
         }),
       },
       testEnv(url)

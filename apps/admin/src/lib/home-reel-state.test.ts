@@ -73,6 +73,7 @@ describe('draftFromReel (read → draft)', () => {
   it('keeps a hidden middle pick and the saved flag, in order', () => {
     expect(seam.draftFromReel(reelABC)).toEqual({
       rotationEnabled: true,
+      removedReelOnlyFrameIds: [],
       frames: [galFrame(idA), galFrame(idB), galFrame(idC)],
     });
   });
@@ -88,6 +89,7 @@ describe('draftFromReel (read → draft)', () => {
   it('empty reel → off with no frames', () => {
     expect(seam.draftFromReel(emptyReel)).toEqual({
       rotationEnabled: false,
+      removedReelOnlyFrameIds: [],
       frames: [],
     });
   });
@@ -96,12 +98,14 @@ describe('draftFromReel (read → draft)', () => {
 describe('reorderHomeReelDraft (namespaced row ids)', () => {
   const draft: seam.HomeReelDraft = {
     rotationEnabled: true,
+    removedReelOnlyFrameIds: [],
     frames: [galFrame(idA), galFrame(idB), galFrame(idC)],
   };
 
   it('moving C onto A yields [C, A, B] and keeps the toggle', () => {
     expect(seam.reorderHomeReelDraft(draft, rowId(galFrame(idC)), rowId(galFrame(idA)))).toEqual({
       rotationEnabled: true,
+      removedReelOnlyFrameIds: [],
       frames: [galFrame(idC), galFrame(idA), galFrame(idB)],
     });
   });
@@ -109,6 +113,7 @@ describe('reorderHomeReelDraft (namespaced row ids)', () => {
   it('namespaced reorder does not mutate input', () => {
     const mixed: seam.HomeReelDraft = {
       rotationEnabled: false,
+      removedReelOnlyFrameIds: [],
       frames: [
         galFrame(idA),
         { source: 'reel-upload', stagingKey: STAGING, alt: 'New upload' },
@@ -130,6 +135,7 @@ describe('reorderHomeReelDraft (namespaced row ids)', () => {
     seam.reorderHomeReelDraft(draft, rowId(galFrame(idC)), rowId(galFrame(idA)));
     expect(draft).toEqual({
       rotationEnabled: true,
+      removedReelOnlyFrameIds: [],
       frames: [galFrame(idA), galFrame(idB), galFrame(idC)],
     });
   });
@@ -149,6 +155,7 @@ describe('reorderHomeReelDraft (namespaced row ids)', () => {
 describe('isHomeReelDraftDirty', () => {
   const saved: seam.HomeReelDraft = {
     rotationEnabled: false,
+    removedReelOnlyFrameIds: [],
     frames: [galFrame(idA), { source: 'reel-only', frameId: reelOnlyId, alt: 'Studio portrait' }],
   };
 
@@ -156,6 +163,7 @@ describe('isHomeReelDraftDirty', () => {
     expect(
       seam.isHomeReelDraftDirty(saved, {
         rotationEnabled: false,
+        removedReelOnlyFrameIds: [],
         frames: [
           galFrame(idA),
           { source: 'reel-only', frameId: reelOnlyId, alt: 'Studio portrait' },
@@ -171,7 +179,11 @@ describe('isHomeReelDraftDirty', () => {
   it('order-only edit → dirty', () => {
     expect(
       seam.isHomeReelDraftDirty(
-        { rotationEnabled: false, frames: [...saved.frames].reverse() },
+        {
+          rotationEnabled: false,
+          removedReelOnlyFrameIds: [],
+          frames: [...saved.frames].reverse(),
+        },
         saved
       )
     ).toBe(true);
@@ -179,7 +191,16 @@ describe('isHomeReelDraftDirty', () => {
 
   it('membership edit → dirty', () => {
     expect(
-      seam.isHomeReelDraftDirty({ rotationEnabled: false, frames: [galFrame(idA)] }, saved)
+      seam.isHomeReelDraftDirty(
+        { rotationEnabled: false, removedReelOnlyFrameIds: [], frames: [galFrame(idA)] },
+        saved
+      )
+    ).toBe(true);
+  });
+
+  it('detects removal-acknowledgement-only changes', () => {
+    expect(
+      seam.isHomeReelDraftDirty({ ...saved, removedReelOnlyFrameIds: [reelOnlyId] }, saved)
     ).toBe(true);
   });
 
@@ -188,6 +209,7 @@ describe('isHomeReelDraftDirty', () => {
       seam.isHomeReelDraftDirty(
         {
           rotationEnabled: false,
+          removedReelOnlyFrameIds: [],
           frames: [galFrame(idA), { source: 'reel-only', frameId: reelOnlyId, alt: 'Edited alt' }],
         },
         saved
@@ -197,10 +219,12 @@ describe('isHomeReelDraftDirty', () => {
       seam.isHomeReelDraftDirty(
         {
           rotationEnabled: false,
+          removedReelOnlyFrameIds: [],
           frames: [galFrame(idA), uploadFrameDraft('Edited alt')],
         },
         {
           rotationEnabled: false,
+          removedReelOnlyFrameIds: [],
           frames: [galFrame(idA), uploadFrameDraft('Original alt')],
         }
       )
@@ -216,20 +240,31 @@ describe('firstEligibleReelPick', () => {
   it('[hidden, publicA, publicB] → gallery:publicA (hidden Gallery rows remain ineligible)', () => {
     const draft: seam.HomeReelDraft = {
       rotationEnabled: true,
+      removedReelOnlyFrameIds: [],
       frames: [galFrame(idB), galFrame(idA), galFrame(idC)],
     };
     expect(seam.firstEligibleReelPick(draft, [hiddenB, publicA, publicC])).toBe(`gallery:${idA}`);
   });
 
   it('returns null when none are eligible', () => {
-    const draft: seam.HomeReelDraft = { rotationEnabled: true, frames: [galFrame(idB)] };
+    const draft: seam.HomeReelDraft = {
+      rotationEnabled: true,
+      removedReelOnlyFrameIds: [],
+      frames: [galFrame(idB)],
+    };
     expect(seam.firstEligibleReelPick(draft, [hiddenB])).toBeNull();
-    expect(seam.firstEligibleReelPick({ rotationEnabled: true, frames: [] }, [])).toBeNull();
+    expect(
+      seam.firstEligibleReelPick(
+        { rotationEnabled: true, removedReelOnlyFrameIds: [], frames: [] },
+        []
+      )
+    ).toBeNull();
   });
 
   it('skips ids absent from the Gallery read', () => {
     const draft: seam.HomeReelDraft = {
       rotationEnabled: false,
+      removedReelOnlyFrameIds: [],
       frames: [galFrame(uuid(42)), galFrame(idA)],
     };
     expect(seam.firstEligibleReelPick(draft, [publicA, publicB])).toBe(`gallery:${idA}`);
@@ -238,11 +273,13 @@ describe('firstEligibleReelPick', () => {
   it('a reel-only or reel-upload frame leads ahead of a later public Gallery pick', () => {
     const retained: seam.HomeReelDraft = {
       rotationEnabled: true,
+      removedReelOnlyFrameIds: [],
       frames: [{ source: 'reel-only', frameId: reelOnlyId, alt: 'Studio portrait' }, galFrame(idA)],
     };
     expect(seam.firstEligibleReelPick(retained, [publicA])).toBe(`reel-only:${reelOnlyId}`);
     const fresh: seam.HomeReelDraft = {
       rotationEnabled: true,
+      removedReelOnlyFrameIds: [],
       frames: [{ source: 'reel-upload', stagingKey: STAGING, alt: 'New' }, galFrame(idA)],
     };
     expect(seam.firstEligibleReelPick(fresh, [publicA])).toBe(`reel-upload:${STAGING}`);

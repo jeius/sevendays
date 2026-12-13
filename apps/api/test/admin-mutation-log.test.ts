@@ -338,6 +338,7 @@ describe('admin_mutation events (M6 #183, one per committed CMS write)', () => {
     const res = await authed('PUT', '/api/v1/admin/home-reel', 'mut-reel@sevendays.test', {
       rotationEnabled: false,
       frames: [{ source: 'gallery', galleryPhotoId: photo.id }],
+      removedReelOnlyFrameIds: [],
     });
     expect(res.status).toBe(200);
     const reelLines = mutations(lines).filter((line) => line.entity === 'home-reel');

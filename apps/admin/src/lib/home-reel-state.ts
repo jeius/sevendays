@@ -35,6 +35,7 @@ export function homeReelFrameRowId(frame: HomeReelSaveFrame): string {
 export function draftFromReel(reel: AdminHomeReel): HomeReelDraft {
   return {
     rotationEnabled: reel.rotationEnabled,
+    removedReelOnlyFrameIds: [],
     frames: reel.frames.map(
       (frame): HomeReelSaveFrame =>
         frame.source === 'gallery'
@@ -80,13 +81,22 @@ function frameEquals(a: HomeReelSaveFrame, b: HomeReelSaveFrame): boolean {
   }
 }
 
-/** `#381 seam: draft vs saved`. Toggle-only, order-only, membership and
- * alt-only edits are dirty; an equal snapshot is clean. */
+/** `#381 seam: draft vs saved`. Toggle-only, order-only, membership,
+ * alt-only and removal-acknowledgement edits are dirty; an equal
+ * snapshot is clean. */
 export function isHomeReelDraftDirty(draft: HomeReelDraft, saved: HomeReelDraft): boolean {
   if (draft.rotationEnabled !== saved.rotationEnabled) {
     return true;
   }
   if (draft.frames.length !== saved.frames.length) {
+    return true;
+  }
+  if (draft.removedReelOnlyFrameIds.length !== saved.removedReelOnlyFrameIds.length) {
+    return true;
+  }
+  if (
+    draft.removedReelOnlyFrameIds.some((id, index) => id !== saved.removedReelOnlyFrameIds[index])
+  ) {
     return true;
   }
   return draft.frames.some((frame, index) => {

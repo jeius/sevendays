@@ -79,12 +79,24 @@ const EMPTY_SITE_SETTINGS = {
   contactPhone: null,
 };
 
-// 1x1 JPEG (the browser-side upload fixture) and 1x1 PNG (image reads).
+// A small canvas-generated JPEG that actually decodes in Chromium
+// (the browser-side upload fixture; the blob-preview assertion needs a
+// loadable image) and the 1x1 PNG (image reads).
 const JPEG = Buffer.from(
-  '/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwcJC4nICIsIxwcK' +
-    'DcpLDAxNDQ0Hyc5PTgyPC4zNDH/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy' +
-    'MjL/wAARCAABAAEDASIAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAU' +
-    'AQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AvwH/2Q==',
+  '/9j/4AAQSkZJRgABAQAAAQABAAD/4gHYSUNDX1BST0ZJTEUAAQEAAAHIAAAAAAQwAABtbnRyUkdC' +
+    'IFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAA' +
+    'AADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlk' +
+    'ZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAA' +
+    'ABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAA' +
+    'AAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAA' +
+    'AABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEA' +
+    'AAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAA' +
+    'ACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADb/2wBDAAMCAgMCAgMDAwMEAwME' +
+    'BQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQME' +
+    'BAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU' +
+    'FBQUFBT/wAARCAADAAQDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAA' +
+    'AAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAABv/EABQRAQAAAAAAAAAAAAAAAAAAAAD/' +
+    '2gAMAwEAAhEDEQA/AJQAHM3/2Q==',
   'base64'
 );
 const PNG = Buffer.from(
@@ -131,6 +143,8 @@ const state = {
   galleryWrites: 0,
   unexpectedWrites: [],
   unexpectedGets: [],
+  externalRequests: [],
+  fixtureErrors: [],
   requestCounts: {},
   mintedFrameSeq: 0,
 };
@@ -194,111 +208,119 @@ const fixture = createServer((req, res) => {
   const chunks = [];
   req.on('data', (c) => chunks.push(c));
   req.on('end', () => {
-    const bodyBuf = Buffer.concat(chunks);
-    const text = bodyBuf.toString('utf8');
-    let parsed = null;
     try {
-      parsed = text ? JSON.parse(text) : null;
-    } catch {
-      parsed = null;
-    }
-    const hasAuth =
-      typeof req.headers.authorization === 'string' && req.headers.authorization.length > 0;
-    // The probe's own direct snapshot fetches (tagged) are not staff
-    // reads: they must not pollute the staff-bearer record below.
-    const recordStaffRead = () => {
-      if (req.headers['x-probe-snapshot']) state.snapshotReads += 1;
-      else state.staffReadAuth.push(hasAuth);
-    };
-    const path = url.pathname;
-    const countKey = `${req.method} ${path}`;
-    state.requestCounts[countKey] = (state.requestCounts[countKey] ?? 0) + 1;
+      const bodyBuf = Buffer.concat(chunks);
+      const text = bodyBuf.toString('utf8');
+      let parsed = null;
+      try {
+        parsed = text ? JSON.parse(text) : null;
+      } catch {
+        parsed = null;
+      }
+      const hasAuth =
+        typeof req.headers.authorization === 'string' && req.headers.authorization.length > 0;
+      // The probe's own direct snapshot fetches (tagged) are not staff
+      // reads: they must not pollute the staff-bearer record below.
+      const recordStaffRead = () => {
+        if (req.headers['x-probe-snapshot']) state.snapshotReads += 1;
+        else state.staffReadAuth.push(hasAuth);
+      };
+      const path = url.pathname;
+      const countKey = `${req.method} ${path}`;
+      state.requestCounts[countKey] = (state.requestCounts[countKey] ?? 0) + 1;
 
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, cors);
-      res.end();
-      return;
-    }
-    // Browser-direct signed-PUT substitute (loopback only by construction).
-    if (path.startsWith('/media-upload/')) {
-      if (req.method !== 'PUT') {
-        state.unexpectedWrites.push(`${req.method} ${path}`);
-        return json(405, { error: 'probe fixture rejects writes' });
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, cors);
+        res.end();
+        return;
       }
-      state.mediaPuts.push({
-        key: decodeURIComponent(path.slice('/media-upload/'.length)),
-        contentType: req.headers['content-type'] ?? null,
-        bytes: bodyBuf,
-      });
-      res.writeHead(200, cors);
-      res.end();
-      return;
-    }
-    if (path.startsWith('/images/')) {
-      if (req.method !== 'GET') {
-        state.unexpectedWrites.push(`${req.method} ${path}`);
-        return json(405, { error: 'probe fixture rejects writes' });
-      }
-      const isPng = path.endsWith('.png');
-      res.writeHead(200, { ...cors, 'content-type': isPng ? 'image/png' : 'image/jpeg' });
-      res.end(isPng ? PNG : JPEG);
-      return;
-    }
-    if (path === '/api/v1/admin/media/presign' && req.method === 'POST') {
-      state.presigns.push({ body: parsed, hasAuth });
-      const key = `tmp/${randomUUID()}.jpg`;
-      return json(200, { key, uploadUrl: `${fixtureOrigin}/media-upload/${key}` });
-    }
-    if (path === '/api/v1/admin/home-reel' && req.method === 'GET') {
-      recordStaffRead();
-      return json(200, state.staffReel);
-    }
-    if (path === '/api/v1/admin/home-reel' && req.method === 'PUT') {
-      if (state.saveMode === 'fail') {
-        state.saves.push({ body: parsed, hasAuth, responseBody: null, mode: 'fail' });
-        return json(400, {
-          error: 'Fixture forced pre-commit failure.',
-          details: [{ path: ['frames', '0', 'stagingKey'] }],
+      // Browser-direct signed-PUT substitute (loopback only by construction).
+      if (path.startsWith('/media-upload/')) {
+        if (req.method !== 'PUT') {
+          state.unexpectedWrites.push(`${req.method} ${path}`);
+          return json(405, { error: 'probe fixture rejects writes' });
+        }
+        state.mediaPuts.push({
+          key: decodeURIComponent(path.slice('/media-upload/'.length)),
+          contentType: req.headers['content-type'] ?? null,
+          bytes: bodyBuf,
         });
+        res.writeHead(200, cors);
+        res.end();
+        return;
       }
-      publishFrames(parsed);
-      const responseBody = { ...state.staffReel, photoCleanup: state.saveMode };
-      state.saves.push({ body: parsed, hasAuth, responseBody, mode: state.saveMode });
-      return json(200, responseBody);
-    }
-    // The admin thumb proxy's binary read (gallery strip thumbnails).
-    if (req.method === 'GET' && /^\/api\/v1\/admin\/gallery-photos\/[^/]+\/thumb$/.test(path)) {
-      recordStaffRead();
-      res.writeHead(200, { ...cors, 'content-type': 'image/jpeg' });
-      res.end(JPEG);
-      return;
-    }
-    if (req.method === 'GET') {
-      switch (path) {
-        case '/api/v1/site-settings':
-          return json(200, EMPTY_SITE_SETTINGS);
-        case '/api/v1/home-reel':
-          return json(200, publicReel());
-        case '/api/v1/admin/gallery-categories':
-          recordStaffRead();
-          return json(200, [GALLERY_CATEGORY]);
-        case '/api/v1/admin/gallery-photos':
-          recordStaffRead();
-          return json(200, [GALLERY_PHOTO]);
-        case '/api/v1/admin/service-packages':
-        case '/api/v1/admin/branches':
-        case '/api/v1/admin/testimonials':
-        case '/api/v1/admin/testimonial-submissions':
-          return json(200, []);
-        default:
-          state.unexpectedGets.push(`GET ${path}`);
-          return json(404, { error: 'not found' });
+      if (path.startsWith('/images/')) {
+        if (req.method !== 'GET') {
+          state.unexpectedWrites.push(`${req.method} ${path}`);
+          return json(405, { error: 'probe fixture rejects writes' });
+        }
+        const isPng = path.endsWith('.png');
+        res.writeHead(200, { ...cors, 'content-type': isPng ? 'image/png' : 'image/jpeg' });
+        res.end(isPng ? PNG : JPEG);
+        return;
+      }
+      if (path === '/api/v1/admin/media/presign' && req.method === 'POST') {
+        state.presigns.push({ body: parsed, hasAuth });
+        const key = `tmp/${randomUUID()}.jpg`;
+        return json(200, { key, uploadUrl: `${fixtureOrigin}/media-upload/${key}` });
+      }
+      if (path === '/api/v1/admin/home-reel' && req.method === 'GET') {
+        recordStaffRead();
+        return json(200, state.staffReel);
+      }
+      if (path === '/api/v1/admin/home-reel' && req.method === 'PUT') {
+        if (state.saveMode === 'fail') {
+          state.saves.push({ body: parsed, hasAuth, responseBody: null, mode: 'fail' });
+          return json(400, {
+            error: 'Fixture forced pre-commit failure.',
+            details: [{ path: ['frames', '0', 'stagingKey'] }],
+          });
+        }
+        publishFrames(parsed);
+        const responseBody = { ...state.staffReel, photoCleanup: state.saveMode };
+        state.saves.push({ body: parsed, hasAuth, responseBody, mode: state.saveMode });
+        return json(200, responseBody);
+      }
+      // The admin thumb proxy's binary read (gallery strip thumbnails).
+      if (req.method === 'GET' && /^\/api\/v1\/admin\/gallery-photos\/[^/]+\/thumb$/.test(path)) {
+        recordStaffRead();
+        res.writeHead(200, { ...cors, 'content-type': 'image/jpeg' });
+        res.end(JPEG);
+        return;
+      }
+      if (req.method === 'GET') {
+        switch (path) {
+          case '/api/v1/site-settings':
+            return json(200, EMPTY_SITE_SETTINGS);
+          case '/api/v1/home-reel':
+            return json(200, publicReel());
+          case '/api/v1/admin/gallery-categories':
+            recordStaffRead();
+            return json(200, [GALLERY_CATEGORY]);
+          case '/api/v1/admin/gallery-photos':
+            recordStaffRead();
+            return json(200, [GALLERY_PHOTO]);
+          case '/api/v1/admin/service-packages':
+          case '/api/v1/admin/branches':
+          case '/api/v1/admin/testimonials':
+          case '/api/v1/admin/testimonial-submissions':
+            return json(200, []);
+          default:
+            state.unexpectedGets.push(`GET ${path}`);
+            return json(404, { error: 'not found' });
+        }
+      }
+      // Any other write is unexpected; Gallery writes get their own counter.
+      if (path.startsWith('/api/v1/admin/gallery')) state.galleryWrites += 1;
+      state.unexpectedWrites.push(`${req.method} ${path}`);
+      return json(405, { error: 'probe fixture rejects writes' });
+    } catch (err) {
+      state.fixtureErrors.push(err instanceof Error ? err.message : String(err));
+      if (!res.headersSent) {
+        res.writeHead(500, { ...cors, 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'probe fixture handler error' }));
       }
     }
-    // Any other write is unexpected; Gallery writes get their own counter.
-    if (path.startsWith('/api/v1/admin/gallery')) state.galleryWrites += 1;
-    state.unexpectedWrites.push(`${req.method} ${path}`);
-    return json(405, { error: 'probe fixture rejects writes' });
   });
 });
 
@@ -395,7 +417,16 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 }
 
 try {
-  await new Promise((resolveListen) => fixture.listen(fixturePort, '127.0.0.1', resolveListen));
+  await new Promise((resolveListen, rejectListen) => {
+    fixture.once('error', rejectListen);
+    fixture.listen(fixturePort, '127.0.0.1', () => {
+      fixture.removeListener('error', rejectListen);
+      resolveListen();
+    });
+  });
+  fixture.on('error', (err) => {
+    state.fixtureErrors.push(err instanceof Error ? err.message : String(err));
+  });
 
   const galleryBefore = await gallerySnapshot();
   const publicBefore = await fixtureJson('/api/v1/home-reel');
@@ -405,6 +436,37 @@ try {
   const page = await context.newPage();
   page.on('console', (m) => {
     if (m.type() === 'error') console.log(`  [console.error] ${m.text().slice(0, 200)}`);
+  });
+  const allowedOrigins = new Set([base, fixtureOrigin]);
+  await page.route('**/*', async (route) => {
+    const requestUrl = route.request().url();
+    let parsed;
+    try {
+      parsed = new URL(requestUrl);
+    } catch {
+      return route.continue();
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return route.continue();
+    }
+    if (!allowedOrigins.has(parsed.origin)) {
+      state.externalRequests.push(`${route.request().method()} ${parsed.origin}${parsed.pathname}`);
+      return route.abort();
+    }
+    return route.continue();
+  });
+  page.on('request', (r) => {
+    try {
+      const u = new URL(r.url());
+      if (u.protocol === 'http:' || u.protocol === 'https:') {
+        state.requestCounts[`BROWSER ${r.method()} ${u.origin}${u.pathname}`] =
+          (state.requestCounts[`BROWSER ${r.method()} ${u.origin}${u.pathname}`] ?? 0) + 1;
+        if (!allowedOrigins.has(u.origin)) {
+          const entry = `${r.method()} ${u.origin}${u.pathname}`;
+          if (!state.externalRequests.includes(entry)) state.externalRequests.push(entry);
+        }
+      }
+    } catch {}
   });
   page.on('response', (r) => {
     if (r.status() >= 400) {
@@ -445,10 +507,9 @@ try {
     .getByText('Invalid email or password.')
     .isVisible()
     .catch(() => false);
-  const bodySnippet = (await page.evaluate(() => document.body?.innerText ?? '').catch(() => ''))
-    .replace(/\s+/g, ' ')
-    .slice(0, 300);
-  console.log(`  [settings body] ${bodySnippet}`);
+  console.log(
+    `  [settings status] url=${page.url()} cardRendered=${cardUp} loginFailureShown=${loginFailureShown}`
+  );
   check(
     'sign-in',
     signedIn && cardUp,
@@ -473,6 +534,28 @@ try {
       buffer: JPEG,
     });
   const stagedRowSeen = await waitForBodyText(page, 'New upload — not published until Save');
+  // The staged preview is a loaded blob image, not just row text.
+  await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
+  const blobPreviewOk = await page
+    .waitForFunction(
+      () => {
+        const imgs = [...document.querySelectorAll('img')].filter((i) => i.src.startsWith('blob:'));
+        return imgs.some((i) => i.complete && i.naturalWidth > 0);
+      },
+      undefined,
+      { timeout: 10_000 }
+    )
+    .then(() => true)
+    .catch(() => false);
+  const blobDiagnostics = await page
+    .evaluate(() =>
+      [...document.querySelectorAll('img')].map((i) => ({
+        blob: i.src.startsWith('blob:'),
+        complete: i.complete,
+        naturalWidth: i.naturalWidth,
+      }))
+    )
+    .catch(() => []);
   const galleryAfterStaging = await gallerySnapshot();
   const publicAfterStaging = await fixtureJson('/api/v1/home-reel');
   const presign = state.presigns[0];
@@ -494,10 +577,11 @@ try {
       altEnables &&
       presignOk &&
       putOk &&
+      blobPreviewOk &&
       stagedRowSeen &&
       deepEq(publicAfterStaging, publicBefore) &&
       state.saves.length === 0,
-    `blankAltBlocks=${blankAltBlocks} altEnables=${altEnables} presign=${presignOk} put=${putOk} stagedRow=${stagedRowSeen} publicUnchanged=${deepEq(publicAfterStaging, publicBefore)} saves=${state.saves.length}`
+    `blankAltBlocks=${blankAltBlocks} altEnables=${altEnables} presign=${presignOk} put=${putOk} blobPreview=${blobPreviewOk} blobImgs=${JSON.stringify(blobDiagnostics.filter((d) => d.blob))} stagedRow=${stagedRowSeen} publicUnchanged=${deepEq(publicAfterStaging, publicBefore)} saves=${state.saves.length}`
   );
   const stagingKey = state.mediaPuts[0]?.key;
 
@@ -515,6 +599,7 @@ try {
     deepEq(save1.body, {
       rotationEnabled: false,
       frames: [{ source: 'reel-upload', stagingKey, alt: 'Studio portrait' }],
+      removedReelOnlyFrameIds: [],
     }) &&
     save1.hasAuth === true;
   const respStr = JSON.stringify(resp1 ?? {});
@@ -591,17 +676,27 @@ try {
   // with photoCleanup unconfirmed: the published fixture updates, the
   // editor reseeds, the approved cleanup warning shows, and there is
   // no normal "Saved." confirmation and no repeat media PUT.
-  // Sonner toasts do not reliably expire during a headless run, so the
-  // "no normal Save confirmation" proof is a count delta: baseline the
-  // extant "Saved." toasts now, then require no NEW one after this Save.
+  // Sonner toasts do not reliably expire during a headless run, and
+  // imperatively removing their DOM nodes corrupts React reconciliation
+  // for the next render (observed insertBefore NotFoundError), so the
+  // baseline is established React-safely: reload (fresh toaster, draft
+  // reseeded from the still-published fixture) and redo the removal.
   const toastTextsNow = async () =>
     page
       .locator('[data-sonner-toast]')
       .evaluateAll((els) => els.map((e) => e.textContent ?? ''))
       .catch(() => []);
-  const savedToastCount = async () =>
-    (await toastTextsNow()).filter((t) => t.includes('Saved.')).length;
-  const savedBefore = await savedToastCount();
+  await page.reload({ waitUntil: 'networkidle', timeout: 60_000 });
+  const siteTabAfterReload = page.getByRole('radio', { name: 'Site', exact: true });
+  if ((await siteTabAfterReload.count()) > 0) {
+    await siteTabAfterReload.first().click();
+  } else {
+    await page.getByText('Site', { exact: true }).first().click();
+  }
+  await page.getByRole('heading', { name: 'Upload to Reel' }).waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'Remove Studio portrait from the reel' }).click();
+  await waitForBodyText(page, REMOVAL_WARNING);
+  const savedBefore = (await toastTextsNow()).filter((t) => t.includes('Saved.')).length;
   state.saveMode = 'unconfirmed';
   const clicked3 = await clickReelSave(page);
   const saved3 = clicked3 && (await waitForSavedCount(3));
@@ -609,7 +704,8 @@ try {
   await page.waitForTimeout(800);
   const toastTexts = await toastTextsNow();
   const savedAfter = toastTexts.filter((t) => t.includes('Saved.')).length;
-  const noSavedToast = savedAfter <= savedBefore;
+  const noSavedToast = savedAfter === 0 && savedBefore === 0;
+  const exactlyCleanupToast = toastTexts.length === 1 && toastTexts[0].includes('photo cleanup');
   const publicAfterUnconfirmed = await fixtureJson('/api/v1/home-reel');
   const editorReseeded =
     (await page.getByText(REMOVAL_WARNING).count()) === 0 && (await removeButton.count()) === 0;
@@ -619,12 +715,13 @@ try {
       cleanupSeen &&
         toastTexts.some((t) => t.includes('photo cleanup')) &&
         noSavedToast &&
+        exactlyCleanupToast &&
         deepEq(publicAfterUnconfirmed, { rotationEnabled: false, frames: [] }) &&
         editorReseeded &&
         state.mediaPuts.length === 1 &&
         state.saves[2]?.responseBody?.photoCleanup === 'unconfirmed'
     ),
-    `cleanupWarning=${cleanupSeen} noSavedToast=${noSavedToast} (savedToasts ${savedBefore}->${savedAfter}) cleanupToast=${toastTexts.some((t) => t.includes('photo cleanup'))} publicEmptied=${deepEq(publicAfterUnconfirmed, { rotationEnabled: false, frames: [] })} reseeded=${editorReseeded} mediaPuts=${state.mediaPuts.length}`
+    `cleanupWarning=${cleanupSeen} noSavedToast=${noSavedToast} exactlyCleanupToast=${exactlyCleanupToast} (savedToasts ${savedBefore}->${savedAfter}, toasts=${toastTexts.length}) publicEmptied=${deepEq(publicAfterUnconfirmed, { rotationEnabled: false, frames: [] })} reseeded=${editorReseeded} mediaPuts=${state.mediaPuts.length} saves=${state.saves.length}`
   );
 
   await context.close();
@@ -652,8 +749,14 @@ try {
   const staffAuthOk = state.staffReadAuth.length > 0 && state.staffReadAuth.every(Boolean);
   check(
     'no-unexpected-writes',
-    state.unexpectedWrites.length === 0 && state.galleryWrites === 0 && staffAuthOk,
-    `unexpectedWrites=[${state.unexpectedWrites.join('; ')}] galleryWrites=${state.galleryWrites} authForwarded=${staffAuthOk} (staffReads=${state.staffReadAuth.length}, snapshotReads=${state.snapshotReads}, presignAuth=${state.presigns.every((p) => p.hasAuth)})`
+    state.unexpectedWrites.length === 0 &&
+      state.galleryWrites === 0 &&
+      state.externalRequests.length === 0 &&
+      state.unexpectedGets.length === 0 &&
+      state.fixtureErrors.length === 0 &&
+      state.saves.length === 3 &&
+      staffAuthOk,
+    `unexpectedWrites=[${state.unexpectedWrites.join('; ')}] galleryWrites=${state.galleryWrites} externalRequests=[${state.externalRequests.join('; ')}] unexpectedGets=[${state.unexpectedGets.join('; ')}] fixtureErrors=[${state.fixtureErrors.join('; ')}] saves=${state.saves.length} authForwarded=${staffAuthOk} (staffReads=${state.staffReadAuth.length}, snapshotReads=${state.snapshotReads}, presignAuth=${state.presigns.every((p) => p.hasAuth)})`
   );
 } catch (err) {
   console.error('probe error:', err instanceof Error ? err.message : err);
@@ -678,7 +781,9 @@ console.log(
       unexpectedGets: state.unexpectedGets,
       requestCounts: state.requestCounts,
       staffReads: state.staffReadAuth.length,
-      staffAuthEvery: state.staffReadAuth.every(Boolean),
+      staffAuthEvery: state.staffReadAuth.length > 0 && state.staffReadAuth.every(Boolean),
+      externalRequests: state.externalRequests,
+      fixtureErrors: state.fixtureErrors,
       snapshotReads: state.snapshotReads,
     },
     null,

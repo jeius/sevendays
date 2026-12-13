@@ -74,7 +74,13 @@ export type AdminHomeReelSaveResult = z.infer<typeof adminHomeReelSaveResultSche
 // (its alt may be edited). UUIDs canonicalize to lowercase (Postgres
 // returns lowercase) so the uniqueness check and the API's map lookup see
 // one form: uppercase ids resolve, case-variant duplicates reject. Alt
-// is trimmed and must be nonblank after trimming.
+// is trimmed and must be nonblank after trimming. Removals of published
+// reel-only frames are acknowledged explicitly in
+// `removedReelOnlyFrameIds` (lowercase UUIDs, unique, max five, never a
+// frame also retained): the service refuses a Save that omits a currently
+// saved reel-only frame it does not acknowledge, so a stale tab can never
+// silently retire a photo another session published. Ids that are already
+// gone are ignored by the service.
 const lowercaseUuid = z.uuid().transform((id) => id.toLowerCase());
 
 const reelAltSchema = z.string().trim().min(1, 'Alt description is required.');
@@ -102,6 +108,7 @@ export const saveHomeReelSchema = z
   .strictObject({
     rotationEnabled: z.boolean(),
     frames: z.array(homeReelSaveFrameSchema).max(5),
+    removedReelOnlyFrameIds: z.array(lowercaseUuid).max(5),
   })
   .superRefine((input, ctx) => {
     // A repeated reference of any source rejects on the SECOND
@@ -130,6 +137,31 @@ export const saveHomeReelSchema = z
         return;
       }
       bucket.add(key);
+    });
+    // The removal acknowledgement: unique, and never a frame this same
+    // Save also retains (a contradictory payload rejects on the removed
+    // entry's own index).
+    const retainedIds = new Set(
+      input.frames.flatMap((f) => (f.source === 'reel-only' ? [f.frameId] : []))
+    );
+    const seenRemoved = new Set<string>();
+    input.removedReelOnlyFrameIds.forEach((id, index) => {
+      if (seenRemoved.has(id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['removedReelOnlyFrameIds', String(index)],
+          message: 'Duplicate removed reel photo ids are not allowed.',
+        });
+        return;
+      }
+      seenRemoved.add(id);
+      if (retainedIds.has(id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['removedReelOnlyFrameIds', String(index)],
+          message: 'A reel photo cannot be both retained and removed.',
+        });
+      }
     });
   });
 

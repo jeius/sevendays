@@ -640,6 +640,9 @@ const makeApi = ({
             frames.push({ ...found, title: frame.alt });
           }
         }
+        for (const removedId of input.removedReelOnlyFrameIds) {
+          MOCK_REEL_ONLY_FRAMES.delete(removedId);
+        }
         MOCK_HOME_REEL_STAFF_FRAMES = frames;
         const photoCleanup =
           brokenHomeReel === 'unconfirmed-cleanup'

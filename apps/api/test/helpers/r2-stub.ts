@@ -11,6 +11,8 @@ export function stubCommitBucket(
     failDelete?: (key: string) => boolean;
     /** Awaited inside every delete, before the failure check (commit-visibility hook, #382). */
     onDelete?: (key: string) => void | Promise<void>;
+    /** Per-key artificial delete latency in ms (slow-retirement pin, #382 review). */
+    delayDelete?: (key: string) => number;
   } = {}
 ) {
   const objects = new Map(
@@ -43,6 +45,10 @@ export function stubCommitBucket(
       for (const key of [keys].flat()) {
         deleteCalls.push(key);
         await options.onDelete?.(key);
+        const delayMs = options.delayDelete?.(key) ?? 0;
+        if (delayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        }
         if (options.failDelete?.(key)) {
           // The key rides the message on purpose: the sanitized-log pin
           // asserts it never reaches a log line.

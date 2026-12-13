@@ -28,91 +28,113 @@ describe('saveHomeReelSchema (mixed frames: toggle + ordered sources, strict, bo
     alt: '  Studio portrait  ',
   };
   const retained = { source: 'reel-only', frameId, alt: 'Retained portrait' };
+  const letterId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const saveBody = (
+    frames: unknown[],
+    removedReelOnlyFrameIds: string[] = [],
+    rotationEnabled: unknown = false
+  ) => ({ rotationEnabled, frames, removedReelOnlyFrameIds });
 
   it('parses mixed Home Reel writes', () => {
     const parsed = saveHomeReelSchema.parse({
       rotationEnabled: false,
       frames: [gallery, { ...upload, alt: '  Studio portrait  ' }, retained],
+      removedReelOnlyFrameIds: [],
     });
     expect(parsed.frames).toEqual([gallery, { ...upload, alt: 'Studio portrait' }, retained]);
-    expect(saveHomeReelSchema.parse({ rotationEnabled: true, frames: [] })).toEqual({
-      rotationEnabled: true,
-      frames: [],
-    });
+    expect(
+      saveHomeReelSchema.parse({ rotationEnabled: true, frames: [], removedReelOnlyFrameIds: [] })
+    ).toEqual({ rotationEnabled: true, frames: [], removedReelOnlyFrameIds: [] });
     // Uppercase UUIDs canonicalize to lowercase (Postgres form) before
     // the uniqueness check and the API's map lookup.
-    const letterId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     expect(
       saveHomeReelSchema.parse({
         rotationEnabled: false,
         frames: [{ source: 'gallery', galleryPhotoId: letterId.toUpperCase() }],
-      }).frames
-    ).toEqual([{ source: 'gallery', galleryPhotoId: letterId }]);
+        removedReelOnlyFrameIds: [letterId.toUpperCase()],
+      }).removedReelOnlyFrameIds
+    ).toEqual([letterId]);
   });
 
   it('rejects six frames, repeated references of each source, blank/missing alt, a final key as stagingKey, an extra key, and a non-boolean flag', () => {
+    const sixDistinctFrames = [
+      gal(galleryId),
+      gal(otherId),
+      {
+        source: 'reel-upload',
+        stagingKey: 'tmp/11111111-1111-4111-8111-111111111111.jpg',
+        alt: 'One',
+      },
+      {
+        source: 'reel-upload',
+        stagingKey: 'tmp/22222222-2222-4222-8222-222222222222.jpg',
+        alt: 'Two',
+      },
+      { source: 'reel-only', frameId, alt: 'Three' },
+      { source: 'reel-only', frameId: '44444444-4444-4444-8444-444444444444', alt: 'Four' },
+    ];
+    function gal(galleryPhotoId: string) {
+      return { source: 'gallery', galleryPhotoId };
+    }
     const bodies: unknown[] = [
-      // Six frames.
-      { rotationEnabled: false, frames: [gallery, gallery, gallery, gallery, gallery, gallery] },
+      // Six distinct valid frames (only the cap rejects).
+      saveBody(sixDistinctFrames),
       // Repeated Gallery ID (second occurrence's field is the issue).
-      { rotationEnabled: false, frames: [gallery, { ...gallery }] },
-      {
-        rotationEnabled: false,
-        frames: [
-          { source: 'gallery', galleryPhotoId: galleryId.toUpperCase() },
-          { source: 'gallery', galleryPhotoId: galleryId },
-        ],
-      },
+      saveBody([gallery, { ...gallery }]),
+      saveBody([
+        { source: 'gallery', galleryPhotoId: letterId.toUpperCase() },
+        { source: 'gallery', galleryPhotoId: letterId },
+      ]),
       // Repeated staging key.
-      {
-        rotationEnabled: false,
-        frames: [
-          { ...upload, alt: 'One' },
-          { ...upload, alt: 'Two' },
-        ],
-      },
+      saveBody([
+        { ...upload, alt: 'One' },
+        { ...upload, alt: 'Two' },
+      ]),
       // Repeated saved reel-only ID.
-      {
-        rotationEnabled: false,
-        frames: [{ ...retained }, { source: 'reel-only', frameId, alt: 'Other alt' }],
-      },
+      saveBody([{ ...retained }, { source: 'reel-only', frameId, alt: 'Other alt' }]),
       // Blank / whitespace-only alt, each source that carries one.
-      { rotationEnabled: false, frames: [{ ...upload, alt: '   ' }] },
-      { rotationEnabled: false, frames: [{ source: 'reel-only', frameId, alt: '' }] },
-      { rotationEnabled: false, frames: [{ source: 'reel-only', frameId, alt: '  ' }] },
+      saveBody([{ ...upload, alt: '   ' }]),
+      saveBody([{ source: 'reel-only', frameId, alt: '' }]),
+      saveBody([{ source: 'reel-only', frameId, alt: '  ' }]),
       // Missing alt.
-      {
-        rotationEnabled: false,
-        frames: [{ source: 'reel-upload', stagingKey: upload.stagingKey }],
-      },
-      { rotationEnabled: false, frames: [{ source: 'reel-only', frameId }] },
+      saveBody([{ source: 'reel-upload', stagingKey: upload.stagingKey }]),
+      saveBody([{ source: 'reel-only', frameId }]),
       // A final key passed as stagingKey.
-      {
-        rotationEnabled: false,
-        frames: [
-          {
-            source: 'reel-upload',
-            stagingKey: 'home-reel/11111111-1111-4111-8111-111111111111.jpg',
-            alt: 'Studio portrait',
-          },
-        ],
-      },
+      saveBody([
+        {
+          source: 'reel-upload',
+          stagingKey: 'home-reel/11111111-1111-4111-8111-111111111111.jpg',
+          alt: 'Studio portrait',
+        },
+      ]),
       // Extra keys, frame-level and top-level.
-      { rotationEnabled: false, frames: [{ ...gallery, extra: true }] },
-      { rotationEnabled: false, frames: [], galleryPhotoIds: [] },
-      { rotationEnabled: false, frames: [], extra: true },
-      // Non-boolean / missing toggle.
-      { rotationEnabled: 'true', frames: [] },
-      { rotationEnabled: 1, frames: [] },
-      { frames: [] },
+      saveBody([{ ...gallery, extra: true }]),
+      { rotationEnabled: false, frames: [], removedReelOnlyFrameIds: [], galleryPhotoIds: [] },
+      { rotationEnabled: false, frames: [], removedReelOnlyFrameIds: [], extra: true },
+      // Non-boolean / missing toggle; missing removal acknowledgement.
+      saveBody([], [], 'true'),
+      saveBody([], [], 1),
+      { frames: [], removedReelOnlyFrameIds: [] },
+      { rotationEnabled: false, frames: [] },
+      // Removed-list bounds: six ids, a duplicate, a contradiction.
+      saveBody(
+        [],
+        [
+          galleryId,
+          otherId,
+          frameId,
+          letterId,
+          '55555555-5555-4555-8555-555555555555',
+          '66666666-6666-4666-8666-666666666666',
+        ]
+      ),
+      saveBody([], [frameId, frameId]),
+      saveBody([retained], [frameId]),
       // Malformed ids / staging keys, unknown source.
-      { rotationEnabled: false, frames: [{ source: 'gallery', galleryPhotoId: 'invalid' }] },
-      { rotationEnabled: false, frames: [{ source: 'reel-only', frameId: 'nope', alt: 'Alt' }] },
-      {
-        rotationEnabled: false,
-        frames: [{ source: 'reel-upload', stagingKey: 'tmp/not-a-uuid.jpg', alt: 'Alt' }],
-      },
-      { rotationEnabled: false, frames: [{ source: 'elsewhere', galleryPhotoId: galleryId }] },
+      saveBody([{ source: 'gallery', galleryPhotoId: 'invalid' }]),
+      saveBody([{ source: 'reel-only', frameId: 'nope', alt: 'Alt' }]),
+      saveBody([{ source: 'reel-upload', stagingKey: 'tmp/not-a-uuid.jpg', alt: 'Alt' }]),
+      saveBody([{ source: 'elsewhere', galleryPhotoId: galleryId }]),
       // The old Gallery-only write shape is gone.
       { rotationEnabled: false, galleryPhotoIds: [galleryId] },
     ];
@@ -120,21 +142,18 @@ describe('saveHomeReelSchema (mixed frames: toggle + ordered sources, strict, bo
       expect(saveHomeReelSchema.safeParse(body).success).toBe(false);
     }
     // The duplicate issue lands on the SECOND occurrence's field.
-    const dup = saveHomeReelSchema.safeParse({
-      rotationEnabled: false,
-      frames: [gallery, gallery],
-    });
+    const dup = saveHomeReelSchema.safeParse(saveBody([gallery, gallery]));
     expect(dup.success).toBe(false);
     if (!dup.success) {
       expect(dup.error.issues.map((i) => i.path)).toContainEqual(['frames', '1', 'galleryPhotoId']);
     }
-    const dupStaging = saveHomeReelSchema.safeParse({
-      rotationEnabled: false,
-      frames: [
+    const dupStaging = saveHomeReelSchema.safeParse(
+      saveBody([
         { ...upload, alt: 'One' },
         { ...upload, alt: 'Two' },
-      ],
-    });
+      ])
+    );
+    expect(dupStaging.success).toBe(false);
     if (!dupStaging.success) {
       expect(dupStaging.error.issues.map((i) => i.path)).toContainEqual([
         'frames',
@@ -142,10 +161,10 @@ describe('saveHomeReelSchema (mixed frames: toggle + ordered sources, strict, bo
         'stagingKey',
       ]);
     }
-    const dupRetained = saveHomeReelSchema.safeParse({
-      rotationEnabled: false,
-      frames: [retained, { source: 'reel-only', frameId, alt: 'Other' }],
-    });
+    const dupRetained = saveHomeReelSchema.safeParse(
+      saveBody([retained, { source: 'reel-only', frameId, alt: 'Other' }])
+    );
+    expect(dupRetained.success).toBe(false);
     if (!dupRetained.success) {
       expect(dupRetained.error.issues.map((i) => i.path)).toContainEqual([
         'frames',
@@ -153,7 +172,14 @@ describe('saveHomeReelSchema (mixed frames: toggle + ordered sources, strict, bo
         'frameId',
       ]);
     }
-    expect(otherId).toBeTruthy();
+    const contradiction = saveHomeReelSchema.safeParse(saveBody([retained], [frameId]));
+    expect(contradiction.success).toBe(false);
+    if (!contradiction.success) {
+      expect(contradiction.error.issues.map((i) => i.path)).toContainEqual([
+        'removedReelOnlyFrameIds',
+        '0',
+      ]);
+    }
   });
 });
 

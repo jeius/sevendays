@@ -146,7 +146,11 @@ const reelOnlyFrame = (frameId: string, alt: string): FrameInput => ({
 });
 const save = (
   token: string,
-  input: { rotationEnabled: boolean; frames: FrameInput[] },
+  input: {
+    rotationEnabled: boolean;
+    frames: FrameInput[];
+    removedReelOnlyFrameIds?: string[];
+  },
   env: Record<string, unknown> = {}
 ) =>
   app.request(
@@ -154,7 +158,7 @@ const save = (
     {
       method: 'PUT',
       headers: { 'content-type': 'application/json', ...bearer(token) },
-      body: JSON.stringify(input),
+      body: JSON.stringify({ removedReelOnlyFrameIds: [], ...input }),
     },
     { ...testEnv(url), ...env }
   );
@@ -798,15 +802,16 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
       [STAGING_PNG]: { size: 10, contentType: 'image/png' },
     });
     const env = { MEDIA_BUCKET: stub.bucket };
-    expect(
-      (
-        await save(
-          token,
-          { rotationEnabled: false, frames: [gal(fx.photoA), uploadFrame(STAGING_A, 'Kept')] },
-          env
-        )
-      ).status
-    ).toBe(200);
+    const seedRes = await save(
+      token,
+      { rotationEnabled: false, frames: [gal(fx.photoA), uploadFrame(STAGING_A, 'Kept')] },
+      env
+    );
+    expect(seedRes.status).toBe(200);
+    const seedBody = (await seedRes.json()) as AdminReelBody;
+    const keptFrame = seedBody.frames[1];
+    if (keptFrame?.source !== 'reel-only') throw new Error('expected the kept reel-only frame');
+    const kept = reelOnlyFrame(keptFrame.id, 'Kept');
     const finalKept = stub.putCalls[0]?.key ?? '';
     const beforePublic = await (await publicGet()).json();
     const beforeAdmin = await (await adminGet(token)).json();
@@ -821,33 +826,33 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
       {
         input: {
           rotationEnabled: true,
-          frames: [uploadFrame(STAGING_B, 'Second'), gal(UNKNOWN_UUID)],
+          frames: [uploadFrame(STAGING_B, 'Second'), gal(UNKNOWN_UUID), kept],
         },
         path: ['frames', '1', 'galleryPhotoId'],
       },
       // Missing staging object.
       {
-        input: { rotationEnabled: true, frames: [uploadFrame(STAGING_MISSING, 'Ghost')] },
+        input: { rotationEnabled: true, frames: [uploadFrame(STAGING_MISSING, 'Ghost'), kept] },
         path: ['frames', '0', 'stagingKey'],
       },
       // Over-cap staging object.
       {
-        input: { rotationEnabled: true, frames: [uploadFrame(STAGING_OVERCAP, 'Big')] },
+        input: { rotationEnabled: true, frames: [uploadFrame(STAGING_OVERCAP, 'Big'), kept] },
         path: ['frames', '0', 'stagingKey'],
       },
       // Wrong stored type (PNG under the JPEG-only reel purpose).
       {
-        input: { rotationEnabled: true, frames: [uploadFrame(STAGING_PNG, 'Png')] },
+        input: { rotationEnabled: true, frames: [uploadFrame(STAGING_PNG, 'Png'), kept] },
         path: ['frames', '0', 'stagingKey'],
       },
       // Stale saved reel-only ID.
       {
-        input: { rotationEnabled: true, frames: [reelOnlyFrame(UNKNOWN_UUID, 'Stale')] },
+        input: { rotationEnabled: true, frames: [reelOnlyFrame(UNKNOWN_UUID, 'Stale'), kept] },
         path: ['frames', '0', 'frameId'],
       },
       // Newly ineligible Gallery ID.
       {
-        input: { rotationEnabled: true, frames: [gal(fx.inactiveCategorized)] },
+        input: { rotationEnabled: true, frames: [gal(fx.inactiveCategorized), kept] },
         path: ['frames', '0', 'galleryPhotoId'],
       },
     ];
@@ -875,7 +880,7 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
       {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ rotationEnabled: false, frames: [] }),
+        body: JSON.stringify({ rotationEnabled: false, frames: [], removedReelOnlyFrameIds: [] }),
       },
       testEnv(url)
     );
@@ -925,7 +930,11 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
     // One Save removes an uploaded frame and a Gallery pick, retains B.
     const second = await save(
       token,
-      { rotationEnabled: false, frames: [reelOnlyFrame(frameB.id, 'Second')] },
+      {
+        rotationEnabled: false,
+        frames: [reelOnlyFrame(frameB.id, 'Second')],
+        removedReelOnlyFrameIds: [frameA.id],
+      },
       env
     );
     expect(second.status).toBe(200);
@@ -958,18 +967,18 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
     const { token } = await signUpSession(url, 'reel-upload-rollback@sevendays.test');
     const stub = stubCommitBucket({ [STAGING_A]: jpeg(1024), [STAGING_B]: jpeg(1024) });
     const env = { MEDIA_BUCKET: stub.bucket };
-    expect(
-      (
-        await save(
-          token,
-          {
-            rotationEnabled: false,
-            frames: [gal(fx.photoA), uploadFrame(STAGING_A, 'Kept')],
-          },
-          env
-        )
-      ).status
-    ).toBe(200);
+    const seedRes = await save(
+      token,
+      {
+        rotationEnabled: false,
+        frames: [gal(fx.photoA), uploadFrame(STAGING_A, 'Kept')],
+      },
+      env
+    );
+    expect(seedRes.status).toBe(200);
+    const seedBody = (await seedRes.json()) as AdminReelBody;
+    const keptFrame = seedBody.frames[1];
+    if (keptFrame?.source !== 'reel-only') throw new Error('expected the kept reel-only frame');
     const finalKept = stub.putCalls[0]?.key ?? '';
     expect((await publicGet()).status).toBe(200);
     expect(store.keys()).toEqual(['/api/v1/home-reel']);
@@ -983,6 +992,7 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
       {
         rotationEnabled: true,
         frames: [uploadFrame(STAGING_B, 'New upload'), gal(fx.photoB)],
+        removedReelOnlyFrameIds: [keptFrame.id],
       },
       env
     );
@@ -1001,30 +1011,33 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
     const store = fakeStore();
     setReadCacheStore(store);
     const { token } = await signUpSession(url, 'reel-upload-unconfirmed@sevendays.test');
-    let finalDeleteAttempts = 0;
+    const failedKeys: string[] = [];
     const stub = stubCommitBucket(
       { [STAGING_A]: jpeg(1024), [STAGING_B]: jpeg(1024) },
       {
         failDelete: (key) => {
-          if (!key.startsWith('home-reel/')) return false;
-          finalDeleteAttempts += 1;
-          return finalDeleteAttempts === 1;
+          if (!key.startsWith('home-reel/') || failedKeys.length > 0) return false;
+          failedKeys.push(key);
+          return true;
         },
       }
     );
     const env = { MEDIA_BUCKET: stub.bucket };
-    expect(
-      (
-        await save(
-          token,
-          {
-            rotationEnabled: false,
-            frames: [uploadFrame(STAGING_A, 'First'), uploadFrame(STAGING_B, 'Second')],
-          },
-          env
-        )
-      ).status
-    ).toBe(200);
+    const seedRes = await save(
+      token,
+      {
+        rotationEnabled: false,
+        frames: [uploadFrame(STAGING_A, 'First'), uploadFrame(STAGING_B, 'Second')],
+      },
+      env
+    );
+    expect(seedRes.status).toBe(200);
+    const seedBody = (await seedRes.json()) as AdminReelBody;
+    const seedA = seedBody.frames[0];
+    const seedB = seedBody.frames[1];
+    if (seedA?.source !== 'reel-only' || seedB?.source !== 'reel-only') {
+      throw new Error('expected two seeded reel-only frames');
+    }
     const finalA = stub.putCalls[0]?.key ?? '';
     const finalB = stub.putCalls[1]?.key ?? '';
     expect((await publicGet()).status).toBe(200);
@@ -1036,7 +1049,15 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
       lines.push(String(args[0]));
     });
     try {
-      const res = await save(token, { rotationEnabled: true, frames: [] }, env);
+      const res = await save(
+        token,
+        {
+          rotationEnabled: true,
+          frames: [],
+          removedReelOnlyFrameIds: [seedA.id, seedB.id],
+        },
+        env
+      );
       expect(res.status).toBe(200);
       const body = (await res.json()) as { photoCleanup: string };
       expect(body.photoCleanup).toBe('unconfirmed');
@@ -1049,10 +1070,18 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
     expect(await (await publicGet()).json()).toEqual({ rotationEnabled: true, frames: [] });
     expect(await (await adminGet(token)).json()).toEqual({ rotationEnabled: true, frames: [] });
     expect((await auditRows()).length).toBe(auditsBefore + 1);
-    // The other departed key was still attempted (and deleted).
-    expect(stub.deleteCalls).toContain(finalB);
-    expect(await stub.bucket.head(finalB)).toBeNull();
-    expect(await stub.bucket.head(finalA)).not.toBeNull();
+    // Deterministic partial cleanup (#382 review Important 6): the failed
+    // key is the one recorded by the stub predicate; every departed key
+    // was attempted exactly once and the other was deleted — no DB
+    // row-order assumption.
+    expect(failedKeys).toHaveLength(1);
+    const failedKey = failedKeys[0] ?? '';
+    const survivingKey = failedKey === finalA ? finalB : finalA;
+    expect([finalA, finalB]).toContain(failedKey);
+    const retirementCalls = stub.deleteCalls.filter((k) => k.startsWith('home-reel/'));
+    expect([...retirementCalls].sort()).toEqual([finalA, finalB].sort());
+    expect(await stub.bucket.head(survivingKey)).toBeNull();
+    expect(await stub.bucket.head(failedKey)).not.toBeNull();
 
     const parsed = lines.map((l) => JSON.parse(l) as Record<string, unknown>);
     const mutations = parsed.filter((l) => l.evt === 'admin_mutation' && l.entity === 'home-reel');
@@ -1065,5 +1094,243 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
     expect(joined).not.toContain(finalA);
     expect(joined).not.toContain(finalB);
     expect(joined).not.toContain('forced delete failure');
+  });
+  it('rejects a stale Save that omits a reel-only photo it never acknowledged', async () => {
+    const { token } = await signUpSession(url, 'reel-upload-stale@sevendays.test');
+    const stub = stubCommitBucket({ [STAGING_A]: jpeg(1024), [STAGING_B]: jpeg(1024) });
+    const env = { MEDIA_BUCKET: stub.bucket };
+    const asReelOnly = (body: AdminReelBody, index: number) => {
+      const f = body.frames[index];
+      if (f?.source !== 'reel-only') throw new Error('expected a reel-only frame');
+      return f;
+    };
+
+    // Tab B (via this client) publishes [A], then [A, U].
+    const firstRes = await save(
+      token,
+      { rotationEnabled: false, frames: [uploadFrame(STAGING_A, 'First')] },
+      env
+    );
+    expect(firstRes.status).toBe(200);
+    const frameA = asReelOnly((await firstRes.json()) as AdminReelBody, 0);
+    const secondRes = await save(
+      token,
+      {
+        rotationEnabled: false,
+        frames: [reelOnlyFrame(frameA.id, 'First'), uploadFrame(STAGING_B, 'Second tab photo')],
+      },
+      env
+    );
+    expect(secondRes.status).toBe(200);
+    const frameU = asReelOnly((await secondRes.json()) as AdminReelBody, 1);
+    const finalU = stub.putCalls[1]?.key ?? '';
+    const auditsBefore = (await auditRows()).length;
+    const putsBefore = stub.putCalls.length;
+    const deletesBefore = stub.deleteCalls.length;
+
+    // Tab A (stale list [A], toggle flipped, no acknowledgement) saves.
+    const stale = await save(
+      token,
+      { rotationEnabled: true, frames: [reelOnlyFrame(frameA.id, 'First')] },
+      env
+    );
+    expect(stale.status).toBe(400);
+    const staleBody = (await stale.json()) as {
+      details: { path: string[]; message: string }[];
+    };
+    expect(staleBody.details).toEqual([
+      {
+        path: ['removedReelOnlyFrameIds'],
+        message: 'A reel-only photo was added in another session. Refresh before saving.',
+      },
+    ]);
+    // Nothing changed anywhere: public still [A, U], U's file intact, no
+    // promotion, no retirement attempt, no audit row.
+    const pub = (await (await publicGet()).json()) as { frames: { id: string }[] };
+    expect(pub.frames.map((f) => f.id)).toEqual([frameA.id, frameU.id]);
+    expect(await stub.bucket.head(finalU)).not.toBeNull();
+    expect(stub.putCalls).toHaveLength(putsBefore);
+    expect(stub.deleteCalls.slice(deletesBefore)).toEqual([]);
+    expect((await auditRows()).length).toBe(auditsBefore);
+
+    // The same Save WITH the acknowledgement publishes and retires U once.
+    const acked = await save(
+      token,
+      {
+        rotationEnabled: true,
+        frames: [reelOnlyFrame(frameA.id, 'First')],
+        removedReelOnlyFrameIds: [frameU.id],
+      },
+      env
+    );
+    expect(acked.status).toBe(200);
+    const ackedBody = (await acked.json()) as { photoCleanup: string };
+    expect(ackedBody.photoCleanup).toBe('complete');
+    expect(stub.deleteCalls.filter((k) => k === finalU)).toHaveLength(1);
+    expect(await stub.bucket.head(finalU)).toBeNull();
+    const pubAfter = (await (await publicGet()).json()) as { frames: { id: string }[] };
+    expect(pubAfter.frames.map((f) => f.id)).toEqual([frameA.id]);
+  });
+
+  it('pins removal acknowledgement edges: contradictory lists reject and unknown ids are ignored', async () => {
+    const { token } = await signUpSession(url, 'reel-upload-ack-edges@sevendays.test');
+    const stub = stubCommitBucket({ [STAGING_A]: jpeg(1024) });
+    const env = { MEDIA_BUCKET: stub.bucket };
+    const firstRes = await save(
+      token,
+      { rotationEnabled: false, frames: [uploadFrame(STAGING_A, 'Kept')] },
+      env
+    );
+    expect(firstRes.status).toBe(200);
+    const frameA = ((await firstRes.json()) as AdminReelBody).frames[0];
+    if (frameA?.source !== 'reel-only') throw new Error('expected a reel-only frame');
+    const beforePublic = await (await publicGet()).json();
+    const auditsBefore = (await auditRows()).length;
+
+    // Retained AND removed in one payload: schema rejects at the removed entry.
+    const contradictory = await save(
+      token,
+      {
+        rotationEnabled: true,
+        frames: [reelOnlyFrame(frameA.id, 'Kept')],
+        removedReelOnlyFrameIds: [frameA.id],
+      },
+      env
+    );
+    expect(contradictory.status).toBe(400);
+    const contraBody = (await contradictory.json()) as {
+      details: { path: string[] }[];
+    };
+    expect(contraBody.details.map((d) => d.path)).toContainEqual(['removedReelOnlyFrameIds', '0']);
+    expect(await (await publicGet()).json()).toEqual(beforePublic);
+    expect((await auditRows()).length).toBe(auditsBefore);
+
+    // An already-removed (unknown) id in the acknowledgement is ignored.
+    const unknownAck = await save(
+      token,
+      {
+        rotationEnabled: true,
+        frames: [reelOnlyFrame(frameA.id, 'Kept')],
+        removedReelOnlyFrameIds: [UNKNOWN_UUID],
+      },
+      env
+    );
+    expect(unknownAck.status).toBe(200);
+    expect(await (await publicGet()).json()).toEqual({
+      rotationEnabled: true,
+      frames: (beforePublic as { frames: unknown[] }).frames,
+    });
+  });
+
+  it('preflights every upload before promoting any of them', async () => {
+    const { token } = await signUpSession(url, 'reel-upload-preflight@sevendays.test');
+    const stub = stubCommitBucket({ [STAGING_A]: jpeg(1024) });
+    const env = { MEDIA_BUCKET: stub.bucket };
+
+    // Valid A first, expired B second: zero puts, zero staging deletes.
+    const res = await save(
+      token,
+      {
+        rotationEnabled: false,
+        frames: [uploadFrame(STAGING_A, 'First'), uploadFrame(STAGING_MISSING, 'Expired')],
+      },
+      env
+    );
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { details: { path: string[] }[] };
+    expect(body.details[0]?.path).toEqual(['frames', '1', 'stagingKey']);
+    expect(stub.putCalls).toHaveLength(0);
+    expect(stub.deleteCalls).toEqual([]);
+    expect(await stub.bucket.head(STAGING_A)).not.toBeNull();
+    expect((await auditRows()).length).toBe(0);
+
+    // Removing the bad row lets the same valid staging key save.
+    const retry = await save(
+      token,
+      { rotationEnabled: false, frames: [uploadFrame(STAGING_A, 'First')] },
+      env
+    );
+    expect(retry.status).toBe(200);
+    expect(stub.putCalls).toHaveLength(1);
+    expect(stub.deleteCalls).toEqual([STAGING_A]);
+  });
+
+  it('bounds slow retirement without delaying the committed response', async () => {
+    const store = fakeStore();
+    setReadCacheStore(store);
+    const { token } = await signUpSession(url, 'reel-upload-slow-retire@sevendays.test');
+    let finalSeen = 0;
+    const stub = stubCommitBucket(
+      { [STAGING_A]: jpeg(1024), [STAGING_B]: jpeg(1024) },
+      {
+        delayDelete: (key) => {
+          if (!key.startsWith('home-reel/')) return 0;
+          finalSeen += 1;
+          return finalSeen === 1 ? 5000 : 0;
+        },
+      }
+    );
+    const env = { MEDIA_BUCKET: stub.bucket, MEDIA_RETIRE_TIMEOUT_MS: 50 };
+    const seedRes = await save(
+      token,
+      {
+        rotationEnabled: false,
+        frames: [uploadFrame(STAGING_A, 'First'), uploadFrame(STAGING_B, 'Second')],
+      },
+      env
+    );
+    expect(seedRes.status).toBe(200);
+    const seedBody = (await seedRes.json()) as AdminReelBody;
+    const seedA = seedBody.frames[0];
+    const seedB = seedBody.frames[1];
+    if (seedA?.source !== 'reel-only' || seedB?.source !== 'reel-only') {
+      throw new Error('expected two seeded reel-only frames');
+    }
+    const finalA = stub.putCalls[0]?.key ?? '';
+    const finalB = stub.putCalls[1]?.key ?? '';
+    expect((await publicGet()).status).toBe(200);
+    expect(store.keys()).toEqual(['/api/v1/home-reel']);
+
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      lines.push(String(args[0]));
+    });
+    let elapsedMs = 0;
+    let status = 0;
+    let cleanup: string | undefined;
+    try {
+      const started = Date.now();
+      const res = await save(
+        token,
+        {
+          rotationEnabled: true,
+          frames: [],
+          removedReelOnlyFrameIds: [seedA.id, seedB.id],
+        },
+        env
+      );
+      elapsedMs = Date.now() - started;
+      status = res.status;
+      cleanup = ((await res.json()) as { photoCleanup?: string }).photoCleanup;
+    } finally {
+      spy.mockRestore();
+    }
+    // The never-in-time delete (5s) did not hold the response (bound 50ms):
+    // unconfirmed, but eviction was already requested before the wait.
+    expect(status).toBe(200);
+    expect(cleanup).toBe('unconfirmed');
+    expect(elapsedMs).toBeLessThan(2000);
+    expect(store.keys()).toEqual([]);
+    expect(await (await publicGet()).json()).toEqual({ rotationEnabled: true, frames: [] });
+    // Both departed keys were attempted; the fast one is gone.
+    const retirementCalls = stub.deleteCalls.filter((k) => k.startsWith('home-reel/'));
+    expect([...retirementCalls].sort()).toEqual([finalA, finalB].sort());
+    const gone = retirementCalls.filter((k) => k !== retirementCalls[0]);
+    expect(gone).toHaveLength(1);
+    const parsed = lines.map((l) => JSON.parse(l) as Record<string, unknown>);
+    const retire = parsed.filter((l) => l.evt === 'media_failure' && l.op === 'retire');
+    expect(retire).toHaveLength(1);
+    const mutations = parsed.filter((l) => l.evt === 'admin_mutation' && l.entity === 'home-reel');
+    expect(mutations).toHaveLength(1);
   });
 });

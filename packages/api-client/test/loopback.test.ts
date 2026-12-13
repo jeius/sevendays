@@ -425,6 +425,7 @@ it('preserves RPC source identity: mixed frames round-trip, both cleanup outcome
         alt: '  Second portrait  ',
       },
     ],
+    removedReelOnlyFrameIds: [],
   };
   const saved = await client.admin.homeReel.update(rawPutBody);
   expect(saved).toEqual({
@@ -460,6 +461,7 @@ it('preserves RPC source identity: mixed frames round-trip, both cleanup outcome
   ).admin.homeReel.update({
     rotationEnabled: false,
     frames: [{ source: 'gallery', galleryPhotoId: 'a0000000-0000-4000-8000-000000000010' }],
+    removedReelOnlyFrameIds: [],
   });
   expect(unconfirmed.photoCleanup).toBe('unconfirmed');
   expect(unconfirmed.frames).toEqual([homeReelStaffPayload.frames[0]]);
@@ -468,17 +470,26 @@ it('preserves RPC source identity: mixed frames round-trip, both cleanup outcome
     clientFor(mockApiBrokenHomeReelBadCleanup).admin.homeReel.update({
       rotationEnabled: false,
       frames: [{ source: 'gallery', galleryPhotoId: 'a0000000-0000-4000-8000-000000000010' }],
+      removedReelOnlyFrameIds: [],
     })
   ).rejects.toBeInstanceOf(ZodError);
 });
 
 it('admin.homeReel.update clears with the exact clear JSON and returns the empty reel', async () => {
   const client = clientFor(mockApi);
-  expect(await client.admin.homeReel.update({ rotationEnabled: false, frames: [] })).toEqual({
+  expect(
+    await client.admin.homeReel.update({
+      rotationEnabled: false,
+      frames: [],
+      removedReelOnlyFrameIds: [],
+    })
+  ).toEqual({
     ...homeReelEmpty,
     photoCleanup: 'complete',
   });
-  expect(mockHomeReelCapture.lastRawBody).toBe('{"rotationEnabled":false,"frames":[]}');
+  expect(mockHomeReelCapture.lastRawBody).toBe(
+    '{"rotationEnabled":false,"frames":[],"removedReelOnlyFrameIds":[]}'
+  );
   expect(await client.homeReel.get()).toEqual(homeReelEmpty);
 });
 
@@ -488,6 +499,7 @@ it('admin.homeReel.update surfaces a staff 400 as the ApiClientError envelope', 
     .update({
       rotationEnabled: true,
       frames: [{ source: 'gallery', galleryPhotoId: 'f0000000-0000-4000-8000-000000000000' }],
+      removedReelOnlyFrameIds: [],
     })
     .catch((e) => e);
   expect(err).toBeInstanceOf(ApiClientError);
@@ -506,6 +518,7 @@ it('admin.homeReel.update rejects an invalid toggle as the ApiClientError envelo
     .update({
       rotationEnabled: 'yes' as unknown as boolean,
       frames: [{ source: 'gallery', galleryPhotoId: 'a0000000-0000-4000-8000-000000000010' }],
+      removedReelOnlyFrameIds: [],
     })
     .catch((e) => e);
   expect(err).toBeInstanceOf(ApiClientError);
@@ -528,6 +541,7 @@ it('staff homeReel malformed 200s reject with ZodError (invalid URL, invalid isP
     invalidUrl.admin.homeReel.update({
       rotationEnabled: false,
       frames: [{ source: 'gallery', galleryPhotoId: 'a0000000-0000-4000-8000-000000000010' }],
+      removedReelOnlyFrameIds: [],
     })
   ).rejects.toBeInstanceOf(ZodError);
   const invalidIsPublic = clientFor(mockApiBrokenHomeReelInvalidIsPublic);
@@ -536,6 +550,7 @@ it('staff homeReel malformed 200s reject with ZodError (invalid URL, invalid isP
     invalidIsPublic.admin.homeReel.update({
       rotationEnabled: false,
       frames: [{ source: 'gallery', galleryPhotoId: 'a0000000-0000-4000-8000-000000000010' }],
+      removedReelOnlyFrameIds: [],
     })
   ).rejects.toBeInstanceOf(ZodError);
 });
