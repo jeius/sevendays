@@ -1,3 +1,4 @@
+import type { SaveHomeReelInput } from '@sevendays/types';
 import { branchSchema } from '@sevendays/types';
 import { expect, it } from 'vitest';
 import { ZodError } from 'zod';
@@ -414,7 +415,7 @@ it('admin.homeReel.get parses the staff payload incl. the retained ineligible pi
 
 it('preserves RPC source identity: mixed frames round-trip, both cleanup outcomes parse, a malformed cleanup result fails parsing', async () => {
   const client = clientFor(mockApi);
-  const rawPutBody = {
+  const rawPutBody: SaveHomeReelInput = {
     rotationEnabled: false,
     frames: [
       { source: 'gallery', galleryPhotoId: 'a0000000-0000-4000-8000-000000000010' },

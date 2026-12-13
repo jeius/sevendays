@@ -292,7 +292,7 @@ let nextMockReelFrameN = 20;
 let MOCK_HOME_REEL_STAFF_FRAMES = [...HOME_REEL_STAFF_FRAMES];
 let MOCK_HOME_REEL_ROTATION = false;
 const homeReelStaffFrameFor = (galleryPhotoId: string) =>
-  HOME_REEL_STAFF_FRAMES.find((f) => f.galleryPhotoId === galleryPhotoId);
+  HOME_REEL_STAFF_FRAMES.find((f) => f.source === 'gallery' && f.galleryPhotoId === galleryPhotoId);
 type BrokenHomeReelKind =
   | 'invalid-url'
   | 'r2key'
