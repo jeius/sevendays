@@ -4,34 +4,26 @@ import { describe, expect, it } from 'vitest';
 import * as seam from './home-reel-state';
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const galleryId = uuid(1);
+const idA = uuid(1);
+const idB = uuid(2);
+const idC = uuid(3);
 const STAMP = '2026-08-31T00:00:00.000Z';
 
+function frame(n: number, galleryPhotoId: string, isPublic: boolean) {
+  return {
+    id: uuid(10 + n),
+    photoUrl: `https://pub-test.r2.dev/gallery/${n}.jpg`,
+    title: `Frame ${n}`,
+    galleryPhotoId,
+    isPublic,
+  };
+}
+
+const reelABC = adminHomeReelSchema.parse({
+  rotationEnabled: true,
+  frames: [frame(1, idA, true), frame(2, idB, false), frame(3, idC, true)],
+});
 const emptyReel = adminHomeReelSchema.parse({ rotationEnabled: false, frames: [] });
-const savedReel = adminHomeReelSchema.parse({
-  rotationEnabled: false,
-  frames: [
-    {
-      id: uuid(10),
-      photoUrl: 'https://pub-test.r2.dev/gallery/1.jpg',
-      title: 'Golden-hour wedding portrait',
-      galleryPhotoId: galleryId,
-      isPublic: true,
-    },
-  ],
-});
-const retainedNonpublicRead = adminHomeReelSchema.parse({
-  rotationEnabled: false,
-  frames: [
-    {
-      id: uuid(11),
-      photoUrl: 'https://pub-test.r2.dev/gallery/2.jpg',
-      title: 'Family session outdoors',
-      galleryPhotoId: galleryId,
-      isPublic: false,
-    },
-  ],
-});
 
 function photo(overrides: Record<string, unknown> = {}) {
   return galleryPhotoSchema.parse({
@@ -48,38 +40,108 @@ function photo(overrides: Record<string, unknown> = {}) {
   });
 }
 
-const publicPhoto = photo({ id: uuid(1), isActive: true, categoryId: uuid(90) });
-const inactivePhoto = photo({ id: uuid(2), isActive: false, categoryId: uuid(90) });
-const uncategorizedPhoto = photo({ id: uuid(3), isActive: true, categoryId: null });
+const publicA = photo({ id: idA, isActive: true, categoryId: uuid(90) });
+const publicB = photo({ id: idB, isActive: true, categoryId: uuid(90) });
+const hiddenB = photo({ id: idB, isActive: false, categoryId: uuid(90) });
+const publicC = photo({ id: idC, isActive: true, categoryId: uuid(90) });
 
-describe('homeReelDraftFromRead (read → draft id)', () => {
-  it('empty reel → null draft (built-in leads)', () => {
-    expect(seam.homeReelDraftFromRead(emptyReel)).toBeNull();
+describe('draftFromReel (read → draft)', () => {
+  it('keeps a hidden middle pick and the saved flag, in order', () => {
+    expect(seam.draftFromReel(reelABC)).toEqual({
+      rotationEnabled: true,
+      galleryPhotoIds: [idA, idB, idC],
+    });
   });
 
-  it('saved public frame → its galleryPhotoId', () => {
-    expect(seam.homeReelDraftFromRead(savedReel)).toBe(galleryId);
-  });
-
-  it('retained nonpublic frame → its galleryPhotoId (the draft seeds to the saved pick)', () => {
-    expect(seam.homeReelDraftFromRead(retainedNonpublicRead)).toBe(galleryId);
-  });
-});
-
-describe('buildHomeReelSavePayload (draft → SaveHomeReelInput)', () => {
-  it('a pick → one-element galleryPhotoIds', () => {
-    expect(seam.buildHomeReelSavePayload(galleryId)).toEqual({ galleryPhotoIds: [galleryId] });
-  });
-
-  it('null (cleared) → empty galleryPhotoIds', () => {
-    expect(seam.buildHomeReelSavePayload(null)).toEqual({ galleryPhotoIds: [] });
+  it('empty reel → off with no ids', () => {
+    expect(seam.draftFromReel(emptyReel)).toEqual({
+      rotationEnabled: false,
+      galleryPhotoIds: [],
+    });
   });
 });
 
-describe('eligibleHomeReelPhotos (the Gallery strip source)', () => {
-  it('keeps only actively categorized (public) photos, in order', () => {
-    expect(seam.eligibleHomeReelPhotos([publicPhoto, inactivePhoto, uncategorizedPhoto])).toEqual([
-      publicPhoto,
-    ]);
+describe('reorderHomeReelDraft', () => {
+  const draft: seam.HomeReelDraft = {
+    rotationEnabled: true,
+    galleryPhotoIds: [idA, idB, idC],
+  };
+
+  it('moving C onto A yields [C, A, B] and keeps the toggle', () => {
+    expect(seam.reorderHomeReelDraft(draft, idC, idA)).toEqual({
+      rotationEnabled: true,
+      galleryPhotoIds: [idC, idA, idB],
+    });
+  });
+
+  it('leaves the incoming draft alone', () => {
+    seam.reorderHomeReelDraft(draft, idC, idA);
+    expect(draft).toEqual({ rotationEnabled: true, galleryPhotoIds: [idA, idB, idC] });
+  });
+
+  it('is a no-op for equal ids', () => {
+    expect(seam.reorderHomeReelDraft(draft, idA, idA)).toEqual(draft);
+  });
+
+  it('is a no-op for unknown ids', () => {
+    expect(seam.reorderHomeReelDraft(draft, uuid(99), idA)).toEqual(draft);
+    expect(seam.reorderHomeReelDraft(draft, idA, uuid(99))).toEqual(draft);
+  });
+});
+
+describe('isHomeReelDraftDirty', () => {
+  const saved: seam.HomeReelDraft = { rotationEnabled: false, galleryPhotoIds: [idA, idB] };
+
+  it('equal snapshot → not dirty', () => {
+    expect(
+      seam.isHomeReelDraftDirty(saved, { rotationEnabled: false, galleryPhotoIds: [idA, idB] })
+    ).toBe(false);
+  });
+
+  it('toggle-only edit → dirty', () => {
+    expect(
+      seam.isHomeReelDraftDirty({ rotationEnabled: true, galleryPhotoIds: [idA, idB] }, saved)
+    ).toBe(true);
+  });
+
+  it('order-only edit → dirty', () => {
+    expect(
+      seam.isHomeReelDraftDirty({ rotationEnabled: false, galleryPhotoIds: [idB, idA] }, saved)
+    ).toBe(true);
+  });
+
+  it('membership edit → dirty', () => {
+    expect(
+      seam.isHomeReelDraftDirty({ rotationEnabled: false, galleryPhotoIds: [idA] }, saved)
+    ).toBe(true);
+  });
+});
+
+describe('firstEligibleReelPick', () => {
+  it('[hidden, publicA, publicB] → publicA', () => {
+    const draft: seam.HomeReelDraft = {
+      rotationEnabled: true,
+      galleryPhotoIds: [idB, idA, idC],
+    };
+    expect(seam.firstEligibleReelPick(draft, [hiddenB, publicA, publicC])).toBe(idA);
+  });
+
+  it('returns null when none are eligible', () => {
+    const draft: seam.HomeReelDraft = {
+      rotationEnabled: true,
+      galleryPhotoIds: [idB],
+    };
+    expect(seam.firstEligibleReelPick(draft, [hiddenB])).toBeNull();
+    expect(
+      seam.firstEligibleReelPick({ rotationEnabled: true, galleryPhotoIds: [] }, [])
+    ).toBeNull();
+  });
+
+  it('skips ids absent from the Gallery read', () => {
+    const draft: seam.HomeReelDraft = {
+      rotationEnabled: false,
+      galleryPhotoIds: [uuid(42), idA],
+    };
+    expect(seam.firstEligibleReelPick(draft, [publicA, publicB])).toBe(idA);
   });
 });
