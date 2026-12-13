@@ -124,6 +124,6 @@
 ## Settled Verification and Handoff
 
 - [✅] Record the approved post-commit cleanup clarification in #382 and the spec before implementation handoff: an unconfirmed storage deletion is not a failed database Save and must not cause restoration or a normal Save confirmation.
-- [ ] Work in repo-local implementation worktrees per `AGENTS.md`; keep this plan main-only. Reconcile writers and update Graphify after code changes with `graphify update .`.
-- [ ] Once reconciled, run one settled root gate: `pnpm build:packages && pnpm --filter @sevendays/api build && TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/sevendays_test pnpm check`. Require exit 0; re-run affected focused checks if edits follow. Keep local browser evidence separate from the root gate and deployed smoke (ADR-0022).
+- [✅] Work in repo-local implementation worktrees per `AGENTS.md`; keep this plan main-only. Reconcile writers and update Graphify after code changes with `graphify update .`.
+- [✅] Once reconciled, run one settled root gate: `pnpm build:packages && pnpm --filter @sevendays/api build && TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/sevendays_test pnpm check`. Require exit 0; re-run affected focused checks if edits follow. Keep local browser evidence separate from the root gate and deployed smoke (ADR-0022).
 - [ ] Record the ADR-0015 v1 pick/split in the eventual PR and `docs/agents/v1-picks.md` at merge time. Both editions' readers must be rollout-ready before staff use the new purpose with shared live content. This plan authorizes no release, deployment, production migration or content change.
