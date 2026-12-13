@@ -16,15 +16,30 @@
 // collide with the real API on 8787.
 
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium } from '@playwright/test';
 
 const args = process.argv.slice(2);
-const checkout = resolve(args[args.indexOf('--checkout') + 1] ?? '.');
-const port = Number(args[args.indexOf('--port') + 1] ?? '3000');
+const checkoutArg = args[args.indexOf('--checkout') + 1];
+const portArg = args[args.indexOf('--port') + 1];
+const usage = 'Usage: node scripts/probe-home-reel.mjs --checkout <path> --port <port>';
+if (
+  args.indexOf('--checkout') === -1 ||
+  !checkoutArg ||
+  args.indexOf('--port') === -1 ||
+  !portArg ||
+  !/^\d+$/.test(portArg) ||
+  Number(portArg) < 1 ||
+  Number(portArg) > 65535
+) {
+  console.error(usage);
+  process.exit(1);
+}
+const checkout = resolve(checkoutArg);
+const port = Number(portArg);
 const stubPort = 10000 + port;
 const base = `http://127.0.0.1:${port}`;
 const stubOrigin = `http://127.0.0.1:${stubPort}`;
@@ -120,8 +135,46 @@ let landing;
 let browser;
 let tmp;
 let devVarsPath;
-let devVarsBackup;
+let devVarsCreated = false;
 let exitCode = 0;
+
+// Idempotent teardown shared by `finally` and the signal handlers: Ctrl-C
+// must not skip cleanup (or strand the detached landing process group).
+let teardownPromise = null;
+function teardown() {
+  if (!teardownPromise) {
+    teardownPromise = (async () => {
+      if (browser) await browser.close().catch(() => {});
+      if (landing && landing.exitCode === null) {
+        try {
+          process.kill(-landing.pid, 'SIGTERM');
+        } catch {
+          landing.kill('SIGTERM');
+        }
+        await new Promise((r) => setTimeout(r, 2000));
+        if (landing.exitCode === null) {
+          try {
+            process.kill(-landing.pid, 'SIGKILL');
+          } catch {
+            landing.kill('SIGKILL');
+          }
+        }
+      }
+      await new Promise((r) => stub.close(() => r()));
+      // Remove ONLY the .dev.vars this probe created (never a developer's).
+      if (devVarsPath && devVarsCreated) {
+        await rm(devVarsPath, { force: true }).catch(() => {});
+      }
+      if (tmp) await rm(tmp, { recursive: true, force: true }).catch(() => {});
+    })();
+  }
+  return teardownPromise;
+}
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    void teardown().finally(() => process.exit(signal === 'SIGINT' ? 130 : 143));
+  });
+}
 
 async function waitForCounter(page, expected, timeoutMs = 8000) {
   await page.waitForFunction((exp) => document.body?.innerText.includes(exp) ?? false, expected, {
@@ -145,15 +198,22 @@ try {
   // The Cloudflare vite plugin runs dev SSR inside workerd, whose env
   // comes from .dev.vars (gitignored) — process/dotenv env alone never
   // reaches process.env.API_URL in the worker (verified locally). Write
-  // the same fixture value there, backing up any existing file and
-  // restoring it in `finally`.
+  // the same fixture value there ONLY when absent: an existing developer
+  // file is never backed up, overwritten, or removed — refuse to run.
   devVarsPath = join(checkout, 'apps/landing/.dev.vars');
+  let devVarsExists = true;
   try {
-    devVarsBackup = await readFile(devVarsPath, 'utf8');
+    await access(devVarsPath);
   } catch {
-    devVarsBackup = null;
+    devVarsExists = false;
+  }
+  if (devVarsExists) {
+    throw new Error(
+      `refusing to run: ${devVarsPath} already exists (the probe never overwrites a developer .dev.vars); move it aside and re-run`
+    );
   }
   await writeFile(devVarsPath, `API_URL=${stubOrigin}\n`);
+  devVarsCreated = true;
 
   landing = spawn(
     'pnpm',
@@ -357,37 +417,55 @@ try {
       `switched to built-in alt="${altImageFailHeld}" controls=${controlsAfterFailure}, held past one interval`
     );
 
+    // Case 5c: the FIRST curated frame 404s before hydration (client JS
+    // delayed long enough for the SSR image to fail first) — React's
+    // onError never fires for it, so the post-hydration guard must latch
+    // the built-in still, tear controls down, and never advance.
+    scenario.status = 200;
+    scenario.body = {
+      rotationEnabled: true,
+      frames: [
+        frame(9, 'Broken Frame', 'broken.png'),
+        frame(2, 'Frame Two'),
+        frame(3, 'Frame Three'),
+      ],
+    };
+    const delayedContext = await browser.newContext();
+    const delayedPage = await delayedContext.newPage();
+    await delayedPage.route('**/*', async (route) => {
+      if (route.request().resourceType() === 'script') {
+        await new Promise((r) => setTimeout(r, 5000));
+      }
+      await route.continue();
+    });
+    await gotoHome(delayedPage);
+    await delayedPage.waitForFunction(
+      (alt) => {
+        const img = document.querySelector(
+          '[data-home-composition="darkroom-atelier"] section img'
+        );
+        return img?.getAttribute('alt') === alt;
+      },
+      BUILTIN_ALT,
+      { timeout: 15000 }
+    );
+    const controlsAfterDelayedFailure = await delayedPage.getByLabel('Pause studio reel').count();
+    await delayedPage.waitForTimeout(5500);
+    const altDelayedHeld = await heroImg(delayedPage).getAttribute('alt');
+    check(
+      'failure/delayed-hydration-image',
+      controlsAfterDelayedFailure === 0 && altDelayedHeld === BUILTIN_ALT,
+      `pre-hydration 404 fell back to built-in alt="${altDelayedHeld}" controls=${controlsAfterDelayedFailure}, held past one interval`
+    );
+    await delayedContext.close();
+
     await context.close();
   }
 } catch (err) {
   console.error('probe error:', err);
   exitCode = 1;
 } finally {
-  if (browser) await browser.close().catch(() => {});
-  if (landing && landing.exitCode === null) {
-    try {
-      process.kill(-landing.pid, 'SIGTERM');
-    } catch {
-      landing.kill('SIGTERM');
-    }
-    await new Promise((r) => setTimeout(r, 2000));
-    if (landing.exitCode === null) {
-      try {
-        process.kill(-landing.pid, 'SIGKILL');
-      } catch {
-        landing.kill('SIGKILL');
-      }
-    }
-  }
-  await new Promise((r) => stub.close(r));
-  if (devVarsPath) {
-    if (devVarsBackup !== null && devVarsBackup !== undefined) {
-      await writeFile(devVarsPath, devVarsBackup).catch(() => {});
-    } else {
-      await rm(devVarsPath, { force: true }).catch(() => {});
-    }
-  }
-  if (tmp) await rm(tmp, { recursive: true, force: true }).catch(() => {});
+  await teardown();
 }
 
 const failures = results.filter((r) => !r.ok);

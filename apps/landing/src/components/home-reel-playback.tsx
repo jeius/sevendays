@@ -1,7 +1,7 @@
 import { cn } from 'cn';
 import { Pause, Play } from 'lucide-react';
 import type { RefObject } from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { HomeReelHeroImage, ResolvedHomeReel } from '../lib/home-reel';
 
 // The curated homepage reel playback (#381 slice 2, restoring #369's
@@ -60,6 +60,20 @@ export function HomeReelPlayback({
   const isBuiltin = active.id === fallback.id && active.src === fallback.src;
   const showControls = !failed && rotating !== null && frameCount > 1;
 
+  // An SSR image whose 404 completes before hydration never fires
+  // React's onError. On attach (and each active change), latch the same
+  // `failed` state when the mounted image is already complete-but-broken;
+  // the built-in is guarded exactly as onError guards it (no flip-flop).
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const activeSrc = active.src;
+  useEffect(() => {
+    const img = imgRef.current;
+    if (!img) return;
+    if (img.complete && img.naturalWidth === 0 && activeSrc !== fallback.src) {
+      setFailed(true);
+    }
+  }, [activeSrc, fallback.src]);
+
   return (
     <>
       <div
@@ -67,6 +81,7 @@ export function HomeReelPlayback({
         className='pointer-events-none absolute inset-0 will-change-transform'
       >
         <img
+          ref={imgRef}
           key={active.id}
           src={active.src}
           alt={active.alt}
@@ -77,7 +92,7 @@ export function HomeReelPlayback({
           }}
           className={cn(
             'size-full object-cover opacity-65',
-            isBuiltin
+            isBuiltin || reel.mode === 'static'
               ? 'animate-rack-focus object-right'
               : 'animate-plate-dissolve object-[50%_20%]'
           )}
