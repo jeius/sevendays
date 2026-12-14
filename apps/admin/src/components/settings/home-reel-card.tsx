@@ -51,17 +51,21 @@ import { adminGalleryQueries, adminHomeReelQuery } from '#/lib/cms-queries';
 import { type CoverUploadStatus, uploadCover } from '#/lib/cover-upload';
 import { thumbUrl } from '#/lib/gallery-thumbs';
 import {
-  appendReelUploadFrame,
+  applyReelDraftEdit,
+  bindReelUpload,
   captureReelOnlyRemoval,
   draftFromReel,
+  editReelFrameAlt,
   firstEligibleReelPick,
   HOME_REEL_MAX_FRAMES,
   type HomeReelDraft,
   homeReelFrameRowId,
   isHomeReelDraftDirty,
+  type PendingReelUpload,
   planHomeReelReseed,
   reinstateRemovedReelFrame,
   reorderHomeReelDraft,
+  setReelRotationEnabled,
   takeDeferredReseed,
 } from '#/lib/home-reel-state';
 import { SAVING_LABEL } from '#/lib/save-contract';
@@ -76,14 +80,7 @@ const CLEANUP_WARNING = 'The reel was updated, but photo cleanup couldn’t be c
 const REMOVAL_WARNING =
   'If you save this removal, you’ll need to upload this photo again to add it back to the reel.';
 
-type PendingUpload = {
-  id: string;
-  alt: string;
-  status: CoverUploadStatus;
-  /** Set only in the defensive overflow state (bound but no slot): the
-   * staged preview stays visible until the row is removed. */
-  previewUrl?: string;
-};
+type PendingUpload = PendingReelUpload;
 
 type RemovedReelRow = {
   frame: Extract<HomeReelSaveFrame, { source: 'reel-only' }>;
@@ -550,15 +547,20 @@ export function HomeReelCard() {
         ? 'Rotation starts at two eligible frames. With one eligible frame, that frame stays on screen.'
         : 'On with two or more eligible frames, the reel rotates in staff order.';
 
-  const updateDraft = (next: HomeReelDraft) => {
-    applyDraft(next);
+  // The ONE draft-mutation law: every competing edit is applied to the
+  // CURRENT draft (applyReelDraftEdit), never a captured render snapshot,
+  // so an upload binding asynchronously between render and click cannot
+  // be erased by a stale whole-draft replacement.
+  const updateDraft = (edit: (current: HomeReelDraft) => HomeReelDraft) => {
+    applyDraft(applyReelDraftEdit(draftRef.current, edit));
     setFieldErrors({});
     setCleanupWarning(false);
     setStagingError(null);
   };
 
   const moveBy = (id: string, delta: number) => {
-    const rowIds = draft.frames.map(homeReelFrameRowId);
+    const current = draftRef.current;
+    const rowIds = current.frames.map(homeReelFrameRowId);
     const index = rowIds.indexOf(id);
     const target = rowIds[index + delta];
     if (index < 0 || target === undefined) {
@@ -578,15 +580,16 @@ export function HomeReelCard() {
             ? 'up'
             : 'down',
     };
-    updateDraft(reorderHomeReelDraft(draft, id, target));
+    updateDraft((draft) => reorderHomeReelDraft(draft, id, target));
   };
 
   const removeRow = (id: string, index: number) => {
-    const removed = draft.frames.find((f) => homeReelFrameRowId(f) === id);
+    const current = draftRef.current;
+    const removed = current.frames.find((f) => homeReelFrameRowId(f) === id);
     if (removed?.source === 'reel-upload') {
       revokeBoundPreview(removed.stagingKey);
     }
-    const remaining = draft.frames.filter((f) => homeReelFrameRowId(f) !== id);
+    const remaining = current.frames.filter((f) => homeReelFrameRowId(f) !== id);
     const target = remaining[index] ?? remaining[index - 1];
     pendingFocusRef.current = target
       ? { rowId: homeReelFrameRowId(target), target: 'grip' }
@@ -610,20 +613,20 @@ export function HomeReelCard() {
           ...prev.filter((e) => e.frame.frameId !== removed.frameId),
           entry,
         ]);
-        updateDraft(captured.draft);
+        updateDraft(
+          (current) => captureReelOnlyRemoval(current, removed.frameId)?.draft ?? current
+        );
         return;
       }
     }
-    updateDraft({ ...draft, frames: remaining });
+    updateDraft((draft) => ({
+      ...draft,
+      frames: draft.frames.filter((f) => homeReelFrameRowId(f) !== id),
+    }));
   };
 
   const updateFrameAlt = (index: number, alt: string) => {
-    updateDraft({
-      ...draft,
-      frames: draft.frames.map((f, i) =>
-        i === index && f.source !== 'gallery' ? { ...f, alt } : f
-      ),
-    });
+    updateDraft((draft) => editReelFrameAlt(draft, index, alt));
   };
 
   // Undo a draft-only removal of a published reel-only frame: reinserts
@@ -684,42 +687,29 @@ export function HomeReelCard() {
     if (next.phase === 'bound') {
       uploadGenerationsRef.current.delete(id);
       uploadControllersRef.current.delete(id);
-      // Wave 2 Important 1: binding is ONE transition decided from the
-      // current (synchronously maintained) draft. Either the frame is
-      // appended AND the pending row/preview move with it, or the draft
-      // is at cap and the completed upload stays as a recoverable
-      // overflow row with its preview — never removed-then-dropped.
-      const frame: HomeReelSaveFrame = {
-        source: 'reel-upload',
-        stagingKey: next.stagingKey,
-        alt: alt.trim(),
-      };
-      const boundDraft =
-        frame.source === 'reel-upload' ? appendReelUploadFrame(draftRef.current, frame) : null;
-      if (!boundDraft) {
-        applyPending(
-          pendingUploadsRef.current.map((pending) =>
-            pending.id === id
-              ? {
-                  ...pending,
-                  previewUrl: next.previewUrl,
-                  status: {
-                    phase: 'failed',
-                    message: 'Reel is full: remove a frame, then remove this upload and try again.',
-                  } as CoverUploadStatus,
-                }
-              : pending
-          )
-        );
-        return;
+      // Binding is ONE pure transition over the CURRENT editor state
+      // (draft + pending + previews), so an intervening alt/rotation edit
+      // is composed, never replaced, and a full reel keeps a recoverable
+      // overflow row with its preview instead of dropping the upload.
+      const bound = bindReelUpload(
+        {
+          draft: draftRef.current,
+          pending: pendingUploadsRef.current,
+          previews: boundPreviewsRef.current,
+        },
+        {
+          pendingId: id,
+          stagingKey: next.stagingKey,
+          alt,
+          previewUrl: next.previewUrl,
+        }
+      );
+      if (bound.outcome === 'bound') {
+        boundPreviewsRef.current = bound.state.previews;
+        setBoundPreviews(bound.state.previews);
+        applyDraft(bound.state.draft);
       }
-      boundPreviewsRef.current = {
-        ...boundPreviewsRef.current,
-        [next.stagingKey]: next.previewUrl,
-      };
-      setBoundPreviews(boundPreviewsRef.current);
-      applyDraft(boundDraft);
-      applyPending(pendingUploadsRef.current.filter((pending) => pending.id !== id));
+      applyPending(bound.state.pending);
       setFieldErrors({});
       return;
     }
@@ -736,7 +726,7 @@ export function HomeReelCard() {
 
   const startReelUpload = async (file: File) => {
     const alt = uploadAlt.trim();
-    if (!alt || slotsUsed >= MAX_FRAMES) {
+    if (!alt || draftRef.current.frames.length + pendingUploadsRef.current.length >= MAX_FRAMES) {
       return;
     }
     const id = crypto.randomUUID();
@@ -779,7 +769,7 @@ export function HomeReelCard() {
     if (saving || !over || active.id === over.id) {
       return;
     }
-    updateDraft(reorderHomeReelDraft(draft, String(active.id), String(over.id)));
+    updateDraft((draft) => reorderHomeReelDraft(draft, String(active.id), String(over.id)));
   };
 
   return (
@@ -871,7 +861,7 @@ export function HomeReelCard() {
               checked={draft.rotationEnabled}
               disabled={saving}
               onCheckedChange={(checked) =>
-                updateDraft({ ...draft, rotationEnabled: checked === true })
+                updateDraft((draft) => setReelRotationEnabled(draft, checked === true))
               }
             />
             Rotate the reel on the homepage
@@ -1192,13 +1182,17 @@ export function HomeReelCard() {
                     }`}
                     disabled={saving || inDraft || atCap}
                     onClick={() => {
-                      if (inDraft || slotsUsed >= MAX_FRAMES) {
+                      if (
+                        inDraft ||
+                        draftRef.current.frames.length + pendingUploadsRef.current.length >=
+                          MAX_FRAMES
+                      ) {
                         return;
                       }
-                      updateDraft({
+                      updateDraft((draft) => ({
                         ...draft,
                         frames: [...draft.frames, { source: 'gallery', galleryPhotoId: photo.id }],
-                      });
+                      }));
                     }}
                     className='block w-full min-w-0 text-left disabled:cursor-not-allowed'
                   >

@@ -494,3 +494,232 @@ describe('wave 2: bind / undo capture / deferred reseed decisions', () => {
     ).toEqual(savedB);
   });
 });
+
+describe('targeted correction: interleaved editor transitions (Important 1)', () => {
+  const publishedId = uuid(21);
+  const savedOn: seam.HomeReelDraft = {
+    rotationEnabled: true,
+    removedReelOnlyFrameIds: [],
+    frames: [
+      { source: 'reel-only', frameId: publishedId, alt: 'Published portrait' },
+      galFrame(idB),
+    ],
+  };
+  const pendingOne: seam.PendingReelUpload = {
+    id: 'upload-1',
+    alt: 'New upload',
+    status: { phase: 'uploading', sent: 1, total: 2 },
+  };
+  const initial: seam.ReelEditorState = {
+    draft: savedOn,
+    pending: [pendingOne],
+    previews: {},
+  };
+  const bound = (state: seam.ReelEditorState) =>
+    seam.bindReelUpload(state, {
+      pendingId: 'upload-1',
+      stagingKey: STAGING,
+      alt: 'New upload',
+      previewUrl: 'blob:upload-preview',
+    });
+
+  it('upload completion then an alt edit keeps both the bound row and the edit', () => {
+    const afterBind = bound(initial);
+    expect(afterBind.outcome).toBe('bound');
+    const afterEdit = seam.applyReelDraftEdit(afterBind.state.draft, (current) =>
+      seam.editReelFrameAlt(current, 0, 'Edited after bind')
+    );
+    expect(
+      afterEdit.frames.map((f) => (f.source === 'gallery' ? f.galleryPhotoId : f.alt))
+    ).toEqual(['Edited after bind', idB, 'New upload']);
+    expect(afterEdit.frames[0]).toEqual({
+      source: 'reel-only',
+      frameId: publishedId,
+      alt: 'Edited after bind',
+    });
+    expect(afterBind.state.pending).toEqual([]);
+    expect(afterBind.state.previews[STAGING]).toBe('blob:upload-preview');
+  });
+
+  it('an alt edit then upload completion keeps both the edit and the bound row', () => {
+    const edited = seam.applyReelDraftEdit(initial.draft, (current) =>
+      seam.editReelFrameAlt(current, 0, 'Edited before bind')
+    );
+    const afterBind = bound({ ...initial, draft: edited });
+    expect(afterBind.outcome).toBe('bound');
+    expect(
+      afterBind.state.draft.frames.map((f) => (f.source === 'gallery' ? f.galleryPhotoId : f.alt))
+    ).toEqual(['Edited before bind', idB, 'New upload']);
+    expect(afterBind.state.pending).toEqual([]);
+    expect(afterBind.state.previews[STAGING]).toBe('blob:upload-preview');
+  });
+
+  it('upload completion then a rotation change keeps both (same transition law)', () => {
+    const afterBind = bound(initial);
+    const afterToggle = seam.applyReelDraftEdit(afterBind.state.draft, (current) =>
+      seam.setReelRotationEnabled(current, false)
+    );
+    expect(afterToggle.rotationEnabled).toBe(false);
+    expect(afterToggle.frames).toHaveLength(3);
+    expect(afterToggle.frames[2]).toEqual({
+      source: 'reel-upload',
+      stagingKey: STAGING,
+      alt: 'New upload',
+    });
+    const toggledFirst = seam.applyReelDraftEdit(initial.draft, (current) =>
+      seam.setReelRotationEnabled(current, false)
+    );
+    const bindAfterToggle = bound({ ...initial, draft: toggledFirst });
+    expect(bindAfterToggle.state.draft.rotationEnabled).toBe(false);
+    expect(bindAfterToggle.state.draft.frames).toHaveLength(3);
+  });
+
+  it('a whole-draft replacement computed from a stale render base is what the update law forbids', () => {
+    // The card only mutates through applyReelDraftEdit(current => next):
+    // a handler rebased on a captured render draft would drop the bound
+    // row. Pin both directions through the law the card actually uses.
+    const afterBind = bound(initial);
+    const staleBase = initial.draft;
+    const throughLaw = seam.applyReelDraftEdit(afterBind.state.draft, (current) =>
+      seam.editReelFrameAlt(current, 1, 'Second row edited')
+    );
+    expect(throughLaw.frames).toHaveLength(3);
+    expect(throughLaw.frames[1]).toEqual({ source: 'gallery', galleryPhotoId: idB });
+    // And the stale-base shape demonstrably loses the bound row, which is
+    // why the law takes `current`, never a captured draft.
+    const staleShape = {
+      ...staleBase,
+      frames: staleBase.frames.map((f, i) => (i === 1 && f.source === 'gallery' ? { ...f } : f)),
+    };
+    expect(staleShape.frames).toHaveLength(2);
+    expect(throughLaw.frames).not.toEqual(staleShape.frames);
+  });
+
+  it('at capacity the completed upload stays a recoverable row with preview and message, rest unchanged', () => {
+    const fullDraft: seam.HomeReelDraft = {
+      rotationEnabled: false,
+      removedReelOnlyFrameIds: [uuid(77)],
+      frames: [galFrame(idA), galFrame(idB), galFrame(idC), galFrame(uuid(4)), galFrame(uuid(5))],
+    };
+    const full: seam.ReelEditorState = { draft: fullDraft, pending: [pendingOne], previews: {} };
+    const overflow = bound(full);
+    expect(overflow.outcome).toBe('overflow');
+    // Draft, acknowledgement list and previews untouched (rest unchanged).
+    expect(overflow.state.draft).toEqual(fullDraft);
+    expect(overflow.state.previews).toEqual({});
+    // The row stays visible/removable with its preview and a clear message.
+    expect(overflow.state.pending).toHaveLength(1);
+    expect(overflow.state.pending[0]).toMatchObject({
+      id: 'upload-1',
+      alt: 'New upload',
+      previewUrl: 'blob:upload-preview',
+    });
+    const status = overflow.state.pending[0]?.status;
+    if (status?.phase !== 'failed') throw new Error('expected a failed overflow status');
+    expect(status.message).toContain('Reel is full');
+    expect(
+      seam.appendReelUploadFrame(fullDraft, {
+        source: 'reel-upload',
+        stagingKey: STAGING,
+        alt: 'x',
+      })
+    ).toBeNull();
+  });
+
+  it('bindReelUpload never mutates its input state', () => {
+    const before = structuredClone(initial);
+    bound(initial);
+    bound({
+      draft: {
+        rotationEnabled: false,
+        removedReelOnlyFrameIds: [],
+        frames: [galFrame(idA), galFrame(idB), galFrame(idC), galFrame(uuid(4)), galFrame(uuid(5))],
+      },
+      pending: [pendingOne],
+      previews: {},
+    });
+    expect(initial).toEqual(before);
+  });
+});
+
+describe('targeted correction: two-tab exact-match baseline (Important)', () => {
+  const off: seam.HomeReelDraft = {
+    rotationEnabled: false,
+    removedReelOnlyFrameIds: [],
+    frames: [galFrame(idA)],
+  };
+  const on: seam.HomeReelDraft = { ...off, rotationEnabled: true };
+
+  it('an exact whole-draft match against the latest save becomes clean when idle', () => {
+    // Both tabs turned On; B saved On; A refetched an exact match.
+    expect(
+      seam.planHomeReelReseed({ saved: on, prevSaved: off, draft: on, pendingCount: 0 })
+    ).not.toBe('defer');
+    // Adopting the baseline makes A clean: the same saved snapshot now
+    // reports no change, so A's next Off edit stays local.
+    expect(seam.planHomeReelReseed({ saved: on, prevSaved: on, draft: on, pendingCount: 0 })).toBe(
+      'none'
+    );
+  });
+
+  it('A then turns Off: the local edit survives and is not reseeded away', () => {
+    const draftAfterAOff = seam.applyReelDraftEdit(on, (current) =>
+      seam.setReelRotationEnabled(current, false)
+    );
+    // Q1 decision: the last Off edit REMAINS dirty against the adopted
+    // baseline (not merely "no reseed"), so Save is still offered.
+    expect(draftAfterAOff.rotationEnabled).toBe(false);
+    expect(seam.isHomeReelDraftDirty(draftAfterAOff, on)).toBe(true);
+    expect(seam.isHomeReelDraftDirty(on, on)).toBe(false);
+    expect(
+      seam.planHomeReelReseed({ saved: on, prevSaved: on, draft: draftAfterAOff, pendingCount: 0 })
+    ).toBe('none');
+    expect(
+      seam.takeDeferredReseed({
+        draft: draftAfterAOff,
+        prevSaved: on,
+        deferred: null,
+        pendingCount: 0,
+      })
+    ).toBeNull();
+    // A genuinely differing dirty draft is still deferred, never overwritten.
+    const differing: seam.HomeReelDraft = {
+      ...off,
+      rotationEnabled: true,
+      frames: [galFrame(idB)],
+    };
+    expect(
+      seam.planHomeReelReseed({ saved: on, prevSaved: off, draft: differing, pendingCount: 0 })
+    ).toBe('defer');
+  });
+
+  it('a deferred snapshot that now equals the draft is adopted, not discarded', () => {
+    expect(
+      seam.takeDeferredReseed({ draft: on, prevSaved: off, deferred: on, pendingCount: 0 })
+    ).toEqual(on);
+  });
+
+  it('pending deferral, last-abandon replay, bound-then-removed replay and local edits hold', () => {
+    expect(
+      seam.planHomeReelReseed({ saved: on, prevSaved: off, draft: off, pendingCount: 1 })
+    ).toBe('defer');
+    expect(
+      seam.takeDeferredReseed({ draft: off, prevSaved: off, deferred: on, pendingCount: 0 })
+    ).toEqual(on);
+    const diffs: seam.HomeReelDraft = { ...off, frames: [galFrame(idA), galFrame(idB)] };
+    expect(
+      seam.takeDeferredReseed({ draft: diffs, prevSaved: off, deferred: on, pendingCount: 0 })
+    ).toBeNull();
+    const boundDraft: seam.HomeReelDraft = {
+      ...off,
+      frames: [...off.frames, { source: 'reel-upload', stagingKey: STAGING, alt: 'Bound' }],
+    };
+    expect(
+      seam.takeDeferredReseed({ draft: boundDraft, prevSaved: off, deferred: on, pendingCount: 0 })
+    ).toBeNull();
+    const unbound: seam.HomeReelDraft = { ...off, frames: off.frames.slice() };
+    expect(
+      seam.takeDeferredReseed({ draft: unbound, prevSaved: off, deferred: on, pendingCount: 0 })
+    ).toEqual(on);
+  });
+});

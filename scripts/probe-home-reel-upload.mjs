@@ -46,6 +46,10 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 if (!LOOPBACK_HOSTS.has(baseUrl.hostname)) failUsage('base-url must be loopback');
 const base = baseUrl.origin;
 const fixtureOrigin = `http://127.0.0.1:${fixturePort}`;
+// The disallowed redirect/websocket recorder gets an OS-assigned loopback
+// port (targeted correction Minor): an occupied port adjacent to the
+// fixture must never matter, and the recorder must not reserve one.
+let redirectRecorderPort = 0;
 const { ADMIN_EMAIL, ADMIN_PASSWORD } = process.env;
 if (!ADMIN_EMAIL || !ADMIN_PASSWORD) failUsage('ADMIN_EMAIL and ADMIN_PASSWORD are required');
 
@@ -276,7 +280,7 @@ const fixture = createServer((req, res) => {
       if (path === '/probe-redirect' && req.method === 'GET') {
         res.writeHead(302, {
           ...cors,
-          location: `http://127.0.0.1:${fixturePort + 1}/never-hit`,
+          location: `http://127.0.0.1:${redirectRecorderPort}/never-hit`,
         });
         res.end();
         return;
@@ -491,8 +495,15 @@ try {
   });
   await new Promise((resolveListen, rejectListen) => {
     redirectRecorder.once('error', rejectListen);
-    redirectRecorder.listen(fixturePort + 1, '127.0.0.1', () => {
+    // Port 0 lets the OS assign an unused loopback port.
+    redirectRecorder.listen(0, '127.0.0.1', () => {
       redirectRecorder.removeListener('error', rejectListen);
+      const address = redirectRecorder.address();
+      if (!address || typeof address === 'string' || address.port < 1) {
+        rejectListen(new Error('redirect recorder never received a loopback port'));
+        return;
+      }
+      redirectRecorderPort = address.port;
       resolveListen();
     });
   });
@@ -972,24 +983,21 @@ try {
   // open against the mock, record its origin as unexpected, and never
   // reach the recorder.
   const socketResult = await page
-    .evaluate(
-      async (url) => {
-        return await new Promise((resolve) => {
-          const socket = new WebSocket(url);
-          const timer = setTimeout(() => resolve({ open: false, timeout: true }), 3000);
-          socket.onopen = () => {
-            clearTimeout(timer);
-            socket.close();
-            resolve({ open: true });
-          };
-          socket.onerror = () => {
-            clearTimeout(timer);
-            resolve({ open: false, error: true });
-          };
-        });
-      },
-      `ws://127.0.0.1:${fixturePort + 1}/ws`
-    )
+    .evaluate(async (url) => {
+      return await new Promise((resolve) => {
+        const socket = new WebSocket(url);
+        const timer = setTimeout(() => resolve({ open: false, timeout: true }), 3000);
+        socket.onopen = () => {
+          clearTimeout(timer);
+          socket.close();
+          resolve({ open: true });
+        };
+        socket.onerror = () => {
+          clearTimeout(timer);
+          resolve({ open: false, error: true });
+        };
+      });
+    }, `ws://127.0.0.1:${redirectRecorderPort}/ws`)
     .catch(() => ({ open: false, evalFailed: true }));
   await page.waitForTimeout(300);
   check(
@@ -997,7 +1005,7 @@ try {
     socketResult.open === true &&
       state.redirectTargetHits === 0 &&
       state.unexpectedSocketOrigins.length === 1 &&
-      state.unexpectedSocketOrigins[0].includes(String(fixturePort + 1)),
+      state.unexpectedSocketOrigins[0].includes(String(redirectRecorderPort)),
     `socketOpen=${socketResult.open} targetHits=${state.redirectTargetHits} unexpectedSockets=[${state.unexpectedSocketOrigins.join('; ')}]`
   );
 

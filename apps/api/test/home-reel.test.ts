@@ -90,7 +90,7 @@ async function setupFixtures(): Promise<Setup> {
   };
 }
 
-function fakeStore() {
+function fakeStore(onEvict?: () => void) {
   const entries = new Map<string, { status: number; headers: string[][]; body: string }>();
   const store: PublicReadStore & { keys: () => string[] } = {
     async match(path) {
@@ -106,6 +106,7 @@ function fakeStore() {
     },
     async evict(...paths) {
       for (const p of paths) entries.delete(p);
+      onEvict?.();
     },
     keys: () => [...entries.keys()],
   };
@@ -1274,15 +1275,17 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
       heldResolved = true;
       resolveGate?.();
     };
-    // Auto-release so a regression to an unbounded await fails by
-    // assertion (response only after release) instead of hanging.
-    const autoRelease = setTimeout(releaseHeld, 800);
+    // Auto-release (armed only once the staging delete is actually held,
+    // not before DB setup) so a regression to an unbounded await fails by
+    // assertion instead of hanging.
+    let autoRelease: ReturnType<typeof setTimeout> | undefined;
     const stub = stubCommitBucket(
       { [STAGING_A]: jpeg(1024), [STAGING_B]: jpeg(1024) },
       {
         holdDelete: async (key) => {
-          if (key !== STAGING_B) return;
+          if (key !== STAGING_B || stagingHeldAt !== 0) return;
           stagingHeldAt = Date.now();
+          autoRelease = setTimeout(releaseHeld, 800);
           markStagingHeld?.();
           await gate;
         },
@@ -1329,7 +1332,7 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
       expect(Date.now() - stagingHeldAt).toBeLessThan(500);
       expect(await stub.bucket.head(finalA)).toBeNull();
     } finally {
-      clearTimeout(autoRelease);
+      if (autoRelease !== undefined) clearTimeout(autoRelease);
       releaseHeld();
     }
     await new Promise((r) => setTimeout(r, 25));
@@ -1477,8 +1480,18 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
     expect(stub.deleteCalls).toEqual([STAGING_A]);
   });
 
-  it('bounds slow retirement without delaying the committed response', async () => {
-    const store = fakeStore();
+  it('orders eviction and mutation before the retirement timeout failure, not just before delete release', async () => {
+    const events: string[] = [];
+    // Counted and captured only for the MEASURED Save (reset after setup):
+    // the seed Save evicts twice (route + middleware), which must never
+    // satisfy the measured ordering.
+    let evictionsMeasured = 0;
+    let evictionsAtFailure = -1;
+    let keysAtFailure: string[] | null = null;
+    const store = fakeStore(() => {
+      evictionsMeasured += 1;
+      events.push('evict');
+    });
     setReadCacheStore(store);
     const { token } = await signUpSession(url, 'reel-upload-slow-retire@sevendays.test');
     let releaseHeld: (() => void) | null = null;
@@ -1527,12 +1540,35 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
     const finalB = stub.putCalls[1]?.key ?? '';
     expect((await publicGet()).status).toBe(200);
     expect(store.keys()).toEqual(['/api/v1/home-reel']);
+    // Clear the seed Save's route + middleware evictions and any setup
+    // lines: only the measured Save's ordering may satisfy the proof.
+    events.length = 0;
+    evictionsMeasured = 0;
     const auditsBefore = (await auditRows()).length;
     const deletesBefore = stub.deleteCalls.length;
+    const readsBefore = stub.headCalls.length + stub.getCalls.length;
 
     const lines: string[] = [];
     const spy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
-      lines.push(String(args[0]));
+      const line = String(args[0]);
+      lines.push(line);
+      if (line.includes('"admin_mutation"') && !events.includes('mutation')) {
+        events.push('mutation');
+      }
+      if (
+        line.includes('"media_failure"') &&
+        line.includes('"retire"') &&
+        line.includes('"delete_failed"') &&
+        !events.includes('retire-failure')
+      ) {
+        // Capture SYNCHRONOUSLY at the timeout failure: in-process
+        // requests drain the route continuation and the middleware in the
+        // same microtask turn, so any later tick cannot distinguish a
+        // correct order from eviction-after-timeout.
+        evictionsAtFailure = evictionsMeasured;
+        keysAtFailure = store.keys();
+        events.push('retire-failure');
+      }
     });
     let status = 0;
     let cleanup: string | undefined;
@@ -1553,17 +1589,31 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
           setTimeout(() => reject(new Error('held delete never started')), 5000)
         ),
       ]);
-      // While the held delete is still unresolved, publication must already
-      // be visible: eviction requested, mutation logged, audit committed.
-      const deadline = Date.now() + 3000;
-      while (Date.now() < deadline) {
-        const mutated = lines.some((l) => l.includes('"admin_mutation"'));
-        if (store.keys().length === 0 && mutated) break;
-        await new Promise((r) => setTimeout(r, 10));
+      // Wait for the injected 50ms TIMEOUT FAILURE itself (the retire
+      // media_failure line), not merely an eviction poll: eviction and the
+      // mutation line must already be recorded when the timeout fires. A
+      // cleanup awaited before them cannot satisfy this ordering even
+      // though the route's middleware evicts again after the response.
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline && !events.includes('retire-failure')) {
+        await new Promise((r) => setTimeout(r, 5));
       }
+      expect(events).toContain('retire-failure');
       expect(heldResolved).toBe(false);
-      expect(store.keys()).toEqual([]);
-      expect(lines.some((l) => l.includes('"admin_mutation"'))).toBe(true);
+      const evictAt = events.indexOf('evict');
+      const mutationAt = events.indexOf('mutation');
+      const failureAt = events.indexOf('retire-failure');
+      expect(evictAt).toBeGreaterThanOrEqual(0);
+      expect(mutationAt).toBeGreaterThanOrEqual(0);
+      expect(evictAt).toBeLessThan(failureAt);
+      expect(mutationAt).toBeLessThan(failureAt);
+      // The measured Save's public eviction had ALREADY applied when the
+      // injected 50ms timeout failure fired (captured synchronously above);
+      // eviction-after-timeout fails here even though the middleware would
+      // empty the store by the time the response resolves.
+      expect(keysAtFailure).not.toBeNull();
+      expect(keysAtFailure).toEqual([]);
+      expect(evictionsAtFailure).toBeGreaterThan(0);
       expect((await auditRows()).length).toBe(auditsBefore + 1);
       const res = await pending;
       heldResolvedAtResponse = heldResolved;
@@ -1577,20 +1627,23 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
     expect(cleanup).toBe('unconfirmed');
     // The 50ms injectable bound fired while the delete was still held.
     expect(heldResolvedAtResponse).toBe(false);
-    // Injected-vs-default proof: held-start to response is far under the
-    // 1000ms default bound (a default-bound wait would exceed 1000ms here).
     expect(Date.now() - heldAt).toBeLessThan(500);
     expect([finalA, finalB]).toContain(heldKey);
     const otherKey = heldKey === finalA ? finalB : finalA;
-    // The other object was actually deleted (head), each key attempted once.
-    expect(await stub.bucket.head(otherKey)).toBeNull();
+    // No service recheck/retry through release: no HEAD/GET or extra
+    // delete arrives after the timeout failure was observed.
+    const readsAtFailure = stub.headCalls.length + stub.getCalls.length;
+    expect(readsAtFailure).toBe(readsBefore);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(stub.headCalls.length + stub.getCalls.length).toBe(readsBefore);
     const retirementCalls = stub.deleteCalls
       .slice(deletesBefore)
       .filter((k) => k.startsWith('home-reel/'));
     expect([...retirementCalls].sort()).toEqual([finalA, finalB].sort());
-    // Releasing the held delete must not provoke a retry or recheck.
-    await new Promise((r) => setTimeout(r, 25));
     expect(stub.deleteCalls.filter((k) => k === heldKey)).toHaveLength(1);
+    // Actual deletion (not call-list membership) for the other key; this
+    // inspection read happens after the no-recheck count above.
+    expect(await stub.bucket.head(otherKey)).toBeNull();
     expect(await (await publicGet()).json()).toEqual({ rotationEnabled: true, frames: [] });
     const parsed = lines.map((l) => JSON.parse(l) as Record<string, unknown>);
     const retire = parsed.filter((l) => l.evt === 'media_failure' && l.op === 'retire');

@@ -5,6 +5,7 @@ import type {
   SaveHomeReelInput,
 } from '@sevendays/types';
 import { isGalleryPhotoPublic } from '@sevendays/types';
+import type { CoverUploadStatus } from './cover-upload';
 
 // The Home Reel editor seam (#381 slice 2, mixed uploads #382): the draft
 // behind the card IS the Save payload (toggle + 0–5 ordered frames of any
@@ -251,7 +252,17 @@ export function planHomeReelReseed(input: {
   if (!isHomeReelDraftDirty(input.prevSaved, input.saved)) {
     return 'none';
   }
-  if (input.pendingCount === 0 && !isHomeReelDraftDirty(input.draft, input.prevSaved)) {
+  if (input.pendingCount > 0) {
+    return 'defer';
+  }
+  // Clean against the old baseline reseeds; so does a draft that already
+  // EXACTLY matches the latest save (targeted correction): both tabs made
+  // the same edit, so advancing the baseline is lossless and stops the
+  // stale baseline from reseeding a later local edit away.
+  if (
+    !isHomeReelDraftDirty(input.draft, input.prevSaved) ||
+    !isHomeReelDraftDirty(input.draft, input.saved)
+  ) {
     return 'reseed';
   }
   return 'defer';
@@ -276,8 +287,124 @@ export function takeDeferredReseed(input: {
   if (!isHomeReelDraftDirty(input.prevSaved, input.deferred)) {
     return null;
   }
+  // Adopt the deferred snapshot when the draft already equals it (the
+  // exact whole-draft match is lossless); otherwise replay only a draft
+  // still clean against the deliberately un-advanced baseline.
+  if (!isHomeReelDraftDirty(input.draft, input.deferred)) {
+    return input.deferred;
+  }
   if (isHomeReelDraftDirty(input.draft, input.prevSaved)) {
     return null;
   }
   return input.deferred;
+}
+
+/**
+ * The editor's whole transient state for binding (#382 targeted
+ * correction): draft + pending rows + staging previews. Binding is ONE
+ * pure transition over this state, so a completed upload and any
+ * competing edit can never replace each other through a stale render.
+ */
+export type PendingReelUpload = {
+  id: string;
+  alt: string;
+  status: CoverUploadStatus;
+  /** Set only in the defensive overflow state (bound but no slot): the
+   * staged preview stays visible until the row is removed. */
+  previewUrl?: string;
+};
+
+export type ReelEditorState = {
+  draft: HomeReelDraft;
+  pending: PendingReelUpload[];
+  previews: Record<string, string>;
+};
+
+export type BindReelUploadInput = {
+  pendingId: string;
+  stagingKey: string;
+  alt: string;
+  previewUrl: string;
+};
+
+/**
+ * Bind a completed upload into the current editor state. Under the cap:
+ * append the frame, drop the pending row, register the preview (one
+ * transition). At cap: keep the completed upload as a recoverable
+ * overflow row with its preview and a clear message; draft/previews and
+ * the rest of the state are untouched. Never mutates its input.
+ */
+export function bindReelUpload(
+  state: ReelEditorState,
+  input: BindReelUploadInput
+): { state: ReelEditorState; outcome: 'bound' | 'overflow' } {
+  const frame: Extract<HomeReelSaveFrame, { source: 'reel-upload' }> = {
+    source: 'reel-upload',
+    stagingKey: input.stagingKey,
+    alt: input.alt.trim(),
+  };
+  const boundDraft = appendReelUploadFrame(state.draft, frame);
+  if (!boundDraft) {
+    return {
+      outcome: 'overflow',
+      state: {
+        draft: state.draft,
+        previews: state.previews,
+        pending: state.pending.map((pending) =>
+          pending.id === input.pendingId
+            ? {
+                ...pending,
+                previewUrl: input.previewUrl,
+                status: {
+                  phase: 'failed',
+                  message: 'Reel is full: remove a frame, then remove this upload and try again.',
+                },
+              }
+            : pending
+        ),
+      },
+    };
+  }
+  return {
+    outcome: 'bound',
+    state: {
+      draft: boundDraft,
+      previews: { ...state.previews, [input.stagingKey]: input.previewUrl },
+      pending: state.pending.filter((pending) => pending.id !== input.pendingId),
+    },
+  };
+}
+
+/**
+ * The ONE draft-mutation law the card uses for competing edits: the edit
+ * is applied to the CURRENT draft, never a captured render snapshot, so
+ * an upload binding between render and event cannot be erased.
+ */
+export function applyReelDraftEdit(
+  current: HomeReelDraft,
+  edit: (draft: HomeReelDraft) => HomeReelDraft
+): HomeReelDraft {
+  return edit(current);
+}
+
+/** Alt edit by draft index on the current draft (index positions are
+ * stable under appends, which is where a bind lands). */
+export function editReelFrameAlt(draft: HomeReelDraft, index: number, alt: string): HomeReelDraft {
+  if (!draft.frames[index] || draft.frames[index]?.source === 'gallery') {
+    return draft;
+  }
+  return {
+    ...draft,
+    frames: draft.frames.map((frame, i) =>
+      i === index && frame.source !== 'gallery' ? { ...frame, alt } : frame
+    ),
+  };
+}
+
+/** Rotation toggle on the current draft. */
+export function setReelRotationEnabled(
+  draft: HomeReelDraft,
+  rotationEnabled: boolean
+): HomeReelDraft {
+  return { ...draft, rotationEnabled };
 }

@@ -26,13 +26,20 @@ export function stubCommitBucket(
   );
   const putCalls: { key: string; value: unknown; options: unknown }[] = [];
   const deleteCalls: string[] = [];
+  // Read recording (targeted correction Important 4): service HEAD/GET
+  // calls are distinguishable from the test's own inspect-only reads, so
+  // a pin can assert no recheck/retry happened.
+  const headCalls: string[] = [];
+  const getCalls: string[] = [];
   const bucket = {
     async head(key: string) {
+      headCalls.push(key);
       const obj = objects.get(key);
       if (!obj || obj.deleted) return null;
       return { key, size: obj.size, httpMetadata: { contentType: obj.contentType } };
     },
     async get(key: string) {
+      getCalls.push(key);
       if (options.vanishOnGet?.(key)) return null;
       const obj = objects.get(key);
       if (!obj || obj.deleted) return null;
@@ -68,5 +75,5 @@ export function stubCommitBucket(
       }
     },
   };
-  return { bucket: bucket as unknown as R2Bucket, putCalls, deleteCalls };
+  return { bucket: bucket as unknown as R2Bucket, putCalls, deleteCalls, headCalls, getCalls };
 }
