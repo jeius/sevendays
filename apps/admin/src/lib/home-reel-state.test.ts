@@ -1,4 +1,4 @@
-import { adminHomeReelSchema, galleryPhotoSchema } from '@sevendays/types';
+import { adminHomeReelSchema, galleryPhotoSchema, type HomeReelFraming } from '@sevendays/types';
 import { describe, expect, it } from 'vitest';
 // biome-ignore lint/performance/noNamespaceImport: the plan pins the `seam.*` handle (house light-entity-state pattern)
 import * as seam from './home-reel-state';
@@ -815,5 +815,244 @@ describe('targeted correction: two-tab exact-match baseline (Important)', () => 
         saved: on,
       })
     ).toEqual(on);
+  });
+});
+
+describe('framing draft transitions (#383)', () => {
+  const FA: HomeReelFraming = { x: 0.9, y: 0.2, zoom: 1.25 };
+  const FB: HomeReelFraming = { x: 0, y: 1, zoom: 3 };
+  const framed = (
+    frame: seam.HomeReelDraft['frames'][number],
+    framing: HomeReelFraming | null
+  ): seam.HomeReelDraft['frames'][number] => ({ ...frame, framing });
+  const framedReel = adminHomeReelSchema.parse({
+    rotationEnabled: true,
+    frames: [
+      { ...galleryFrame(1, idA, true), framing: FA },
+      { ...reelOnlyFrame(), framing: FB },
+    ],
+  });
+  const base: seam.HomeReelDraft = {
+    rotationEnabled: true,
+    removedReelOnlyFrameIds: [],
+    frames: [galFrame(idA), { source: 'reel-only', frameId: reelOnlyId, alt: 'Studio portrait' }],
+  };
+
+  it('draftFromReel carries the saved framing by source identity', () => {
+    const draft = seam.draftFromReel(framedReel);
+    expect(draft.frames[0]).toEqual({ ...galFrame(idA), framing: FA });
+    expect(draft.frames[1]).toEqual({
+      source: 'reel-only',
+      frameId: reelOnlyId,
+      alt: 'Studio portrait',
+      framing: FB,
+    });
+    // An unframed frame adds no key: absent stays absent (default).
+    expect(seam.draftFromReel(reelABC).frames[0]).toEqual(galFrame(idA));
+    expect(seam.draftFromReel(reelABC).frames[0]).not.toHaveProperty('framing');
+  });
+
+  it('marks only effective framing changes dirty', () => {
+    // Equal copied values are clean.
+    const equal = {
+      ...base,
+      frames: [
+        framed(galFrame(idA), { ...FA }),
+        base.frames[1] as seam.HomeReelDraft['frames'][number],
+      ],
+    };
+    expect(
+      seam.isHomeReelDraftDirty(equal, {
+        ...base,
+        frames: [framed(galFrame(idA), FA), base.frames[1] as seam.HomeReelDraft['frames'][number]],
+      })
+    ).toBe(false);
+    // Setting then resetting an originally default photo is clean.
+    expect(
+      seam.isHomeReelDraftDirty(
+        {
+          ...base,
+          frames: [
+            framed(galFrame(idA), null),
+            base.frames[1] as seam.HomeReelDraft['frames'][number],
+          ],
+        },
+        base
+      )
+    ).toBe(false);
+    // A changed focal point alone is dirty.
+    expect(
+      seam.isHomeReelDraftDirty(
+        {
+          ...base,
+          frames: [
+            framed(galFrame(idA), { ...FA, x: 0.4 }),
+            base.frames[1] as seam.HomeReelDraft['frames'][number],
+          ],
+        },
+        {
+          ...base,
+          frames: [
+            framed(galFrame(idA), FA),
+            base.frames[1] as seam.HomeReelDraft['frames'][number],
+          ],
+        }
+      )
+    ).toBe(true);
+    // Resetting a saved framing is dirty.
+    expect(
+      seam.isHomeReelDraftDirty(
+        {
+          ...base,
+          frames: [
+            framed(galFrame(idA), null),
+            base.frames[1] as seam.HomeReelDraft['frames'][number],
+          ],
+        },
+        {
+          ...base,
+          frames: [
+            framed(galFrame(idA), FA),
+            base.frames[1] as seam.HomeReelDraft['frames'][number],
+          ],
+        }
+      )
+    ).toBe(true);
+  });
+
+  it('applyReelFraming mutates by row identity, immutably, and no-ops unknown ids', () => {
+    const before = structuredClone(base);
+    const applied = seam.applyReelFraming(base, `gallery:${idA}`, FA);
+    expect(base).toEqual(before);
+    expect(applied.frames[0]).toEqual(framed(galFrame(idA), FA));
+    // Identity survives a reorder: the framing follows the row, not the index.
+    const reordered = seam.reorderHomeReelDraft(
+      applied,
+      `gallery:${idA}`,
+      `reel-only:${reelOnlyId}`
+    );
+    expect(reordered.frames[1]).toEqual(framed(galFrame(idA), FA));
+    const reset = seam.applyReelFraming(applied, `gallery:${idA}`, null);
+    expect(reset.frames[0]).toEqual(framed(galFrame(idA), null));
+    expect(seam.applyReelFraming(base, 'gallery:missing', FA)).toEqual(base);
+  });
+
+  it('reelSaveInput emits only framing differences by source identity', () => {
+    const baseline: seam.HomeReelDraft = {
+      ...base,
+      frames: [
+        framed(galFrame(idA), FA),
+        framed({ source: 'reel-upload', stagingKey: STAGING, alt: 'New' }, FB),
+      ],
+    };
+    // Unchanged retained frames omit the key even after a reorder.
+    const reordered = seam.reorderHomeReelDraft(
+      baseline,
+      `gallery:${idA}`,
+      `reel-upload:${STAGING}`
+    );
+    expect(seam.reelSaveInput(reordered, baseline).frames).toEqual([
+      { source: 'reel-upload', stagingKey: STAGING, alt: 'New' },
+      { source: 'gallery', galleryPhotoId: idA },
+    ]);
+    // Edited and new frames send the object.
+    const edited = seam.applyReelFraming(baseline, `gallery:${idA}`, { ...FA, y: 1 });
+    const withNew = seam.applyReelFraming(
+      {
+        ...edited,
+        frames: [
+          ...edited.frames,
+          { source: 'reel-only', frameId: reelOnlyId, alt: 'Studio portrait' },
+        ],
+      },
+      `reel-only:${reelOnlyId}`,
+      FB
+    );
+    const out = seam.reelSaveInput(withNew, baseline);
+    expect(out.frames[0]).toEqual({
+      source: 'gallery',
+      galleryPhotoId: idA,
+      framing: { ...FA, y: 1 },
+    });
+    expect(out.frames[2]).toEqual({
+      source: 'reel-only',
+      frameId: reelOnlyId,
+      alt: 'Studio portrait',
+      framing: FB,
+    });
+    // Resetting a saved frame sends null; resetting an originally default frame omits.
+    const reset = seam.applyReelFraming(baseline, `gallery:${idA}`, null);
+    expect(seam.reelSaveInput(reset, baseline).frames[0]).toEqual({
+      source: 'gallery',
+      galleryPhotoId: idA,
+      framing: null,
+    });
+    expect(
+      seam.reelSaveInput(seam.applyReelFraming(base, `gallery:${idA}`, null), base).frames[0]
+    ).toEqual({ source: 'gallery', galleryPhotoId: idA });
+    // Removal acknowledgements survive and the rest of the Save stays complete.
+    const withRemoval = { ...baseline, removedReelOnlyFrameIds: [uuid(77)] };
+    expect(seam.reelSaveInput(withRemoval, baseline)).toEqual({
+      rotationEnabled: true,
+      removedReelOnlyFrameIds: [uuid(77)],
+      frames: [
+        { source: 'gallery', galleryPhotoId: idA },
+        { source: 'reel-upload', stagingKey: STAGING, alt: 'New' },
+      ],
+    });
+  });
+
+  it('restores removed Gallery framing by photo id until the memory is cleared', () => {
+    let memory = seam.rememberReelFraming({}, framed(galFrame(idA), FA));
+    expect(seam.rememberedReelFraming(memory, `gallery:${idA}`)).toEqual(FA);
+    // New upload with identical bytes rides a different namespace: no framing.
+    expect(seam.rememberedReelFraming(memory, `reel-upload:${STAGING}`)).toBeUndefined();
+    // A committed reseed clears the remembered value.
+    memory = seam.clearReelFramingMemory();
+    expect(seam.rememberedReelFraming(memory, `gallery:${idA}`)).toBeUndefined();
+  });
+
+  it('reel-only Undo restores the full edited row including framing', () => {
+    const draft: seam.HomeReelDraft = {
+      rotationEnabled: false,
+      removedReelOnlyFrameIds: [],
+      frames: [framed({ source: 'reel-only', frameId: reelOnlyId, alt: 'Edited alt' }, FA)],
+    };
+    const captured = seam.captureReelOnlyRemoval(draft, reelOnlyId);
+    if (!captured) throw new Error('capture failed');
+    const restored = seam.reinstateRemovedReelFrame(captured.draft, captured.removed);
+    expect(restored?.frames[0]).toEqual({
+      source: 'reel-only',
+      frameId: reelOnlyId,
+      alt: 'Edited alt',
+      framing: FA,
+    });
+  });
+
+  it('resolves the preview mode from rotation and eligibility', () => {
+    const oneEligible: seam.HomeReelDraft = {
+      rotationEnabled: true,
+      removedReelOnlyFrameIds: [],
+      frames: [galFrame(idA)],
+    };
+    expect(seam.reelFramingMode(oneEligible, [publicA], `gallery:${idA}`)).toBe('static');
+    const twoEligible: seam.HomeReelDraft = {
+      ...oneEligible,
+      frames: [galFrame(idA), galFrame(idC)],
+    };
+    expect(seam.reelFramingMode(twoEligible, [publicA, publicC], `gallery:${idA}`)).toBe(
+      'rotating'
+    );
+    expect(
+      seam.reelFramingMode(
+        { ...twoEligible, rotationEnabled: false },
+        [publicA, publicC],
+        `gallery:${idA}`
+      )
+    ).toBe('static');
+    // A hidden retained row keeps its slot but previews as inactive.
+    expect(seam.reelFramingMode(twoEligible, [hiddenB, publicA], `gallery:${idB}`)).toBe(
+      'inactive'
+    );
   });
 });
