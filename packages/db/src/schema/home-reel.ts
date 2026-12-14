@@ -1,5 +1,14 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, integer, pgTable, text, unique, uuid } from 'drizzle-orm/pg-core';
+import {
+  boolean,
+  check,
+  doublePrecision,
+  integer,
+  pgTable,
+  text,
+  unique,
+  uuid,
+} from 'drizzle-orm/pg-core';
 import { galleryPhotos } from './gallery-photos.js';
 
 // The homepage reel rotation singleton (#381): its own reel-owned settings
@@ -41,6 +50,12 @@ export const homeReelFrames = pgTable(
     }),
     reelPhotoKey: text('reel_photo_key'),
     reelPhotoAlt: text('reel_photo_alt'),
+    // The one source focus (#383): normalized coordinates from the top left
+    // and the zoom as TICKS (displayed multiplier × 20, 20 = fit, 60 = 3×).
+    // The three move together: all null (the default) or all set.
+    focusX: doublePrecision('focus_x'),
+    focusY: doublePrecision('focus_y'),
+    zoomTicks: integer('zoom_ticks'),
   },
   (table) => [
     unique('home_reel_frames_position_unique').on(table.position),
@@ -50,6 +65,13 @@ export const homeReelFrames = pgTable(
     check(
       'home_reel_frames_source_shape',
       sql`(${table.galleryPhotoId} is not null and ${table.reelPhotoKey} is null and ${table.reelPhotoAlt} is null) or (${table.galleryPhotoId} is null and ${table.reelPhotoKey} is not null and ${table.reelPhotoAlt} is not null and btrim(${table.reelPhotoAlt}) <> '')`
+    ),
+    // The framing triple is all-or-nothing and in range: the DB is the last
+    // line even for a direct Drizzle insert, the service maps the wire's
+    // displayed multiplier to these ticks.
+    check(
+      'home_reel_frames_framing_shape',
+      sql`(${table.focusX} is null and ${table.focusY} is null and ${table.zoomTicks} is null) or (${table.focusX} is not null and ${table.focusY} is not null and ${table.zoomTicks} is not null and ${table.focusX} >= 0 and ${table.focusX} <= 1 and ${table.focusY} >= 0 and ${table.focusY} <= 1 and ${table.zoomTicks} between 20 and 60)`
     ),
   ]
 );

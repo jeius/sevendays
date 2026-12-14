@@ -19,6 +19,9 @@ const frame = (n: number) => ({
 });
 const sixFrames = [1, 2, 3, 4, 5, 6].map(frame);
 const fiveFrames = [1, 2, 3, 4, 5].map(frame);
+// One framing value (#383): a normalized source focus near the top right.
+const framing = { x: 0.9, y: 0.2, zoom: 1 };
+const zoomTicks = Array.from({ length: 41 }, (_, index) => (20 + index) / 20);
 
 describe('saveHomeReelSchema (mixed frames: toggle + ordered sources, strict, bounded)', () => {
   const gallery = { source: 'gallery', galleryPhotoId: galleryId };
@@ -34,6 +37,24 @@ describe('saveHomeReelSchema (mixed frames: toggle + ordered sources, strict, bo
     removedReelOnlyFrameIds: string[] = [],
     rotationEnabled: unknown = false
   ) => ({ rotationEnabled, frames, removedReelOnlyFrameIds });
+  const withFraming = <T extends object>(base: T, value: unknown) =>
+    value === undefined ? base : { ...base, framing: value };
+
+  it('round-trips framing on every source and all zoom ticks', () => {
+    // Omitted preserves/defaults, an object sets, null resets: all three
+    // round-trip per source on the write wire.
+    for (const base of [gallery, { ...upload, alt: 'Studio portrait' }, retained]) {
+      for (const value of [undefined, framing, null]) {
+        const input = saveBody([withFraming(base, value)]);
+        expect(saveHomeReelSchema.parse(input)).toEqual(input);
+      }
+    }
+    // The normalized corner and each of the 41 zoom ticks are accepted.
+    for (const zoom of zoomTicks) {
+      const input = saveBody([{ ...gallery, framing: { x: 0, y: 1, zoom } }]);
+      expect(saveHomeReelSchema.parse(input)).toEqual(input);
+    }
+  });
 
   it('parses mixed Home Reel writes', () => {
     const parsed = saveHomeReelSchema.parse({
@@ -300,6 +321,47 @@ describe('homeReelSchema / adminHomeReelSchema', () => {
     expect(adminHomeReelSchema.safeParse({ ...base, photoCleanup: 'complete' }).success).toBe(
       false
     );
+  });
+});
+
+describe('home reel framing on reads', () => {
+  const adminGallery = {
+    ...frame(1),
+    galleryPhotoId: galleryId,
+    isPublic: true,
+    source: 'gallery',
+  };
+
+  it('read frames accept missing or object framing and reject explicit null', () => {
+    expect(homeReelFrameSchema.safeParse(frame(1)).success).toBe(true);
+    expect(homeReelFrameSchema.safeParse({ ...frame(1), framing }).success).toBe(true);
+    // Explicit null is a write-only reset, never a read value.
+    expect(homeReelFrameSchema.safeParse({ ...frame(1), framing: null }).success).toBe(false);
+
+    expect(
+      adminHomeReelSchema.safeParse({ rotationEnabled: false, frames: [adminGallery] }).success
+    ).toBe(true);
+    expect(
+      adminHomeReelSchema.safeParse({
+        rotationEnabled: false,
+        frames: [{ ...adminGallery, framing }],
+      }).success
+    ).toBe(true);
+    expect(
+      adminHomeReelSchema.safeParse({
+        rotationEnabled: false,
+        frames: [{ ...adminGallery, framing: null }],
+      }).success
+    ).toBe(false);
+
+    // The Save result is the staff read plus cleanup, so it carries framing.
+    expect(
+      adminHomeReelSaveResultSchema.safeParse({
+        rotationEnabled: false,
+        frames: [{ ...adminGallery, framing }],
+        photoCleanup: 'complete',
+      }).success
+    ).toBe(true);
   });
 });
 

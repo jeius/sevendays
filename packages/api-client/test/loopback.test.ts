@@ -11,11 +11,13 @@ import {
   mockApi,
   mockApiBrokenBranches,
   mockApiBrokenGallery,
-  mockApiBrokenHomeReelInvalidIsPublic,
   mockApiBrokenHomeReelBadCleanup,
+  mockApiBrokenHomeReelBadFraming,
+  mockApiBrokenHomeReelInvalidIsPublic,
   mockApiBrokenHomeReelInvalidUrl,
   mockApiBrokenHomeReelR2Key,
   mockApiBrokenHomeReelUnconfirmedCleanup,
+  mockApiBrokenHomeReelUnexpectedFraming,
   mockApiBrokenTestimonials,
   mockHomeReelCapture,
 } from './mock-api.js';
@@ -476,5 +478,103 @@ it('staff homeReel malformed 200s reject with ZodError (invalid URL, invalid isP
       frames: [{ source: 'gallery', galleryPhotoId: 'a0000000-0000-4000-8000-000000000010' }],
       removedReelOnlyFrameIds: [],
     })
+  ).rejects.toBeInstanceOf(ZodError);
+});
+
+// #383: one normalized source focus round-trips through the strict wrappers.
+const framingA = { x: 0.9, y: 0.2, zoom: 1.25 };
+const framingB = { x: 0, y: 1, zoom: 3 };
+
+it('homeReel framing: exact outbound frames keep omission distinct from null', async () => {
+  const client = clientFor(mockApi);
+  const saved = await client.admin.homeReel.update({
+    rotationEnabled: false,
+    frames: [
+      {
+        source: 'gallery',
+        galleryPhotoId: 'a0000000-0000-4000-8000-000000000010',
+        framing: framingA,
+      },
+      {
+        source: 'gallery',
+        galleryPhotoId: 'a0000000-0000-4000-8000-000000000011',
+        framing: null,
+      },
+      {
+        source: 'reel-upload',
+        stagingKey: 'tmp/00000000-0000-4000-8000-000000000888.jpg',
+        alt: 'Third',
+      },
+    ],
+    removedReelOnlyFrameIds: [],
+  });
+  // The exact wire: an object, an explicit null, and an omitted key.
+  expect(JSON.parse(mockHomeReelCapture.lastRawBody ?? '{}').frames).toEqual([
+    {
+      source: 'gallery',
+      galleryPhotoId: 'a0000000-0000-4000-8000-000000000010',
+      framing: framingA,
+    },
+    { source: 'gallery', galleryPhotoId: 'a0000000-0000-4000-8000-000000000011', framing: null },
+    {
+      source: 'reel-upload',
+      stagingKey: 'tmp/00000000-0000-4000-8000-000000000888.jpg',
+      alt: 'Third',
+    },
+  ]);
+  // The strict Save wrapper parses the framed result; absent stays absent.
+  expect(saved.frames[0]?.framing).toEqual(framingA);
+  expect(saved.frames[1]).not.toHaveProperty('framing');
+  expect(saved.frames[2]).not.toHaveProperty('framing');
+  // The public projection carries framing only where set.
+  const pub = await client.homeReel.get();
+  expect(pub.frames[0]?.framing).toEqual(framingA);
+  expect(pub.frames[1]).not.toHaveProperty('framing');
+  expect(Object.keys(pub.frames[0] ?? {}).sort()).toEqual(['framing', 'id', 'photoUrl', 'title']);
+
+  // Reset the mutable mock state, then pin the unframed body byte-for-byte
+  // (#382 compatibility: no framing key is invented at the default).
+  await client.admin.homeReel.update({
+    rotationEnabled: false,
+    frames: [],
+    removedReelOnlyFrameIds: [],
+  });
+  expect(JSON.stringify(await client.homeReel.get())).toBe('{"rotationEnabled":false,"frames":[]}');
+  expect(JSON.stringify(await client.admin.homeReel.get())).toBe(
+    '{"rotationEnabled":false,"frames":[]}'
+  );
+  // A saved frame with framing b round-trips through both GETs.
+  const reseeded = await client.admin.homeReel.update({
+    rotationEnabled: true,
+    frames: [
+      {
+        source: 'gallery',
+        galleryPhotoId: 'a0000000-0000-4000-8000-000000000010',
+        framing: framingB,
+      },
+    ],
+    removedReelOnlyFrameIds: [],
+  });
+  expect(reseeded.frames[0]?.framing).toEqual(framingB);
+  expect((await client.homeReel.get()).frames[0]?.framing).toEqual(framingB);
+  await client.admin.homeReel.update({
+    rotationEnabled: false,
+    frames: [],
+    removedReelOnlyFrameIds: [],
+  });
+});
+
+it('homeReel wrappers reject malformed framing and unexpected framing keys', async () => {
+  await expect(clientFor(mockApiBrokenHomeReelBadFraming).homeReel.get()).rejects.toBeInstanceOf(
+    ZodError
+  );
+  await expect(
+    clientFor(mockApiBrokenHomeReelUnexpectedFraming).homeReel.get()
+  ).rejects.toBeInstanceOf(ZodError);
+  await expect(
+    clientFor(mockApiBrokenHomeReelBadFraming).admin.homeReel.get()
+  ).rejects.toBeInstanceOf(ZodError);
+  await expect(
+    clientFor(mockApiBrokenHomeReelUnexpectedFraming).admin.homeReel.get()
   ).rejects.toBeInstanceOf(ZodError);
 });

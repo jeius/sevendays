@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { homeReelFramingSchema } from './home-reel-framing.js';
 import { mediaStagingKeySchema } from './media.js';
 
 // The homepage reel (#380/#381, mixed uploads #382): the dedicated
@@ -14,6 +15,8 @@ export const homeReelFrameSchema = z.strictObject({
   id: z.uuid(),
   photoUrl: z.url(),
   title: z.string().nullable(),
+  // The one source focus (#383); absent at the default.
+  framing: homeReelFramingSchema.optional(),
 });
 
 export type HomeReelFrame = z.infer<typeof homeReelFrameSchema>;
@@ -30,6 +33,7 @@ export const adminHomeReelFrameSchema = z.discriminatedUnion('source', [
     galleryPhotoId: z.uuid(),
     isPublic: z.boolean(),
     source: z.literal('gallery'),
+    framing: homeReelFramingSchema.optional(),
   }),
   z.strictObject({
     id: z.uuid(),
@@ -37,6 +41,7 @@ export const adminHomeReelFrameSchema = z.discriminatedUnion('source', [
     title: z.string(),
     isPublic: z.literal(true),
     source: z.literal('reel-only'),
+    framing: homeReelFramingSchema.optional(),
   }),
 ]);
 
@@ -81,6 +86,9 @@ export type AdminHomeReelSaveResult = z.infer<typeof adminHomeReelSaveResultSche
 // saved reel-only frame it does not acknowledge, so a stale tab can never
 // silently retire a photo another session published. Ids that are already
 // gone are ignored by the service.
+// Framing (#383) is one normalized source focus: omitted preserves a
+// retained frame's framing (or defaults a new row), an object sets it, and
+// null resets it.
 const lowercaseUuid = z.uuid().transform((id) => id.toLowerCase());
 
 const reelAltSchema = z.string().trim().min(1, 'Alt description is required.');
@@ -89,16 +97,19 @@ export const homeReelSaveFrameSchema = z.discriminatedUnion('source', [
   z.strictObject({
     source: z.literal('gallery'),
     galleryPhotoId: lowercaseUuid,
+    framing: homeReelFramingSchema.nullable().optional(),
   }),
   z.strictObject({
     source: z.literal('reel-upload'),
     stagingKey: mediaStagingKeySchema,
     alt: reelAltSchema,
+    framing: homeReelFramingSchema.nullable().optional(),
   }),
   z.strictObject({
     source: z.literal('reel-only'),
     frameId: lowercaseUuid,
     alt: reelAltSchema,
+    framing: homeReelFramingSchema.nullable().optional(),
   }),
 ]);
 

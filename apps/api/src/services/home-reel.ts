@@ -4,6 +4,7 @@ import type {
   AdminHomeReel,
   AdminHomeReelSaveResult,
   HomeReel,
+  HomeReelFraming,
   HomeReelSaveFrame,
   SaveHomeReelInput,
 } from '@sevendays/types';
@@ -51,6 +52,9 @@ async function readReel(
       galleryPhotoId: homeReelFrames.galleryPhotoId,
       reelPhotoKey: homeReelFrames.reelPhotoKey,
       reelPhotoAlt: homeReelFrames.reelPhotoAlt,
+      focusX: homeReelFrames.focusX,
+      focusY: homeReelFrames.focusY,
+      zoomTicks: homeReelFrames.zoomTicks,
       r2Key: galleryPhotos.r2Key,
       title: galleryPhotos.title,
       isActive: galleryPhotos.isActive,
@@ -71,6 +75,9 @@ async function readReel(
       galleryPhotoId: framed.galleryPhotoId,
       reelPhotoKey: framed.reelPhotoKey,
       reelPhotoAlt: framed.reelPhotoAlt,
+      focusX: framed.focusX,
+      focusY: framed.focusY,
+      zoomTicks: framed.zoomTicks,
       r2Key: framed.r2Key,
       title: framed.title,
       isActive: framed.isActive,
@@ -83,6 +90,9 @@ async function readReel(
   const frames: AdminHomeReel['frames'] = [];
   for (const row of rows) {
     if (row.id === null) continue;
+    // One framing triple per row (#383): absent at the default, never
+    // explicit null on a read. The DB stores ticks, the wire the multiplier.
+    const framing = framingFromColumns(row);
     if (row.galleryPhotoId !== null) {
       if (row.r2Key === null) {
         // The Gallery invariant: a missing resolved URL is an error, never a
@@ -103,6 +113,7 @@ async function readReel(
           categoryId: row.categoryId ?? null,
         }),
         source: 'gallery',
+        ...(framing ? { framing } : {}),
       });
       continue;
     }
@@ -121,9 +132,24 @@ async function readReel(
       title: row.reelPhotoAlt,
       isPublic: true,
       source: 'reel-only',
+      ...(framing ? { framing } : {}),
     });
   }
   return { rotationEnabled: rows[0]?.rotationEnabled ?? false, frames };
+}
+
+/**
+ * The stored triple as the one wire value (#383). All three columns move
+ * together (the DB check), so a partial read can only mean corruption:
+ * treat any null as "unframed" and let the check own the invariant.
+ */
+function framingFromColumns(row: {
+  focusX: number | null;
+  focusY: number | null;
+  zoomTicks: number | null;
+}): HomeReelFraming | undefined {
+  if (row.focusX === null || row.focusY === null || row.zoomTicks === null) return undefined;
+  return { x: row.focusX, y: row.focusY, zoom: row.zoomTicks / 20 };
 }
 
 /** The public read: only currently-public picks, in position order. */
@@ -131,7 +157,10 @@ export async function readHomeReel(db: Database, env: ReelEnv): Promise<HomeReel
   const reel = await readReel(db, env, true);
   return {
     rotationEnabled: reel.rotationEnabled,
-    frames: reel.frames.map(({ id, photoUrl, title }) => ({ id, photoUrl, title })),
+    // Framing rides only when set: an unframed body stays byte-compatible.
+    frames: reel.frames.map(({ id, photoUrl, title, framing }) =>
+      framing ? { id, photoUrl, title, framing } : { id, photoUrl, title }
+    ),
   };
 }
 
@@ -207,18 +236,44 @@ async function currentFrameState(exec: ReelExecutor) {
       id: homeReelFrames.id,
       galleryPhotoId: homeReelFrames.galleryPhotoId,
       reelPhotoKey: homeReelFrames.reelPhotoKey,
+      focusX: homeReelFrames.focusX,
+      focusY: homeReelFrames.focusY,
+      zoomTicks: homeReelFrames.zoomTicks,
     })
     .from(homeReelFrames);
   const galleryIds = new Set<string>();
   const reelOnly = new Map<string, string>();
+  // Framing is retained by IDENTITY, not row id: a Gallery frame's row id
+  // is regenerated every Save, so it keys on the photo; a reel-only frame
+  // keeps its id and keys on it.
+  const galleryFraming = new Map<string, HomeReelFraming>();
+  const reelFraming = new Map<string, HomeReelFraming>();
   for (const row of rows) {
+    const framing = framingFromColumns(row);
     if (row.galleryPhotoId !== null) {
       galleryIds.add(row.galleryPhotoId);
+      if (framing) galleryFraming.set(row.galleryPhotoId, framing);
     } else if (row.reelPhotoKey !== null) {
       reelOnly.set(row.id, row.reelPhotoKey);
+      if (framing) reelFraming.set(row.id, framing);
     }
   }
-  return { galleryIds, reelOnly };
+  return { galleryIds, reelOnly, galleryFraming, reelFraming };
+}
+
+/**
+ * The three write cases (#383) shared by every source: omitted keeps a
+ * retained frame's latest locked value (or defaults a new row), an object
+ * sets, null resets. Returns the columns, all null for the default.
+ */
+function resolveFramingColumns(
+  requested: HomeReelFraming | null | undefined,
+  retained: HomeReelFraming | undefined
+): { focusX: number | null; focusY: number | null; zoomTicks: number | null } {
+  const framing = requested === undefined ? retained : requested === null ? undefined : requested;
+  return framing
+    ? { focusX: framing.x, focusY: framing.y, zoomTicks: Math.round(framing.zoom * 20) }
+    : { focusX: null, focusY: null, zoomTicks: null };
 }
 
 function invalidFailure(details: AdminDetail[]): AdminWriteFailure {
@@ -457,6 +512,11 @@ export async function saveHomeReel(
                 galleryPhotoId: frame.galleryPhotoId,
                 reelPhotoKey: null,
                 reelPhotoAlt: null,
+                // Match the locked Gallery photo, never the regenerated id.
+                ...resolveFramingColumns(
+                  frame.framing,
+                  txCurrent.galleryFraming.get(frame.galleryPhotoId)
+                ),
               };
             }
             if (frame.source === 'reel-upload') {
@@ -464,20 +524,28 @@ export async function saveHomeReel(
               if (!reelPhotoKey) {
                 throw new Error('home reel save: a promoted upload vanished');
               }
-              return { position, galleryPhotoId: null, reelPhotoKey, reelPhotoAlt: frame.alt };
+              return {
+                position,
+                galleryPhotoId: null,
+                reelPhotoKey,
+                reelPhotoAlt: frame.alt,
+                // A new staged upload has no prior identity: only its own.
+                ...resolveFramingColumns(frame.framing, undefined),
+              };
             }
             const reelPhotoKey = txCurrent.reelOnly.get(frame.frameId);
             if (!reelPhotoKey) {
               throw new Error('home reel save: a retained reel frame vanished');
             }
-            // The retained frame keeps its id and key; only its position
-            // and alt move with this Save.
+            // The retained frame keeps its id and key; only its position,
+            // alt and framing move with this Save.
             return {
               id: frame.frameId,
               position,
               galleryPhotoId: null,
               reelPhotoKey,
               reelPhotoAlt: frame.alt,
+              ...resolveFramingColumns(frame.framing, txCurrent.reelFraming.get(frame.frameId)),
             };
           })
         );

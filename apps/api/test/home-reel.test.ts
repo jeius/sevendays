@@ -90,7 +90,7 @@ async function setupFixtures(): Promise<Setup> {
   };
 }
 
-function fakeStore(onEvict?: () => void) {
+function fakeStore(onEvict?: (paths: string[]) => void) {
   const entries = new Map<string, { status: number; headers: string[][]; body: string }>();
   const store: PublicReadStore & { keys: () => string[] } = {
     async match(path) {
@@ -106,7 +106,7 @@ function fakeStore(onEvict?: () => void) {
     },
     async evict(...paths) {
       for (const p of paths) entries.delete(p);
-      onEvict?.();
+      onEvict?.(paths);
     },
     keys: () => [...entries.keys()],
   };
@@ -131,9 +131,14 @@ const publicGet = () => app.request('/api/v1/home-reel', undefined, testEnv(url)
 const adminGet = (token: string) =>
   app.request('/api/v1/admin/home-reel', { headers: bearer(token) }, testEnv(url));
 type FrameInput =
-  | { source: 'gallery'; galleryPhotoId: string }
-  | { source: 'reel-upload'; stagingKey: string; alt: string }
-  | { source: 'reel-only'; frameId: string; alt: string };
+  | { source: 'gallery'; galleryPhotoId: string; framing?: Framing | null }
+  | { source: 'reel-upload'; stagingKey: string; alt: string; framing?: Framing | null }
+  | { source: 'reel-only'; frameId: string; alt: string; framing?: Framing | null };
+// One normalized source focus (#383): the wire value is the displayed
+// multiplier, the DB stores ticks (zoom × 20).
+type Framing = { x: number; y: number; zoom: number };
+const framingA: Framing = { x: 0.9, y: 0.2, zoom: 1.25 };
+const framingB: Framing = { x: 0, y: 1, zoom: 3 };
 const gal = (galleryPhotoId: string): FrameInput => ({ source: 'gallery', galleryPhotoId });
 const uploadFrame = (stagingKey: string, alt: string): FrameInput => ({
   source: 'reel-upload',
@@ -206,6 +211,7 @@ type AdminReelBody = {
         galleryPhotoId: string;
         isPublic: boolean;
         source: 'gallery';
+        framing?: Framing;
       }
     | {
         id: string;
@@ -213,6 +219,7 @@ type AdminReelBody = {
         title: string;
         isPublic: true;
         source: 'reel-only';
+        framing?: Framing;
       }
   )[];
 };
@@ -1650,5 +1657,394 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
     expect(retire).toHaveLength(1);
     const mutations = parsed.filter((l) => l.evt === 'admin_mutation' && l.entity === 'home-reel');
     expect(mutations).toHaveLength(1);
+  });
+});
+
+describe('per-photo framing through the audited Save (#383)', () => {
+  const STAGING = 'tmp/00000000-0000-4000-8000-000000000201.jpg';
+  const jpeg = (size = 10) => ({ size, contentType: 'image/jpeg' });
+  const framingOf = (body: { frames: { framing?: Framing }[] }) =>
+    body.frames.map((f) => f.framing);
+
+  it('preserves old rows and rejects partial storage', async () => {
+    const { token } = await signUpSession(url, 'reel-framing-legacy@sevendays.test');
+    // Pre-framing rows: a Gallery pick and a reel-only upload inserted
+    // directly, exactly as #382 left them.
+    await db.insert(homeReelFrames).values({ position: 1, galleryPhotoId: fx.photoA });
+    await db.insert(homeReelFrames).values({
+      position: 2,
+      reelPhotoKey: 'home-reel/legacy-frame.jpg',
+      reelPhotoAlt: 'Legacy upload',
+    });
+
+    const pub = (await (await publicGet()).json()) as { frames: Record<string, unknown>[] };
+    expect(pub.frames).toHaveLength(2);
+    for (const frame of pub.frames) expect(frame).not.toHaveProperty('framing');
+    const staff = (await (await adminGet(token)).json()) as { frames: Record<string, unknown>[] };
+    expect(staff.frames).toHaveLength(2);
+    for (const frame of staff.frames) expect(frame).not.toHaveProperty('framing');
+
+    // Through Drizzle: all three null OR all three present and in range.
+    await db.delete(homeReelFrames);
+    const insert = (values: Record<string, unknown>) =>
+      db
+        .insert(homeReelFrames)
+        .values(values as never)
+        .returning();
+    const invalid: Record<string, unknown>[] = [
+      { focusX: 0.5 },
+      { focusX: 0.5, focusY: 0.5 },
+      { focusX: 0.5, focusY: 0.5, zoomTicks: 19 },
+      { focusX: 0.5, focusY: 0.5, zoomTicks: 61 },
+      { focusX: -0.01, focusY: 0.5, zoomTicks: 20 },
+      { focusX: 1.01, focusY: 0.5, zoomTicks: 20 },
+      { focusX: 0.5, focusY: 1.01, zoomTicks: 20 },
+    ];
+    for (const values of invalid) {
+      await expect(insert({ position: 1, galleryPhotoId: fx.photoA, ...values })).rejects.toThrow();
+    }
+    const [unframed] = await insert({ position: 1, galleryPhotoId: fx.photoA });
+    expect(unframed).toMatchObject({ focusX: null, focusY: null, zoomTicks: null });
+    const [framed] = await insert({
+      position: 2,
+      galleryPhotoId: fx.photoB,
+      focusX: 0,
+      focusY: 1,
+      zoomTicks: 60,
+    });
+    expect(framed).toMatchObject({ focusX: 0, focusY: 1, zoomTicks: 60 });
+  });
+
+  it('binds by photo across promotion and reorder', async () => {
+    const evictions: string[][] = [];
+    const store = fakeStore((paths) => evictions.push(paths));
+    setReadCacheStore(store);
+    const { token } = await signUpSession(url, 'reel-framing-bind@sevendays.test');
+    const stub = stubCommitBucket({ [STAGING]: jpeg(1024) });
+    const env = { MEDIA_BUCKET: stub.bucket };
+    const auditsBefore = (await auditRows()).length;
+
+    const first = await save(
+      token,
+      {
+        rotationEnabled: false,
+        frames: [
+          { ...gal(fx.photoA), framing: framingA },
+          { ...uploadFrame(STAGING, 'Staged'), framing: framingB },
+        ],
+      },
+      env
+    );
+    expect(first.status).toBe(200);
+    const firstBody = (await first.json()) as AdminReelBody & { photoCleanup: string };
+    expect(framingOf(firstBody)).toEqual([framingA, framingB]);
+    const uploadId = firstBody.frames[1]?.id ?? '';
+    const uploadUrl = firstBody.frames[1]?.photoUrl ?? '';
+    const uploadKey = stub.putCalls[0]?.key ?? '';
+    expect((await auditRows()).length).toBe(auditsBefore + 1);
+    expect(evictions.flat()).toContain('/api/v1/home-reel');
+
+    // Reverse the order through the saved reel-only ID and flip rotation.
+    // The staged upload is now retained by id, the Gallery pick by photo.
+    const second = await save(
+      token,
+      {
+        rotationEnabled: true,
+        frames: [
+          { ...reelOnlyFrame(uploadId, 'Staged'), framing: framingB },
+          { ...gal(fx.photoA), framing: framingA },
+        ],
+      },
+      env
+    );
+    expect(second.status).toBe(200);
+    const secondBody = (await second.json()) as AdminReelBody;
+    expect(framingOf(secondBody)).toEqual([framingB, framingA]);
+    expect(secondBody.frames[0]?.id).toBe(uploadId);
+    expect(secondBody.frames[0]?.photoUrl).toBe(uploadUrl);
+    expect(stub.putCalls).toHaveLength(1);
+    // Only the consumed staging object is deleted; the retained frame's
+    // final object is never touched.
+    expect(stub.deleteCalls).toEqual([STAGING]);
+    expect((await auditRows()).length).toBe(auditsBefore + 2);
+    for (const body of [firstBody, secondBody]) {
+      const text = JSON.stringify(body);
+      expect(text).not.toContain('reelPhotoKey');
+      expect(text).not.toContain('r2Key');
+      expect(text).not.toContain('tmp/');
+    }
+    expect(await stub.bucket.head(uploadKey)).not.toBeNull();
+
+    // Both GETs round-trip the stored triples in position order.
+    const staffGet = (await (await adminGet(token)).json()) as AdminReelBody;
+    expect(framingOf(staffGet)).toEqual([framingB, framingA]);
+    const publicGetBody = (await (await publicGet()).json()) as {
+      frames: { framing?: Framing }[];
+    };
+    expect(framingOf(publicGetBody)).toEqual([framingB, framingA]);
+
+    // Hide the Gallery photo: staff keeps its framing, public omits the row.
+    expect((await putPhoto(token, fx.photoA, { isActive: false })).status).toBe(200);
+    const staffHidden = (await (await adminGet(token)).json()) as AdminReelBody;
+    expect(framingOf(staffHidden)).toEqual([framingB, framingA]);
+    const publicHidden = (await (await publicGet()).json()) as {
+      frames: { framing?: Framing }[];
+    };
+    expect(framingOf(publicHidden)).toEqual([framingB]);
+    expect((await putPhoto(token, fx.photoA, { isActive: true })).status).toBe(200);
+    const publicRestored = (await (await publicGet()).json()) as {
+      frames: { framing?: Framing }[];
+    };
+    expect(framingOf(publicRestored)).toEqual([framingB, framingA]);
+  });
+
+  it('distinguishes omission from reset', async () => {
+    const { token } = await signUpSession(url, 'reel-framing-omit@sevendays.test');
+    const stub = stubCommitBucket({ [STAGING]: jpeg(1024) });
+    const env = { MEDIA_BUCKET: stub.bucket };
+    expect(
+      (
+        await save(
+          token,
+          { rotationEnabled: false, frames: [{ ...gal(fx.photoA), framing: framingA }] },
+          env
+        )
+      ).status
+    ).toBe(200);
+
+    // An older #382-shaped tab loaded when A carried `a`; a newer framing
+    // Save lands between its preflight snapshot and its transaction.
+    // Omitted framing must retain the LOCKED value, not the stale snapshot.
+    let raced = false;
+    const racedStub = stubCommitBucket(
+      { [STAGING]: jpeg(1024) },
+      {
+        onPut: async () => {
+          if (raced || !('focusX' in homeReelFrames)) return;
+          raced = true;
+          await db
+            .update(homeReelFrames)
+            .set({ focusX: framingB.x, focusY: framingB.y, zoomTicks: 60 })
+            .where(eq(homeReelFrames.galleryPhotoId, fx.photoA));
+        },
+      }
+    );
+    const reorder = await save(
+      token,
+      { rotationEnabled: false, frames: [uploadFrame(STAGING, 'New'), gal(fx.photoA)] },
+      { MEDIA_BUCKET: racedStub.bucket }
+    );
+    expect(reorder.status).toBe(200);
+    const reorderBody = (await reorder.json()) as AdminReelBody;
+    expect(raced).toBe(true);
+    expect(reorderBody.frames[1]?.framing).toEqual(framingB);
+    const uploadId = reorderBody.frames[0]?.id ?? '';
+
+    // null resets only that frame; the neighbor keeps its framed value.
+    const reset = await save(
+      token,
+      {
+        rotationEnabled: false,
+        frames: [
+          { ...gal(fx.photoA), framing: null },
+          { ...gal(fx.photoB), framing: framingA },
+        ],
+        removedReelOnlyFrameIds: [uploadId],
+      },
+      env
+    );
+    expect(reset.status).toBe(200);
+    const resetBody = (await reset.json()) as AdminReelBody;
+    expect(resetBody.frames[0]).not.toHaveProperty('framing');
+    expect(resetBody.frames[1]?.framing).toEqual(framingA);
+
+    // Remove A, then re-add the same Gallery id in a later Save: no framing.
+    expect(
+      (await save(token, { rotationEnabled: false, frames: [gal(fx.photoB)] }, env)).status
+    ).toBe(200);
+    const readd = await save(token, { rotationEnabled: false, frames: [gal(fx.photoA)] }, env);
+    expect(readd.status).toBe(200);
+    const readdBody = (await readd.json()) as AdminReelBody;
+    expect(readdBody.frames[0]).not.toHaveProperty('framing');
+  });
+
+  it('omitted framing on a retained upload keeps the newer locked value', async () => {
+    const { token } = await signUpSession(url, 'reel-framing-omit-upload@sevendays.test');
+    const stub = stubCommitBucket({ [STAGING]: jpeg(1024) });
+    const env = { MEDIA_BUCKET: stub.bucket };
+    const first = await save(
+      token,
+      {
+        rotationEnabled: false,
+        frames: [{ ...uploadFrame(STAGING, 'Retained'), framing: framingA }],
+      },
+      env
+    );
+    expect(first.status).toBe(200);
+    const uploadId = ((await first.json()) as AdminReelBody).frames[0]?.id ?? '';
+    expect(uploadId).not.toBe('');
+    // A newer tab changes the retained upload's crop to B.
+    const newer = await save(
+      token,
+      {
+        rotationEnabled: false,
+        frames: [{ ...reelOnlyFrame(uploadId, 'Retained'), framing: framingB }],
+      },
+      env
+    );
+    expect(newer.status).toBe(200);
+    // An older tab (seeded when the upload carried A) reorders and omits the
+    // framing key: the server must retain the NEWER locked value, never
+    // reset to the stale seed or to the default.
+    const older = await save(
+      token,
+      {
+        rotationEnabled: false,
+        frames: [gal(fx.photoA), reelOnlyFrame(uploadId, 'Retained')],
+      },
+      env
+    );
+    expect(older.status).toBe(200);
+    const olderBody = (await older.json()) as AdminReelBody;
+    const retained = olderBody.frames.find((frame) => frame.id === uploadId);
+    expect(retained?.framing).toEqual(framingB);
+  });
+
+  it('does not publish a failed crop', async () => {
+    const { token } = await signUpSession(url, 'reel-framing-failed@sevendays.test');
+    const stub = stubCommitBucket({ [STAGING]: jpeg(1024) });
+    const env = { MEDIA_BUCKET: stub.bucket };
+
+    // Invalid zoom rejects at the offending frame before any promotion.
+    const invalid = await save(
+      token,
+      {
+        rotationEnabled: false,
+        frames: [
+          uploadFrame(STAGING, 'Unused'),
+          { ...gal(fx.photoA), framing: { ...framingA, zoom: 1.01 } },
+        ],
+      },
+      env
+    );
+    expect(invalid.status).toBe(400);
+    const invalidBody = (await invalid.json()) as { details: { path: string[] }[] };
+    expect(invalidBody.details[0]?.path).toEqual(['frames', 1, 'framing', 'zoom']);
+    expect(stub.putCalls).toEqual([]);
+
+    // A forced audit failure on a crop + reorder + toggle rolls everything
+    // back: same public/staff reads, audit count, files, and no eviction.
+    const store = fakeStore();
+    setReadCacheStore(store);
+    expect(
+      (
+        await save(
+          token,
+          {
+            rotationEnabled: false,
+            frames: [{ ...gal(fx.photoA), framing: framingA }, gal(fx.photoB)],
+          },
+          env
+        )
+      ).status
+    ).toBe(200);
+    expect((await publicGet()).status).toBe(200);
+    const beforePublic = await (await publicGet()).json();
+    const beforeStaff = await (await adminGet(token)).json();
+    const auditsBefore = (await auditRows()).length;
+    mockedWriteAuditRow.mockRejectedValueOnce(new Error('forced audit failure'));
+    const failed = await save(
+      token,
+      {
+        rotationEnabled: true,
+        frames: [
+          { ...gal(fx.photoB), framing: framingB },
+          { ...gal(fx.photoA), framing: { ...framingA, zoom: 2 } },
+        ],
+      },
+      env
+    );
+    expect(failed.status).toBe(500);
+    expect((await auditRows()).length).toBe(auditsBefore);
+    expect(store.keys()).toEqual(['/api/v1/home-reel']);
+    resetReadCacheStore();
+    expect(await (await publicGet()).json()).toEqual(beforePublic);
+    expect(await (await adminGet(token)).json()).toEqual(beforeStaff);
+    expect(stub.putCalls).toEqual([]);
+    expect(stub.deleteCalls).toEqual([]);
+
+    // A committed `unconfirmed` cleanup still returns the new framing and
+    // evicts the public read.
+    const store2 = fakeStore();
+    setReadCacheStore(store2);
+    const failedKeys: string[] = [];
+    const stub2 = stubCommitBucket(
+      { [STAGING]: jpeg(1024) },
+      {
+        failDelete: (key) => {
+          if (!key.startsWith('home-reel/') || failedKeys.length > 0) return false;
+          failedKeys.push(key);
+          return true;
+        },
+      }
+    );
+    const env2 = { MEDIA_BUCKET: stub2.bucket };
+    const seeded = await save(
+      token,
+      {
+        rotationEnabled: false,
+        frames: [{ ...uploadFrame(STAGING, 'Retiring'), framing: framingB }],
+      },
+      env2
+    );
+    expect(seeded.status).toBe(200);
+    const seededId = ((await seeded.json()) as AdminReelBody).frames[0]?.id ?? '';
+    expect((await publicGet()).status).toBe(200);
+    const res = await save(
+      token,
+      {
+        rotationEnabled: true,
+        frames: [{ ...gal(fx.photoA), framing: framingA }],
+        removedReelOnlyFrameIds: [seededId],
+      },
+      env2
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as AdminReelBody & { photoCleanup: string };
+    expect(body.photoCleanup).toBe('unconfirmed');
+    expect(body.frames[0]?.framing).toEqual(framingA);
+    expect(store2.keys()).toEqual([]);
+  });
+
+  it('does not touch media when reframing', async () => {
+    const { token } = await signUpSession(url, 'reel-framing-media@sevendays.test');
+    const galleryKey = 'gallery/aaaaaaaa-0000-4000-8000-000000000001.jpg';
+    const stub = stubCommitBucket({ [galleryKey]: jpeg(10) });
+    const env = { MEDIA_BUCKET: stub.bucket };
+    const seeded = await save(token, { rotationEnabled: false, frames: [gal(fx.photoA)] }, env);
+    expect(seeded.status).toBe(200);
+    const beforeUrl = ((await seeded.json()) as AdminReelBody).frames[0]?.photoUrl;
+    const galleryBefore = (await db.select().from(galleryPhotos)).sort((a, b) =>
+      a.id.localeCompare(b.id)
+    );
+
+    const reframed = await save(
+      token,
+      { rotationEnabled: false, frames: [{ ...gal(fx.photoA), framing: framingA }] },
+      env
+    );
+    expect(reframed.status).toBe(200);
+    const reframedBody = (await reframed.json()) as AdminReelBody;
+    expect(reframedBody.frames[0]?.framing).toEqual(framingA);
+    expect(reframedBody.frames[0]?.photoUrl).toBe(beforeUrl);
+    // No media PUT/delete, and the Gallery rows (r2Key included) are untouched.
+    expect(stub.putCalls).toEqual([]);
+    expect(stub.deleteCalls).toEqual([]);
+    const galleryAfter = (await db.select().from(galleryPhotos)).sort((a, b) =>
+      a.id.localeCompare(b.id)
+    );
+    expect(galleryAfter).toEqual(galleryBefore);
+    expect(galleryAfter.map((row) => row.r2Key)).toEqual(galleryBefore.map((row) => row.r2Key));
+    expect(await stub.bucket.head(galleryKey)).not.toBeNull();
   });
 });

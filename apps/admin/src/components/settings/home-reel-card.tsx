@@ -28,6 +28,7 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import type {
   GalleryPhoto,
+  HomeReelFraming,
   HomeReelSaveFrame,
   MediaPresignRequest,
   SaveHomeReelInput,
@@ -42,18 +43,21 @@ import { Label } from '@sevendays/ui/components/label';
 import { Skeleton } from '@sevendays/ui/components/skeleton';
 import { toast } from '@sevendays/ui/components/sonner';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronDown, ChevronUp, GripVertical, ImageIcon, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Crop, GripVertical, ImageIcon, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { PendingSpinner, QUERY_ERROR_LINE, QueryErrorState } from '#/components/cms/shared';
+import { FramedReelImage, ReelFramingDialog } from '#/components/settings/ReelFramingDialog';
 import { presignAdminCoverUpload, saveAdminHomeReel } from '#/lib/admin.functions';
 import { adminGalleryQueries, adminHomeReelQuery } from '#/lib/cms-queries';
 import { type CoverUploadStatus, uploadCover } from '#/lib/cover-upload';
 import { thumbUrl } from '#/lib/gallery-thumbs';
 import {
   applyReelDraftEdit,
+  applyReelFraming,
   bindReelUpload,
   captureReelOnlyRemoval,
+  clearReelFramingMemory,
   draftFromReel,
   editReelFrameAlt,
   firstEligibleReelPick,
@@ -61,10 +65,17 @@ import {
   type HomeReelDraft,
   homeReelFrameRowId,
   isHomeReelDraftDirty,
+  openReelFramingSession,
   type PendingReelUpload,
-  planHomeReelReseed,
+  planHomeReelReseedWithFramingSession,
+  type ReelFramingSession,
+  reelFramingMode,
+  reelSaveInput,
   reinstateRemovedReelFrame,
+  rememberedReelFraming,
+  rememberReelFraming,
   reorderHomeReelDraft,
+  retainFramingRowId,
   setReelRotationEnabled,
   takeDeferredReseed,
 } from '#/lib/home-reel-state';
@@ -209,6 +220,26 @@ export function HomeReelCard() {
   const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
   const pendingUploadsRef = useRef<PendingUpload[]>([]);
   const [removedRows, setRemovedRows] = useState<RemovedReelRow[]>([]);
+  // #383: the row whose framing dialog is open (mounted by CURRENT row
+  // identity), and draft-only memory that restores a removed Gallery
+  // pick's framing if the SAME photo is re-added before a committed reseed.
+  const [framingRowId, setFramingRowId] = useState<string | null>(null);
+  // The open dialog's opening identity/value: a refetch must never reseed the
+  // draft under it, and its Apply is staged against what it opened with.
+  const framingSessionRef = useRef<ReelFramingSession | null>(null);
+  const openFraming = (rowId: string) => {
+    const session = openReelFramingSession(draftRef.current, rowId);
+    if (!session) {
+      return;
+    }
+    framingSessionRef.current = session;
+    setFramingRowId(rowId);
+  };
+  const closeFraming = () => {
+    framingSessionRef.current = null;
+    setFramingRowId(null);
+  };
+  const rememberedFramingRef = useRef<Record<string, HomeReelFraming | null>>({});
   const uploadControllersRef = useRef(new Map<string, AbortController>());
   const uploadGenerationsRef = useRef(new Map<string, number>());
   const uploadGenerationSeqRef = useRef(0);
@@ -256,16 +287,18 @@ export function HomeReelCard() {
       // (remembered, baseline untouched) and replayed when pending ends
       // and the draft is still clean, abandoning an upload can never
       // leave a stale clean draft behind the baseline.
-      const plan = planHomeReelReseed({
+      const plan = planHomeReelReseedWithFramingSession({
         saved: savedDraft,
         prevSaved,
         draft,
         pendingCount: pendingUploadsRef.current.length,
+        session: framingRowId ? framingSessionRef.current : null,
       });
       if (plan === 'reseed') {
         applyDraft(savedDraft);
         advanceBaseline(savedDraft);
         deferredSavedRef.current = null;
+        rememberedFramingRef.current = clearReelFramingMemory();
       } else if (plan === 'defer') {
         deferredSavedRef.current = savedDraft;
       } else if (
@@ -330,7 +363,9 @@ export function HomeReelCard() {
   // after pending already ended, which must replay too (fixer Minor).
   // biome-ignore lint/correctness/useExhaustiveDependencies: state is read through the synchronous refs
   useEffect(() => {
-    if (pendingUploads.length > 0 || !savedDraft) {
+    // An open framing session owns the draft until it closes: never replay a
+    // deferred refetch under it (that would discard its opening value).
+    if (framingRowId || pendingUploads.length > 0 || !savedDraft) {
       return;
     }
     const deferred = takeDeferredReseed({
@@ -344,8 +379,19 @@ export function HomeReelCard() {
       deferredSavedRef.current = null;
       applyDraft(deferred);
       advanceBaseline(deferred);
+      rememberedFramingRef.current = clearReelFramingMemory();
     }
-  }, [pendingUploads, draft, savedDraft]);
+  }, [pendingUploads, draft, savedDraft, framingRowId]);
+
+  // An open framing session is bound to its row identity: if that row is
+  // genuinely gone from the draft, clear the target instead of reopening on
+  // a later refetch (a reorder keeps it).
+  useEffect(() => {
+    if (framingRowId && !retainFramingRowId(framingRowId, draft)) {
+      framingSessionRef.current = null;
+      setFramingRowId(null);
+    }
+  }, [framingRowId, draft]);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
@@ -408,6 +454,8 @@ export function HomeReelCard() {
         applyDraft(next);
         advanceBaseline(next);
         deferredSavedRef.current = null;
+        rememberedFramingRef.current = clearReelFramingMemory();
+        closeFraming();
         setIsSeeded(true);
         setFieldErrors({});
         applyPending([]);
@@ -432,7 +480,7 @@ export function HomeReelCard() {
   const categoryName = (photo: GalleryPhoto): string =>
     categories?.find((category) => category.id === photo.categoryId)?.name ?? 'Gallery';
 
-  if (reelError || photosError) {
+  if ((reelError || photosError) && !framingRowId) {
     return (
       <Card className={SITE_TAB_CARD_CLASSES}>
         <CardContent className={SITE_TAB_CARD_CONTENT_CLASSES}>
@@ -515,6 +563,7 @@ export function HomeReelCard() {
     )
   );
 
+  const leadMode = leadRowId ? reelFramingMode(draft, allPhotos, leadRowId) : 'static';
   const leadGalleryId = leadDraftFrame?.source === 'gallery' ? leadDraftFrame.galleryPhotoId : null;
   const leadPhoto = leadGalleryId ? photoById.get(leadGalleryId) : undefined;
   const leadSavedGallery = leadGalleryId ? savedFrameByGalleryId.get(leadGalleryId) : undefined;
@@ -547,6 +596,31 @@ export function HomeReelCard() {
         : 'Built-in photo';
 
   const headerBadge = hasBlocker ? 'Draft cannot save' : dirty ? 'Unsaved changes' : 'Saved';
+
+  // The framing dialog mounts by CURRENT row identity: if that row leaves
+  // the draft while it is open, the dialog unmounts instead of ever
+  // applying its staged value to a replacement row.
+  const activeFramingRowId = retainFramingRowId(framingRowId, draft);
+  const framingFrame = activeFramingRowId
+    ? draft.frames.find((frame) => homeReelFrameRowId(frame) === activeFramingRowId)
+    : undefined;
+  const framingGalleryId = framingFrame?.source === 'gallery' ? framingFrame.galleryPhotoId : null;
+  const framingPhoto = framingGalleryId ? photoById.get(framingGalleryId) : undefined;
+  const framingSavedGallery = framingGalleryId
+    ? savedFrameByGalleryId.get(framingGalleryId)
+    : undefined;
+  const framingSrc = framingFrame
+    ? framingFrame.source === 'gallery'
+      ? (framingPhoto?.photoUrl ?? framingSavedGallery?.photoUrl ?? null)
+      : framingFrame.source === 'reel-only'
+        ? (savedReelOnlyById.get(framingFrame.frameId)?.photoUrl ?? null)
+        : (boundPreviews[framingFrame.stagingKey] ?? null)
+    : null;
+  const framingTitle = framingFrame
+    ? framingFrame.source === 'gallery'
+      ? reelTitle(framingPhoto?.title ?? framingSavedGallery?.title)
+      : framingFrame.alt
+    : '';
 
   const rotationExplanation = !draft.rotationEnabled
     ? 'Off keeps the list exactly as ordered here; the first eligible frame leads.'
@@ -597,6 +671,11 @@ export function HomeReelCard() {
     const removed = current.frames.find((f) => homeReelFrameRowId(f) === id);
     if (removed?.source === 'reel-upload') {
       revokeBoundPreview(removed.stagingKey);
+    }
+    // #383: keep a removed Gallery pick's staged framing by Photo ID so
+    // re-adding the SAME photo before a committed reseed restores it.
+    if (removed?.source === 'gallery') {
+      rememberedFramingRef.current = rememberReelFraming(rememberedFramingRef.current, removed);
     }
     const remaining = current.frames.filter((f) => homeReelFrameRowId(f) !== id);
     const target = remaining[index] ?? remaining[index - 1];
@@ -784,6 +863,25 @@ export function HomeReelCard() {
   return (
     <Card className={SITE_TAB_CARD_CLASSES}>
       <CardContent className='min-w-0 px-4 sm:px-(--card-spacing)'>
+        {reelError || photosError ? (
+          <p
+            role='alert'
+            className='mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-muted px-3 py-2 text-[13px] text-muted-foreground'
+          >
+            {QUERY_ERROR_LINE} The framing dialog keeps your unsaved work.
+            <Button
+              variant='outline'
+              size='sm'
+              type='button'
+              onClick={() => {
+                if (reelError) void refetchReel();
+                if (photosError) void refetchPhotos();
+              }}
+            >
+              Retry
+            </Button>
+          </p>
+        ) : null}
         {/* Site-tab card inset, own rhythm */}
         <div className='flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2'>
           <h2 className='font-semibold text-sm'>Home Reel</h2>
@@ -810,7 +908,13 @@ export function HomeReelCard() {
             }`}
           >
             {leadSrc ? (
-              <img src={leadSrc} alt={leadTitle} className='size-full object-cover object-right' />
+              <FramedReelImage
+                src={leadSrc}
+                alt={leadTitle}
+                framing={leadDraftFrame?.framing}
+                mode={leadMode}
+                className='size-full'
+              />
             ) : (
               <div
                 className='grid size-full place-items-center text-muted-foreground'
@@ -929,6 +1033,7 @@ export function HomeReelCard() {
                       ? savedGalleryIds.includes(galleryId ?? '')
                       : frame.source === 'reel-only';
                     const isBlocker = isGalleryFrame && blockerIds.includes(galleryId ?? '');
+                    const rowMode = reelFramingMode(draft, allPhotos, rowId);
                     const atTop = index === 0;
                     const atBottom = index === draft.frames.length - 1;
                     return (
@@ -942,24 +1047,26 @@ export function HomeReelCard() {
                           {index + 1}
                           <span className='sr-only'> of {draft.frames.length}</span>
                         </span>
-                        <span className='relative block aspect-[4/3] w-16 shrink-0 overflow-hidden rounded-[8px] bg-muted ring-1 ring-foreground/10'>
-                          {src ? (
-                            <img
-                              src={src}
-                              alt=''
-                              loading='lazy'
-                              decoding='async'
-                              className={`size-full object-cover ${!isPublic ? 'brightness-[0.72] saturate-[0.45]' : ''}`}
-                            />
-                          ) : (
+                        {src ? (
+                          <FramedReelImage
+                            src={src}
+                            alt=''
+                            framing={frame.framing}
+                            mode={rowMode}
+                            className={`aspect-[4/3] w-16 shrink-0 rounded-[8px] bg-muted ring-1 ring-foreground/10 ${
+                              !isPublic ? 'brightness-[0.72] saturate-[0.45]' : ''
+                            }`}
+                          />
+                        ) : (
+                          <span className='relative block aspect-[4/3] w-16 shrink-0 overflow-hidden rounded-[8px] bg-muted ring-1 ring-foreground/10'>
                             <span
                               className='grid size-full place-items-center text-muted-foreground'
                               aria-hidden='true'
                             >
                               <ImageIcon className='size-5' />
                             </span>
-                          )}
-                        </span>
+                          </span>
+                        )}
                         <div className='min-w-0 flex-1'>
                           <div className='flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'>
                             <span className='min-w-0 truncate font-medium text-[13px]'>
@@ -1011,6 +1118,27 @@ export function HomeReelCard() {
                               ) : null}
                             </div>
                           ) : null}
+                          {/* Outside the drag grip: framing is a separate
+                              keyboard/pointer action from reordering. */}
+                          <div className='mt-1.5 flex flex-wrap items-center gap-2'>
+                            <Button
+                              variant='outline'
+                              size='sm'
+                              type='button'
+                              data-focus-target='framing'
+                              disabled={saving || pendingUploads.length > 0 || !src}
+                              aria-label={`Adjust framing for ${title}`}
+                              onClick={() => openFraming(rowId)}
+                            >
+                              <Crop aria-hidden='true' className='size-3.5' />
+                              Adjust framing
+                            </Button>
+                            {frame.framing ? (
+                              <span className='text-[11px] text-muted-foreground'>
+                                Custom framing
+                              </span>
+                            ) : null}
+                          </div>
                         </div>
                         <div className='flex shrink-0 items-center gap-0.5'>
                           <Button
@@ -1198,9 +1326,20 @@ export function HomeReelCard() {
                       ) {
                         return;
                       }
+                      const remembered = rememberedReelFraming(
+                        rememberedFramingRef.current,
+                        `gallery:${photo.id}`
+                      );
                       updateDraft((draft) => ({
                         ...draft,
-                        frames: [...draft.frames, { source: 'gallery', galleryPhotoId: photo.id }],
+                        frames: [
+                          ...draft.frames,
+                          {
+                            source: 'gallery',
+                            galleryPhotoId: photo.id,
+                            ...(remembered !== undefined ? { framing: remembered } : {}),
+                          },
+                        ],
                       }));
                     }}
                     className='block w-full min-w-0 text-left disabled:cursor-not-allowed'
@@ -1342,6 +1481,26 @@ export function HomeReelCard() {
           </p>
         ) : null}
 
+        {activeFramingRowId && framingFrame && framingSrc ? (
+          <ReelFramingDialog
+            key={activeFramingRowId}
+            src={framingSrc}
+            alt={framingTitle}
+            initial={framingSessionRef.current?.initial ?? framingFrame.framing ?? null}
+            mode={reelFramingMode(draft, allPhotos, activeFramingRowId)}
+            inactiveReason={
+              framingFrame.source !== 'gallery' || isCurrentlyPublic(framingGalleryId ?? '')
+                ? 'not-shown'
+                : 'hidden'
+            }
+            onApply={(next) => {
+              updateDraft((current) => applyReelFraming(current, activeFramingRowId, next));
+              closeFraming();
+            }}
+            onCancel={closeFraming}
+          />
+        ) : null}
+
         <div className='mt-4 flex min-w-0 flex-col gap-3 border-border border-t pt-4 sm:flex-row sm:items-center sm:justify-between'>
           <p className='min-w-0 text-muted-foreground text-xs'>
             {dirty
@@ -1355,7 +1514,11 @@ export function HomeReelCard() {
               aria-busy={saving}
               onClick={() => {
                 setFieldErrors({});
-                save.mutate(draft);
+                // #383: only framing DIFFERENCES ride the Save, compared
+                // against the SEEDED baseline (not the latest refetch): an
+                // older tab's unchanged framing must be omitted so a newer
+                // server crop survives.
+                save.mutate(reelSaveInput(draft, prevSaved ?? savedDraft));
               }}
             >
               {saving ? <PendingSpinner /> : null}
