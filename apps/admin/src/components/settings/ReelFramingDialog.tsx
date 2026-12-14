@@ -114,6 +114,9 @@ export function ReelFramingDialog({
   const focusRef = useRef<Point | null>(initial ? { x: initial.x, y: initial.y } : null);
   const [focus, setFocus] = useState<Point | null>(focusRef.current);
   const [zoom, setZoom] = useState(initial?.zoom ?? 1);
+  // Mirrors zoom synchronously: a crop callback in the same tick as a zoom
+  // change must project with the NEW zoom, not the last render's value.
+  const zoomRef = useRef(initial?.zoom ?? 1);
   const [crop, setCrop] = useState<Point>({ x: 0, y: 0 });
   const [media, setMedia] = useState<Size | null>(null);
   const [box, setBox] = useState<Size>({ width: 0, height: 0 });
@@ -197,8 +200,14 @@ export function ReelFramingDialog({
     if (!interactingRef.current || !media || box.width === 0) {
       return;
     }
-    const projected = projectCover(media, box, framing, alignment);
-    const previous = focusRef.current ?? seedFromVisibleCenter();
+    const current = focusRef.current;
+    const projected = projectCover(
+      media,
+      box,
+      current ? { x: current.x, y: current.y, zoom: zoomRef.current } : null,
+      alignment
+    );
+    const previous = current ?? seedFromVisibleCenter();
     const moved = focusAfterPan(previous, projected.size, projected.offset, next);
     const nextFocus = { x: clamp(moved.x, 0, 1), y: clamp(moved.y, 0, 1) };
     focusRef.current = nextFocus;
@@ -209,19 +218,21 @@ export function ReelFramingDialog({
    * the existing focus (or seed it once from the visible center). */
   const applyZoom = (raw: number) => {
     const tick = roundTick(raw);
-    if (tick === zoom) {
+    if (tick === zoomRef.current) {
       return;
     }
     if (!focusRef.current) {
       focusRef.current = seedFromVisibleCenter();
       setFocus(focusRef.current);
     }
+    zoomRef.current = tick;
     setZoom(tick);
   };
 
   const reset = () => {
     focusRef.current = null;
     setFocus(null);
+    zoomRef.current = 1;
     setZoom(1);
     if (media && box.width > 0) {
       setCrop(projectCover(media, box, null, alignment).offset);
@@ -354,10 +365,17 @@ export function ReelFramingDialog({
                   showGrid={false}
                   keyboardStep={8}
                   onCropChange={handleCropChange}
-                  onZoomChange={(next) => {
-                    if (interactingRef.current) {
-                      applyZoom(next);
+                  // The stepped slider is the ONLY zoom authority: no pinch
+                  // (two-finger touch is refused below) and no wheel zoom.
+                  // The library never gets to change zoom behind our back.
+                  onTouchRequest={(event) => {
+                    if (event.touches.length === 2) {
+                      // Refuse pinch AND suppress the compatibility mouse
+                      // events Chromium would otherwise turn into a drag.
+                      event.preventDefault();
+                      return false;
                     }
+                    return true;
                   }}
                   onMediaLoaded={(mediaSize) =>
                     setMedia({ width: mediaSize.naturalWidth, height: mediaSize.naturalHeight })
@@ -367,6 +385,21 @@ export function ReelFramingDialog({
                   }}
                   onInteractionEnd={() => {
                     interactingRef.current = false;
+                    // Re-project from the canonical value after ANY gesture:
+                    // the library may have emitted a crop in another zoom's
+                    // pixel space during the interaction.
+                    if (!media || box.width === 0) {
+                      return;
+                    }
+                    const current = focusRef.current;
+                    setCrop(
+                      projectCover(
+                        media,
+                        box,
+                        current ? { x: current.x, y: current.y, zoom: zoomRef.current } : null,
+                        alignment
+                      ).offset
+                    );
                   }}
                   mediaProps={{ alt }}
                   cropperProps={{

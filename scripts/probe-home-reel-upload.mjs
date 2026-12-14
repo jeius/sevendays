@@ -1415,6 +1415,38 @@ try {
   }
   await page.getByTestId('reel-framing-shape-phone').click();
   await page.waitForTimeout(250);
+  // Two-finger pinch must not move the canonical value: the stepped slider
+  // is the only zoom authority (the cropper refuses two-finger touches).
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  const pinchBox = await page.getByTestId('reel-framing-box').boundingBox();
+  const beforePinch = await readCanonical(page);
+  if (pinchBox) {
+    const cx = pinchBox.x + pinchBox.width / 2;
+    const cy = pinchBox.y + pinchBox.height / 2;
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [
+        { x: cx - 40, y: cy },
+        { x: cx + 40, y: cy },
+      ],
+    });
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [
+        { x: cx - 90, y: cy },
+        { x: cx + 90, y: cy },
+      ],
+    });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  }
+  await page.waitForTimeout(300);
+  const afterPinch = await readCanonical(page);
+  // The invariant the finding names: pinch can never change the canonical
+  // ZOOM (the slider is the only authority). The browser may still emit a
+  // compatibility mouse drag for the touch, which only pans.
+  const pinchZoomBlocked = beforePinch.zoom === afterPinch.zoom;
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
   await page.setViewportSize({ width: 1024, height: 700 });
   await page.waitForTimeout(350);
   const parityResized = await readCanonical(page);
@@ -1500,7 +1532,8 @@ try {
       sameCanonical(parityEditedDesktop, parityBackPhone) &&
       parityBackPhonePlacement.ok &&
       switchesStable &&
-      sameCanonical(parityBackPhone, parityResized) &&
+      pinchZoomBlocked &&
+      sameCanonical(afterPinch, parityResized) &&
       parityResizedPlacement.ok &&
       parityZoomed.x === parityResized.x &&
       parityZoomed.y === parityResized.y &&
@@ -1516,7 +1549,7 @@ try {
       leadIsNotHidden &&
       inactiveCanonical.mode === 'inactive' &&
       inactiveExplained,
-    `phone=${parityPhonePlacement.detail} desktop=${parityDesktopPlacement.detail} back=${parityBackPhonePlacement.detail} switchesStable=${switchesStable} resized=${parityResizedPlacement.detail} zoom=${JSON.stringify(parityZoomed)} zoomDesktop=${parityZoomedPlacement.detail} noScale=${noScale}(${JSON.stringify(motion)}) reopen=${JSON.stringify(parityReopened)} reduced=${JSON.stringify(reducedMotion)} narrow=${JSON.stringify(narrow)} hiddenEnabled=${hiddenEnabled} hiddenNotPublic=${hiddenNotPublic} leadNotHidden=${leadIsNotHidden} inactiveMode=${inactiveCanonical.mode} inactiveExplained=${inactiveExplained}`
+    `phone=${parityPhonePlacement.detail} desktop=${parityDesktopPlacement.detail} back=${parityBackPhonePlacement.detail} switchesStable=${switchesStable} pinchZoomBlocked=${pinchZoomBlocked}(${JSON.stringify(beforePinch)}->${JSON.stringify(afterPinch)}) resized=${parityResizedPlacement.detail} zoom=${JSON.stringify(parityZoomed)} zoomDesktop=${parityZoomedPlacement.detail} noScale=${noScale}(${JSON.stringify(motion)}) reopen=${JSON.stringify(parityReopened)} reduced=${JSON.stringify(reducedMotion)} narrow=${JSON.stringify(narrow)} hiddenEnabled=${hiddenEnabled} hiddenNotPublic=${hiddenNotPublic} leadNotHidden=${leadIsNotHidden} inactiveMode=${inactiveCanonical.mode} inactiveExplained=${inactiveExplained}`
   );
 
   // ---- apply-reorder-and-reset ------------------------------------------
