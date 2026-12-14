@@ -1075,7 +1075,7 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
     expect((await auditRows()).length).toBe(auditsBefore + 1);
     // Deterministic partial cleanup (#382 review Important 6): the failed
     // key is the one recorded by the stub predicate; every departed key
-    // was attempted exactly once and the other was deleted — no DB
+    // was attempted exactly once and the other was deleted, no DB
     // row-order assumption.
     expect(failedKeys).toHaveLength(1);
     const failedKey = failedKeys[0] ?? '';

@@ -107,7 +107,7 @@ export function isHomeReelDraftDirty(draft: HomeReelDraft, saved: HomeReelDraft)
 }
 
 /** `#382 seam: the Lead`: the editor row id of the first draft frame that
- * would lead — a Gallery frame only while its photo is currently public
+ * would lead: a Gallery frame only while its photo is currently public
  * (the shared Gallery predicate; a hidden/absent Gallery row never
  * leads), a reel-only or reel-upload frame always (it publishes exactly
  * as saved). Null when none are eligible. The API remains the final
@@ -135,7 +135,7 @@ export const HOME_REEL_MAX_FRAMES = 5;
 /**
  * Wave 2 Important 1: bind a completed upload into the draft as ONE
  * transition. Returns the next draft with the frame appended, or null
- * when the draft is already at cap — the caller keeps the pending row
+ * when the draft is already at cap, the caller keeps the pending row
  * visible as a recoverable overflow instead of ever silently dropping
  * a successful upload. Pure: the input draft is never mutated.
  */
@@ -238,7 +238,7 @@ export function reinstateRemovedReelFrame(
 
 /**
  * Wave 2 New Important: decide a background-refetch reseed. The saved
- * baseline (`prevSaved`) advances ONLY together with a reseed — while
+ * baseline (`prevSaved`) advances ONLY together with a reseed; while
  * an upload is pending (or the draft is dirty) the refetch is reported
  * as 'defer' and the caller remembers it instead of advancing the
  * baseline past a clean draft that has not been reseeded.
@@ -274,7 +274,7 @@ export function planHomeReelReseed(input: {
  * draft is still clean against the (not yet advanced) baseline, else
  * null. Abandoning the last pending upload therefore reseeds instead of
  * leaving a stale clean draft that could overwrite another session's
- * Save — while a superseded snapshot (the latest save moved again since
+ * Save, while a superseded snapshot (the latest save moved again since
  * the deferral) can never be replayed over a deliberate local edit.
  */
 export function takeDeferredReseed(input: {

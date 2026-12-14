@@ -196,7 +196,7 @@ export type FetchStagingResult =
  * Fetch + validate one staging object in a single read (#382 wave 2): the
  * bytes returned are the exact bytes `putFinalObject` will promote, so a
  * multi-upload Save can validate every object before promoting any of
- * them — an object vanishing between a HEAD preflight and a second read
+ * them; an object vanishing between a HEAD preflight and a second read
  * can no longer strand an earlier valid upload. NEVER deletes staging:
  * the caller owns staging lifetime and deletes it only after its own
  * commit succeeds, leaving every not-yet-committed key retryable.
@@ -230,7 +230,7 @@ export async function fetchStagingObject(
 
 /**
  * Promote already-fetched bytes to their immutable final key (#382 wave
- * 2): a COPY only — staging is left untouched for the caller's post-commit
+ * 2): a COPY only; staging is left untouched for the caller's post-commit
  * deletion, so any pre-commit rejection keeps the staging key retryable.
  */
 export async function putFinalObject(

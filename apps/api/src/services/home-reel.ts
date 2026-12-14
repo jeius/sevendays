@@ -20,7 +20,7 @@ import { fetchStagingObject, putFinalObject, resolveMediaUrl } from './media.js'
 // The homepage reel seam (#380/#381, reel-only uploads #382): its own
 // ordered collection mixing Gallery picks and reel-owned uploads, plus
 // the reel-owned rotation toggle, read fresh from live Gallery
-// eligibility (reel-only frames are always eligible — they publish
+// eligibility (reel-only frames are always eligible; they publish
 // exactly as saved). The save carries the whole ordered list and the
 // toggle in one audited transaction; it is the ONLY publication point
 // for an upload (staging objects promoted by the Save become the frame's
@@ -184,7 +184,7 @@ function referenceDetails(
   });
   // Explicit removal acknowledgement (#382 review Critical): a currently
   // saved reel-only frame the payload neither retains nor acknowledges as
-  // removed is a stale omission — some other session published it after
+  // removed is a stale omission; some other session published it after
   // this editor loaded. Rejecting here (both checks) means no promotion,
   // no retirement, no audit: the frame-owned file can never be deleted by
   // a Save that never saw it. Ids already gone are simply not in the
@@ -239,7 +239,7 @@ function retireTimeoutMs(env: ReelEnv): number {
  * Post-commit retirement, bounded (#382 review Important 4): every
  * departed key is attempted exactly once, concurrently; each attempt is
  * capped at the injectable timeout. A rejection or timeout flips the
- * verdict to `unconfirmed` with one sanitized warning per failed key —
+ * verdict to `unconfirmed` with one sanitized warning per failed key,
  * never a rollback of the committed Save, never a retry, never a bucket
  * recheck. The returned promise is what the route awaits AFTER logging
  * the mutation and requesting eviction, so a slow bucket cannot delay
@@ -286,20 +286,20 @@ async function retireDepartedKeys(
  * uploads are fetched+validated (the exact bytes promoted) and copied
  * to final keys outside the transaction (bucket I/O never holds a tx
  * open; staging survives until post-commit deletion, so any pre-commit
- * rejection — stale omission, audit rollback — leaves every staged
+ * rejection (stale omission, audit rollback) leaves every staged
  * upload retryable; a promoted-but-unbound copy after a later rollback
  * is outside the DB rollback's scope). Inside the
  * transaction the settings upsert serializes concurrent Saves as whole
  * payloads, the requested Gallery photos lock one row per statement in
  * canonical UUID order (the shared lock-order contract with the Gallery
  * reorder), references revalidate against locked/current state, departed
- * reel-owned keys are captured, and frames persist at positions 1..N —
+ * reel-owned keys are captured, and frames persist at positions 1..N,
  * retained reel-only frames keeping their id and key. The staff read is
  * materialized inside the transaction and the audit row lands last.
  * AFTER commit, departed reel-owned keys are deleted (Gallery originals
  * are never touched); a rejected delete flips the outcome to
  * `unconfirmed` (still HTTP 200, still evicted + mutation-logged) with
- * one sanitized retirement warning per failed attempt — never a rollback,
+ * one sanitized retirement warning per failed attempt, never a rollback,
  * never a retry. Neither path touches Gallery rows/media.
  */
 export async function saveHomeReel(
@@ -345,7 +345,7 @@ export async function saveHomeReel(
 
   // (2) Fetch + validate EVERY new upload in one read each (#382 wave 2):
   // the fetched bytes are the exact bytes promoted below, and nothing is
-  // put or deleted until every upload has validated — a later row that
+  // put or deleted until every upload has validated, a later row that
   // vanished or fails caps can never consume an earlier valid staging
   // key, and every staging key stays retryable after any rejection.
   const fetchedUploads: { stagingKey: string; contentType: string; body: ArrayBuffer }[] = [];
@@ -375,8 +375,8 @@ export async function saveHomeReel(
   }
 
   // (2b) Promote (copy) each validated upload to its final key. Staging
-  // objects are PRESERVED here — deleted only after the transaction
-  // commits (step 4) — so a rejected stale Save or a rolled-back audit
+  // objects are PRESERVED here, deleted only after the transaction
+  // commits (step 4), so a rejected stale Save or a rolled-back audit
   // leaves the editor's own staged upload intact and retryable.
   const promoted = new Map<string, string>();
   for (const fetched of fetchedUploads) {

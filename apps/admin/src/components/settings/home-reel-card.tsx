@@ -1,7 +1,7 @@
 // The Home Reel card (#381 slice 2, reel-only uploads #382): the
 // independent curatorial card in Settings → Site, a SIBLING of <SiteTab />
 // with its own read, draft, and Save: neither Save touches the other, and
-// nothing publishes until this card's Save succeeds — an upload is staged
+// nothing publishes until this card's Save succeeds; an upload is staged
 // only (its row rides the draft by staging key) until Save promotes it.
 // The draft is the whole Save payload (rotation toggle + 0–5 ordered
 // frames: Gallery picks, retained reel-only frames, fresh uploads). Rows
@@ -128,7 +128,7 @@ function stagingRowError(details: unknown, draft: HomeReelDraft): string | null 
         frame && frame.source !== 'gallery' && frame.alt.trim()
           ? `row ${index + 1} (“${frame.alt.trim()}”)`
           : `row ${index + 1}`;
-      return `${detail.message} — ${label}. Remove or replace that upload, then save again.`;
+      return `${detail.message}, ${label}. Remove or replace that upload, then save again.`;
     }
   }
   return null;
@@ -228,7 +228,7 @@ export function HomeReelCard() {
   const [prevSaved, setPrevSaved] = useState<HomeReelDraft | null>(null);
   // Wave 2: ref mirrors updated SYNCHRONOUSLY at every mutation site
   // (applyDraft/applyPending below), so render-phase reseeding and async
-  // upload callbacks always read CURRENT pending/draft state — never a
+  // upload callbacks always read CURRENT pending/draft state, never a
   // ref that only catches up in a post-render effect.
   const draftRef = useRef(draft);
   const prevSavedRef = useRef<HomeReelDraft | null>(null);
@@ -254,7 +254,7 @@ export function HomeReelCard() {
       // The baseline advances ONLY together with a reseed (wave 2 New
       // Important): while an upload is pending the refetch is deferred
       // (remembered, baseline untouched) and replayed when pending ends
-      // and the draft is still clean — abandoning an upload can never
+      // and the draft is still clean, abandoning an upload can never
       // leave a stale clean draft behind the baseline.
       const plan = planHomeReelReseed({
         saved: savedDraft,
@@ -389,7 +389,7 @@ export function HomeReelCard() {
     onSuccess: async (result) => {
       if (result.ok) {
         // Both committed outcomes reseed from the returned snapshot; only
-        // `complete` earns the normal confirmation — `unconfirmed` shows
+        // `complete` earns the normal confirmation; `unconfirmed` shows
         // the cleanup warning instead and is never resubmitted.
         const { photoCleanup, ...reelData } = result.data;
         if (photoCleanup === 'complete') {
@@ -641,7 +641,7 @@ export function HomeReelCard() {
   // Undo a draft-only removal of a published reel-only frame: reinserts
   // the captured row (with its edited alt) before its old next neighbour,
   // else after its old previous neighbour, else at the clamped draft
-  // removal index — so undoing removals in any order restores the exact order.
+  // removal index, so undoing removals in any order restores the exact order.
   // The acknowledgement entry leaves with it, and the cap is never crossed.
   const undoRemovedRow = (entry: RemovedReelRow) => {
     // One transition on the current (ref) draft; the fallback index is
@@ -759,8 +759,8 @@ export function HomeReelCard() {
     }
   };
 
-  // Abandon any pending upload — in-flight (aborts the XHR), failed, or
-  // overflowed — revoking an overflow preview if it has one. The rest of
+  // Abandon any pending upload: in-flight (aborts the XHR), failed, or
+  // overflowed, revoking an overflow preview if it has one. The rest of
   // the draft is untouched.
   const removePendingUpload = (id: string) => {
     uploadGenerationsRef.current.delete(id);
@@ -980,7 +980,7 @@ export function HomeReelCard() {
                                 : 'Gallery'
                               : frame.source === 'reel-only'
                                 ? 'Reel photo'
-                                : 'New upload — not published until Save'}
+                                : 'New upload: not published until Save'}
                           </p>
                           {!isPublic ? (
                             <p className='mt-0.5 text-[11px] text-muted-foreground'>
@@ -1308,7 +1308,7 @@ export function HomeReelCard() {
 
         {pendingUploads.length > 0 ? (
           <p className='mt-3 text-xs text-muted-foreground'>
-            An upload is in progress — Save unlocks when it is ready or removed.
+            An upload is in progress; Save unlocks when it is ready or removed.
           </p>
         ) : null}
         {hasBlankAlt ? (

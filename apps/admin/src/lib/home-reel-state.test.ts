@@ -718,7 +718,7 @@ describe('targeted correction: two-tab exact-match baseline (Important)', () => 
       'defer'
     );
     // 2. B saves Off again; A refetches while still pending. The latest
-    // save is back at the baseline, so there is nothing to reseed now —
+    // save is back at the baseline, so there is nothing to reseed now,
     // but the remembered On snapshot is now superseded.
     saved = off;
     expect(seam.planHomeReelReseed({ saved, prevSaved, draft: off, pendingCount: 1 })).toBe('none');

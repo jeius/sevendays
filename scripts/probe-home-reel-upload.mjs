@@ -661,7 +661,7 @@ try {
       mimeType: 'image/jpeg',
       buffer: JPEG,
     });
-  const stagedRowSeen = await waitForBodyText(page, 'New upload — not published until Save');
+  const stagedRowSeen = await waitForBodyText(page, 'New upload: not published until Save');
   // The staged preview is a loaded blob image, not just row text.
   await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
   const blobPreviewOk = await page
@@ -796,7 +796,7 @@ try {
   const draftIntact =
     (await page.getByText(REMOVAL_WARNING).count()) > 0 && (await removeButton.count()) === 0;
   // Wave 2 New Important: the removal Save must carry the EXACT published
-  // frame id in removedReelOnlyFrameIds — an editor always sending []
+  // frame id in removedReelOnlyFrameIds, an editor always sending []
   // must fail here (the fixture would otherwise publish the empty list).
   const ackFailOk = deepEq(state.saves[1]?.body?.removedReelOnlyFrameIds, [publishedFrameId]);
   check(
@@ -887,7 +887,7 @@ try {
   await page
     .locator('input[type="file"][aria-label="Choose a photo to upload to the reel"]')
     .setInputFiles({ name: 'second-portrait.jpg', mimeType: 'image/jpeg', buffer: JPEG });
-  const stagedRow2Seen = await waitForBodyText(page, 'New upload — not published until Save');
+  const stagedRow2Seen = await waitForBodyText(page, 'New upload: not published until Save');
   const clickedStale = await clickReelSave(page);
   const savedStale = clickedStale && (await waitForSavedCount(4));
   const staleMsgSeen =
