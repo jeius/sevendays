@@ -65,14 +65,17 @@ import {
   type HomeReelDraft,
   homeReelFrameRowId,
   isHomeReelDraftDirty,
+  openReelFramingSession,
   type PendingReelUpload,
-  planHomeReelReseed,
+  planHomeReelReseedWithFramingSession,
+  type ReelFramingSession,
   reelFramingMode,
   reelSaveInput,
   reinstateRemovedReelFrame,
   rememberedReelFraming,
   rememberReelFraming,
   reorderHomeReelDraft,
+  retainFramingRowId,
   setReelRotationEnabled,
   takeDeferredReseed,
 } from '#/lib/home-reel-state';
@@ -221,6 +224,21 @@ export function HomeReelCard() {
   // identity), and draft-only memory that restores a removed Gallery
   // pick's framing if the SAME photo is re-added before a committed reseed.
   const [framingRowId, setFramingRowId] = useState<string | null>(null);
+  // The open dialog's opening identity/value: a refetch must never reseed the
+  // draft under it, and its Apply is staged against what it opened with.
+  const framingSessionRef = useRef<ReelFramingSession | null>(null);
+  const openFraming = (rowId: string) => {
+    const session = openReelFramingSession(draftRef.current, rowId);
+    if (!session) {
+      return;
+    }
+    framingSessionRef.current = session;
+    setFramingRowId(rowId);
+  };
+  const closeFraming = () => {
+    framingSessionRef.current = null;
+    setFramingRowId(null);
+  };
   const rememberedFramingRef = useRef<Record<string, HomeReelFraming | null>>({});
   const uploadControllersRef = useRef(new Map<string, AbortController>());
   const uploadGenerationsRef = useRef(new Map<string, number>());
@@ -269,11 +287,12 @@ export function HomeReelCard() {
       // (remembered, baseline untouched) and replayed when pending ends
       // and the draft is still clean, abandoning an upload can never
       // leave a stale clean draft behind the baseline.
-      const plan = planHomeReelReseed({
+      const plan = planHomeReelReseedWithFramingSession({
         saved: savedDraft,
         prevSaved,
         draft,
         pendingCount: pendingUploadsRef.current.length,
+        session: framingRowId ? framingSessionRef.current : null,
       });
       if (plan === 'reseed') {
         applyDraft(savedDraft);
@@ -344,7 +363,9 @@ export function HomeReelCard() {
   // after pending already ended, which must replay too (fixer Minor).
   // biome-ignore lint/correctness/useExhaustiveDependencies: state is read through the synchronous refs
   useEffect(() => {
-    if (pendingUploads.length > 0 || !savedDraft) {
+    // An open framing session owns the draft until it closes: never replay a
+    // deferred refetch under it (that would discard its opening value).
+    if (framingRowId || pendingUploads.length > 0 || !savedDraft) {
       return;
     }
     const deferred = takeDeferredReseed({
@@ -360,7 +381,17 @@ export function HomeReelCard() {
       advanceBaseline(deferred);
       rememberedFramingRef.current = clearReelFramingMemory();
     }
-  }, [pendingUploads, draft, savedDraft]);
+  }, [pendingUploads, draft, savedDraft, framingRowId]);
+
+  // An open framing session is bound to its row identity: if that row is
+  // genuinely gone from the draft, clear the target instead of reopening on
+  // a later refetch (a reorder keeps it).
+  useEffect(() => {
+    if (framingRowId && !retainFramingRowId(framingRowId, draft)) {
+      framingSessionRef.current = null;
+      setFramingRowId(null);
+    }
+  }, [framingRowId, draft]);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
@@ -424,7 +455,7 @@ export function HomeReelCard() {
         advanceBaseline(next);
         deferredSavedRef.current = null;
         rememberedFramingRef.current = clearReelFramingMemory();
-        setFramingRowId(null);
+        closeFraming();
         setIsSeeded(true);
         setFieldErrors({});
         applyPending([]);
@@ -449,7 +480,7 @@ export function HomeReelCard() {
   const categoryName = (photo: GalleryPhoto): string =>
     categories?.find((category) => category.id === photo.categoryId)?.name ?? 'Gallery';
 
-  if (reelError || photosError) {
+  if ((reelError || photosError) && !framingRowId) {
     return (
       <Card className={SITE_TAB_CARD_CLASSES}>
         <CardContent className={SITE_TAB_CARD_CONTENT_CLASSES}>
@@ -569,8 +600,9 @@ export function HomeReelCard() {
   // The framing dialog mounts by CURRENT row identity: if that row leaves
   // the draft while it is open, the dialog unmounts instead of ever
   // applying its staged value to a replacement row.
-  const framingFrame = framingRowId
-    ? draft.frames.find((frame) => homeReelFrameRowId(frame) === framingRowId)
+  const activeFramingRowId = retainFramingRowId(framingRowId, draft);
+  const framingFrame = activeFramingRowId
+    ? draft.frames.find((frame) => homeReelFrameRowId(frame) === activeFramingRowId)
     : undefined;
   const framingGalleryId = framingFrame?.source === 'gallery' ? framingFrame.galleryPhotoId : null;
   const framingPhoto = framingGalleryId ? photoById.get(framingGalleryId) : undefined;
@@ -831,6 +863,25 @@ export function HomeReelCard() {
   return (
     <Card className={SITE_TAB_CARD_CLASSES}>
       <CardContent className='min-w-0 px-4 sm:px-(--card-spacing)'>
+        {reelError || photosError ? (
+          <p
+            role='alert'
+            className='mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-muted px-3 py-2 text-[13px] text-muted-foreground'
+          >
+            {QUERY_ERROR_LINE} The framing dialog keeps your unsaved work.
+            <Button
+              variant='outline'
+              size='sm'
+              type='button'
+              onClick={() => {
+                if (reelError) void refetchReel();
+                if (photosError) void refetchPhotos();
+              }}
+            >
+              Retry
+            </Button>
+          </p>
+        ) : null}
         {/* Site-tab card inset, own rhythm */}
         <div className='flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2'>
           <h2 className='font-semibold text-sm'>Home Reel</h2>
@@ -1077,7 +1128,7 @@ export function HomeReelCard() {
                               data-focus-target='framing'
                               disabled={saving || pendingUploads.length > 0 || !src}
                               aria-label={`Adjust framing for ${title}`}
-                              onClick={() => setFramingRowId(rowId)}
+                              onClick={() => openFraming(rowId)}
                             >
                               <Crop aria-hidden='true' className='size-3.5' />
                               Adjust framing
@@ -1430,18 +1481,23 @@ export function HomeReelCard() {
           </p>
         ) : null}
 
-        {framingFrame && framingSrc ? (
+        {activeFramingRowId && framingFrame && framingSrc ? (
           <ReelFramingDialog
-            key={framingRowId}
+            key={activeFramingRowId}
             src={framingSrc}
             alt={framingTitle}
-            initial={framingFrame.framing ?? null}
-            mode={reelFramingMode(draft, allPhotos, framingRowId ?? '')}
+            initial={framingSessionRef.current?.initial ?? framingFrame.framing ?? null}
+            mode={reelFramingMode(draft, allPhotos, activeFramingRowId)}
+            inactiveReason={
+              framingFrame.source !== 'gallery' || isCurrentlyPublic(framingGalleryId ?? '')
+                ? 'not-shown'
+                : 'hidden'
+            }
             onApply={(next) => {
-              updateDraft((current) => applyReelFraming(current, framingRowId ?? '', next));
-              setFramingRowId(null);
+              updateDraft((current) => applyReelFraming(current, activeFramingRowId, next));
+              closeFraming();
             }}
-            onCancel={() => setFramingRowId(null)}
+            onCancel={closeFraming}
           />
         ) : null}
 
@@ -1458,9 +1514,11 @@ export function HomeReelCard() {
               aria-busy={saving}
               onClick={() => {
                 setFieldErrors({});
-                // #383: only framing DIFFERENCES ride the Save; every other
-                // field stays the complete ordered payload.
-                save.mutate(reelSaveInput(draft, savedDraft));
+                // #383: only framing DIFFERENCES ride the Save, compared
+                // against the SEEDED baseline (not the latest refetch): an
+                // older tab's unchanged framing must be omitted so a newer
+                // server crop survives.
+                save.mutate(reelSaveInput(draft, prevSaved ?? savedDraft));
               }}
             >
               {saving ? <PendingSpinner /> : null}

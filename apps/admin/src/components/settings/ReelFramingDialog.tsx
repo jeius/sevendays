@@ -95,6 +95,9 @@ export type ReelFramingDialogProps = {
   alt: string;
   initial: HomeReelFraming | null;
   mode: ReelFramingMode;
+  /** Why an inactive row is inactive: hidden from the Gallery, or public
+   * but not currently shown (rotation Off, another row leads). */
+  inactiveReason?: 'hidden' | 'not-shown';
   onApply: (value: HomeReelFraming | null) => void;
   onCancel: () => void;
 };
@@ -104,11 +107,16 @@ export function ReelFramingDialog({
   alt,
   initial,
   mode,
+  inactiveReason = 'hidden',
   onApply,
   onCancel,
 }: ReelFramingDialogProps) {
   const boxObserverRef = useRef<ResizeObserver | null>(null);
   const interactingRef = useRef(false);
+  // Set when a second touch starts a pinch: the cropper's document
+  // touch-move listener survives the refused second touch-start, so every
+  // crop it emits for the rest of that gesture must be ignored.
+  const multiTouchRef = useRef(false);
   // The canonical focus is the source of truth; `crop` is only the
   // library's pixel translation for the ACTIVE box.
   const focusRef = useRef<Point | null>(initial ? { x: initial.x, y: initial.y } : null);
@@ -118,13 +126,28 @@ export function ReelFramingDialog({
   // change must project with the NEW zoom, not the last render's value.
   const zoomRef = useRef(initial?.zoom ?? 1);
   const [crop, setCrop] = useState<Point>({ x: 0, y: 0 });
+  // Mirrors the displayed crop synchronously: the pan inverse compares
+  // against what staff actually see, not a render behind.
+  const cropRef = useRef<Point>({ x: 0, y: 0 });
   const [media, setMedia] = useState<Size | null>(null);
+  // Loading is keyed by the ACTUAL editing source: a new src starts over,
+  // a 404/decode failure can never be edited or applied blindly.
+  const [imageSrc, setImageSrc] = useState(src);
+  const [imageStatus, setImageStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [box, setBox] = useState<Size>({ width: 0, height: 0 });
   const [shape, setShape] = useState<PreviewShape>('phone');
   // The cropper is client-only: never rendered during SSR/hydration.
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
+  if (imageSrc !== src) {
+    // Render-phase reset: the previous image's measurement and error must
+    // never describe the next source.
+    setImageSrc(src);
+    setImageStatus('loading');
+    setMedia(null);
+  }
 
+  const ready = imageStatus === 'ready' && media !== null && media.width > 0 && media.height > 0;
   const alignment = ALIGNMENT[mode];
   const framing = focus ? { x: focus.x, y: focus.y, zoom } : null;
 
@@ -169,10 +192,14 @@ export function ReelFramingDialog({
         return;
       }
       const current = focusRef.current;
-      setCrop(
-        projectCover(media, box, current ? { x: current.x, y: current.y, zoom } : null, alignment)
-          .offset
-      );
+      const next = projectCover(
+        media,
+        box,
+        current ? { x: current.x, y: current.y, zoom } : null,
+        alignment
+      ).offset;
+      cropRef.current = next;
+      setCrop(next);
     };
     apply();
     const raf = requestAnimationFrame(apply);
@@ -180,10 +207,11 @@ export function ReelFramingDialog({
   }, [media, box.width, box.height, shape, zoom, mode]);
 
   /** Seed a canonical focus from the ACTIVE preview's visible center when
-   * the first real input leaves the shipped default. */
-  const seedFromVisibleCenter = (): Point => {
-    if (!media || box.width === 0) {
-      return { x: 0.5, y: 0.5 };
+   * the first real input leaves the shipped default. Only a measured image
+   * can seed: never fabricate a center from an early/absent zoom. */
+  const seedFromVisibleCenter = (): Point | null => {
+    if (!ready || !media || box.width === 0 || box.height === 0) {
+      return null;
     }
     const projected = projectCover(media, box, null, alignment);
     return {
@@ -193,13 +221,22 @@ export function ReelFramingDialog({
   };
 
   const handleCropChange = (next: Point) => {
-    setCrop(next);
-    // Only genuine user input updates the canonical focus: mount,
-    // measurement, resize and layout-switch callbacks are ignored, so
-    // repeated switches at an edge can never drift the value.
-    if (!interactingRef.current || !media || box.width === 0) {
+    // A multi-touch gesture is refused for its WHOLE duration: the
+    // cropper's document listener outlives the refused second touch-start.
+    if (multiTouchRef.current) {
       return;
     }
+    // Automatic callbacks (mount, measure, resize, a late rAF from a
+    // finished drag) are not authority: the projection effect owns the
+    // displayed crop, and only bracketed user input may move the canonical
+    // focus. Accepting them could change what staff see without changing
+    // what Apply saves.
+    if (!interactingRef.current || !ready || !media || box.width === 0 || box.height === 0) {
+      return;
+    }
+    const before = cropRef.current;
+    cropRef.current = next;
+    setCrop(next);
     const current = focusRef.current;
     const projected = projectCover(
       media,
@@ -208,7 +245,14 @@ export function ReelFramingDialog({
       alignment
     );
     const previous = current ?? seedFromVisibleCenter();
-    const moved = focusAfterPan(previous, projected.size, projected.offset, next);
+    if (!previous) {
+      return;
+    }
+    const moved = focusAfterPan(previous, projected.size, before, next);
+    // A blocked input (or sub-pixel clamp noise) never seeds a custom focus.
+    if (!current && moved.x === previous.x && moved.y === previous.y) {
+      return;
+    }
     const nextFocus = { x: clamp(moved.x, 0, 1), y: clamp(moved.y, 0, 1) };
     focusRef.current = nextFocus;
     setFocus(nextFocus);
@@ -217,25 +261,37 @@ export function ReelFramingDialog({
   /** The stepped slider is the zoom authority: emit exact k/20 ticks, keep
    * the existing focus (or seed it once from the visible center). */
   const applyZoom = (raw: number) => {
+    if (!ready) {
+      return;
+    }
     const tick = roundTick(raw);
     if (tick === zoomRef.current) {
       return;
     }
     if (!focusRef.current) {
-      focusRef.current = seedFromVisibleCenter();
-      setFocus(focusRef.current);
+      const seeded = seedFromVisibleCenter();
+      if (!seeded) {
+        return;
+      }
+      focusRef.current = seeded;
+      setFocus(seeded);
     }
     zoomRef.current = tick;
     setZoom(tick);
   };
 
   const reset = () => {
+    if (!ready) {
+      return;
+    }
     focusRef.current = null;
     setFocus(null);
     zoomRef.current = 1;
     setZoom(1);
     if (media && box.width > 0) {
-      setCrop(projectCover(media, box, null, alignment).offset);
+      const next = projectCover(media, box, null, alignment).offset;
+      cropRef.current = next;
+      setCrop(next);
     }
   };
 
@@ -305,7 +361,9 @@ export function ReelFramingDialog({
           </div>
           {mode === 'inactive' ? (
             <p className='text-[13px]'>
-              This photo is not public. Adjusting it won’t make it visible.
+              {inactiveReason === 'not-shown'
+                ? 'This photo isn’t currently shown on the homepage. Adjusting its framing saves for when it appears.'
+                : 'This photo is not public. Adjusting it won’t make it visible.'}
             </p>
           ) : null}
         </DialogHeader>
@@ -352,7 +410,7 @@ export function ReelFramingDialog({
               style={{ aspectRatio: ratio, width: `min(100cqw, calc(100cqh * ${ratio}))` }}
               className='relative overflow-hidden rounded-lg bg-brand-ink ring-1 ring-foreground/10 has-focus-visible:ring-2 has-focus-visible:ring-ring has-focus-visible:ring-offset-2 has-focus-visible:ring-offset-popover'
             >
-              {mounted && box.width > 0 && box.height > 0 ? (
+              {mounted && box.width > 0 && box.height > 0 && imageStatus !== 'error' ? (
                 <Cropper
                   image={src}
                   crop={crop}
@@ -372,42 +430,76 @@ export function ReelFramingDialog({
                     if (event.touches.length === 2) {
                       // Refuse pinch AND suppress the compatibility mouse
                       // events Chromium would otherwise turn into a drag.
+                      // The first touch's document listener survives this
+                      // refusal, so flag the WHOLE gesture for suppression.
+                      multiTouchRef.current = true;
                       event.preventDefault();
                       return false;
                     }
                     return true;
                   }}
-                  onMediaLoaded={(mediaSize) =>
-                    setMedia({ width: mediaSize.naturalWidth, height: mediaSize.naturalHeight })
-                  }
+                  onMediaLoaded={(mediaSize) => {
+                    if (mediaSize.naturalWidth > 0 && mediaSize.naturalHeight > 0) {
+                      setMedia({
+                        width: mediaSize.naturalWidth,
+                        height: mediaSize.naturalHeight,
+                      });
+                      setImageStatus('ready');
+                    } else {
+                      setImageStatus('error');
+                    }
+                  }}
                   onInteractionStart={() => {
                     interactingRef.current = true;
                   }}
                   onInteractionEnd={() => {
                     interactingRef.current = false;
+                    multiTouchRef.current = false;
                     // Re-project from the canonical value after ANY gesture:
                     // the library may have emitted a crop in another zoom's
                     // pixel space during the interaction.
-                    if (!media || box.width === 0) {
+                    if (!ready || !media || box.width === 0) {
                       return;
                     }
                     const current = focusRef.current;
-                    setCrop(
-                      projectCover(
-                        media,
-                        box,
-                        current ? { x: current.x, y: current.y, zoom: zoomRef.current } : null,
-                        alignment
-                      ).offset
-                    );
+                    const next = projectCover(
+                      media,
+                      box,
+                      current ? { x: current.x, y: current.y, zoom: zoomRef.current } : null,
+                      alignment
+                    ).offset;
+                    cropRef.current = next;
+                    setCrop(next);
                   }}
-                  mediaProps={{ alt }}
+                  mediaProps={{
+                    alt,
+                    onError: () => setImageStatus('error'),
+                  }}
                   cropperProps={{
                     id: 'reel-framing-cropper',
                     'aria-label': 'Framing photo. Use the arrow keys to move it.',
                     role: 'application',
                   }}
                 />
+              ) : null}
+              {imageStatus === 'error' ? (
+                <div
+                  data-testid='reel-framing-unavailable'
+                  role='alert'
+                  className='absolute inset-0 grid place-items-center bg-brand-ink/85 p-4 text-center text-white text-xs'
+                >
+                  This photo can’t be displayed, so its framing can’t be edited. Your saved framing
+                  is unchanged.
+                </div>
+              ) : null}
+              {imageStatus === 'loading' ? (
+                <div
+                  data-testid='reel-framing-loading'
+                  aria-hidden='true'
+                  className='absolute inset-0 grid place-items-center bg-brand-ink/40 text-white text-xs'
+                >
+                  Loading photo…
+                </div>
               ) : null}
               <HeroGuides shape={shape} />
             </div>
@@ -427,7 +519,8 @@ export function ReelFramingDialog({
               max={3}
               step={0.05}
               value={zoom}
-              className='h-8 min-w-0 flex-1 cursor-pointer accent-primary'
+              disabled={!ready}
+              className='h-8 min-w-0 flex-1 cursor-pointer accent-primary disabled:cursor-not-allowed disabled:opacity-50'
               onChange={(event) => applyZoom(Number(event.target.value))}
             />
             <output
@@ -459,7 +552,13 @@ export function ReelFramingDialog({
             {mode === 'inactive' ? 'keep this framing.' : 'publish changes.'}
           </p>
           <div className='flex flex-wrap items-center gap-2'>
-            <Button type='button' variant='ghost' className='min-h-10 px-2' onClick={reset}>
+            <Button
+              type='button'
+              variant='ghost'
+              className='min-h-10 px-2'
+              disabled={!ready}
+              onClick={reset}
+            >
               <RotateCcw aria-hidden='true' />
               Reset
             </Button>
@@ -467,7 +566,16 @@ export function ReelFramingDialog({
               <Button type='button' variant='outline' className='min-h-10' onClick={onCancel}>
                 Cancel
               </Button>
-              <Button type='button' className='min-h-10' onClick={() => onApply(framing)}>
+              <Button
+                type='button'
+                className='min-h-10'
+                disabled={!ready}
+                onClick={() => {
+                  if (ready) {
+                    onApply(framing);
+                  }
+                }}
+              >
                 Apply framing
               </Button>
             </div>

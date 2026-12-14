@@ -52,11 +52,32 @@ export const projectCover = (
   };
 };
 
+// One rendered pixel is the smallest movement staff can intend; anything
+// below this is the cropper's own clamp/rounding noise (for example
+// 9.625000000000028 vs 9.625), never a pan.
+export const PAN_TOLERANCE_PX = 0.5;
+
 // Turn real pan movement back into source coordinates. Only an axis the user
-// actually moved is inverted (0.5 − offset / rendered); the untouched
-// coordinate is kept, so a clamped edge or a rounded crop rectangle can never
-// rewrite the canonical focus.
-export const focusAfterPan = (previous: Point, size: Size, before: Point, after: Point): Point => ({
-  x: after.x === before.x ? previous.x : 0.5 - after.x / size.width,
-  y: after.y === before.y ? previous.y : 0.5 - after.y / size.height,
-});
+// actually moved (by more than the pixel tolerance) is inverted
+// (0.5 − offset / rendered); the untouched coordinate is kept, so a clamped
+// edge, fractional rendered size or a rounded crop rectangle can never
+// rewrite the canonical focus. A completely blocked input returns `previous`
+// unchanged, letting callers detect that nothing moved and avoid seeding a
+// custom focus from it.
+export const focusAfterPan = (
+  previous: Point,
+  size: Size,
+  before: Point,
+  after: Point,
+  tolerance: number = PAN_TOLERANCE_PX
+): Point => {
+  const movedX = Math.abs(after.x - before.x) > tolerance;
+  const movedY = Math.abs(after.y - before.y) > tolerance;
+  if (!movedX && !movedY) {
+    return previous;
+  }
+  return {
+    x: movedX ? 0.5 - after.x / size.width : previous.x,
+    y: movedY ? 0.5 - after.y / size.height : previous.y,
+  };
+};

@@ -1056,3 +1056,115 @@ describe('framing draft transitions (#383)', () => {
     );
   });
 });
+
+describe('final review: framing session protection and rotation-off previews (#383)', () => {
+  const FA: HomeReelFraming = { x: 0.9, y: 0.2, zoom: 1.25 };
+  const FB: HomeReelFraming = { x: 0.1, y: 0.7, zoom: 2 };
+  const framed = (
+    frame: seam.HomeReelDraft['frames'][number],
+    framing: HomeReelFraming | null
+  ): seam.HomeReelDraft['frames'][number] => ({ ...frame, framing });
+  const savedA: seam.HomeReelDraft = {
+    rotationEnabled: false,
+    removedReelOnlyFrameIds: [],
+    frames: [framed(galFrame(idA), FA)],
+  };
+
+  it('an open framing session defers a compatible reseed until closure', () => {
+    const savedB: seam.HomeReelDraft = {
+      ...savedA,
+      frames: [framed(galFrame(idA), FB)],
+    };
+    const session = seam.openReelFramingSession(savedA, `gallery:${idA}`);
+    // The session preserves the opening identity and value, even after the
+    // server (and the draft behind the dialog) moved on.
+    expect(session).toEqual({ rowId: `gallery:${idA}`, initial: FA });
+    expect(seam.openReelFramingSession(savedA, `gallery:${idB}`)).toBeNull();
+    expect(
+      seam.planHomeReelReseedWithFramingSession({
+        saved: savedB,
+        prevSaved: savedA,
+        draft: savedA,
+        pendingCount: 0,
+        session,
+      })
+    ).toBe('defer');
+    // Closure releases the deferred reseed.
+    expect(
+      seam.planHomeReelReseedWithFramingSession({
+        saved: savedB,
+        prevSaved: savedA,
+        draft: savedA,
+        pendingCount: 0,
+        session: null,
+      })
+    ).toBe('reseed');
+    // No server change: nothing to defer.
+    expect(
+      seam.planHomeReelReseedWithFramingSession({
+        saved: savedA,
+        prevSaved: savedA,
+        draft: savedA,
+        pendingCount: 0,
+        session,
+      })
+    ).toBe('none');
+  });
+
+  it('clears the framing target only when the row genuinely disappears', () => {
+    expect(seam.retainFramingRowId(`gallery:${idA}`, savedA)).toBe(`gallery:${idA}`);
+    // A reorder still carries the row.
+    expect(
+      seam.retainFramingRowId(`gallery:${idA}`, {
+        ...savedA,
+        frames: [galFrame(idC), savedA.frames[0] as seam.HomeReelDraft['frames'][number]],
+      })
+    ).toBe(`gallery:${idA}`);
+    expect(
+      seam.retainFramingRowId(`gallery:${idA}`, { ...savedA, frames: [galFrame(idC)] })
+    ).toBeNull();
+    expect(seam.retainFramingRowId(null, savedA)).toBeNull();
+  });
+
+  it('Rotation Off gives only the first eligible row the static-lead preview', () => {
+    const off: seam.HomeReelDraft = {
+      rotationEnabled: false,
+      removedReelOnlyFrameIds: [],
+      frames: [
+        galFrame(idA),
+        galFrame(idC),
+        { source: 'reel-only', frameId: reelOnlyId, alt: 'Studio portrait' },
+      ],
+    };
+    expect(seam.reelFramingMode(off, [publicA, publicC], `gallery:${idA}`)).toBe('static');
+    // The second eligible Gallery photo is public but not currently shown:
+    // it previews at the rotating default instead of the static lead.
+    expect(seam.reelFramingMode(off, [publicA, publicC], `gallery:${idC}`)).toBe('inactive');
+    expect(seam.reelFramingMode(off, [publicA, publicC], `reel-only:${reelOnlyId}`)).toBe(
+      'inactive'
+    );
+    // Lead by identity, not by source: a reel-only row first in the list is
+    // the static lead and the Gallery rows behind it are inactive.
+    const reelOnlyFirst: seam.HomeReelDraft = {
+      ...off,
+      frames: [
+        { source: 'reel-only', frameId: reelOnlyId, alt: 'Studio portrait' },
+        galFrame(idA),
+        galFrame(idC),
+      ],
+    };
+    expect(seam.reelFramingMode(reelOnlyFirst, [publicA, publicC], `reel-only:${reelOnlyId}`)).toBe(
+      'static'
+    );
+    expect(seam.reelFramingMode(reelOnlyFirst, [publicA, publicC], `gallery:${idA}`)).toBe(
+      'inactive'
+    );
+    // Rotation On with two or more eligible frames restores rotating for all
+    // eligible rows (the inactive reason is rotation, not publicness).
+    expect(
+      seam.reelFramingMode({ ...off, rotationEnabled: true }, [publicA, publicC], `gallery:${idC}`)
+    ).toBe('rotating');
+    // A hidden Gallery row stays inactive even as the only eligible-looking row.
+    expect(seam.reelFramingMode(off, [hiddenB], `gallery:${idB}`)).toBe('inactive');
+  });
+});

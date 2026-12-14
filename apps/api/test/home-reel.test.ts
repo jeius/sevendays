@@ -1868,6 +1868,48 @@ describe('per-photo framing through the audited Save (#383)', () => {
     expect(readdBody.frames[0]).not.toHaveProperty('framing');
   });
 
+  it('omitted framing on a retained upload keeps the newer locked value', async () => {
+    const { token } = await signUpSession(url, 'reel-framing-omit-upload@sevendays.test');
+    const stub = stubCommitBucket({ [STAGING]: jpeg(1024) });
+    const env = { MEDIA_BUCKET: stub.bucket };
+    const first = await save(
+      token,
+      {
+        rotationEnabled: false,
+        frames: [{ ...uploadFrame(STAGING, 'Retained'), framing: framingA }],
+      },
+      env
+    );
+    expect(first.status).toBe(200);
+    const uploadId = ((await first.json()) as AdminReelBody).frames[0]?.id ?? '';
+    expect(uploadId).not.toBe('');
+    // A newer tab changes the retained upload's crop to B.
+    const newer = await save(
+      token,
+      {
+        rotationEnabled: false,
+        frames: [{ ...reelOnlyFrame(uploadId, 'Retained'), framing: framingB }],
+      },
+      env
+    );
+    expect(newer.status).toBe(200);
+    // An older tab (seeded when the upload carried A) reorders and omits the
+    // framing key: the server must retain the NEWER locked value, never
+    // reset to the stale seed or to the default.
+    const older = await save(
+      token,
+      {
+        rotationEnabled: false,
+        frames: [gal(fx.photoA), reelOnlyFrame(uploadId, 'Retained')],
+      },
+      env
+    );
+    expect(older.status).toBe(200);
+    const olderBody = (await older.json()) as AdminReelBody;
+    const retained = olderBody.frames.find((frame) => frame.id === uploadId);
+    expect(retained?.framing).toEqual(framingB);
+  });
+
   it('does not publish a failed crop', async () => {
     const { token } = await signUpSession(url, 'reel-framing-failed@sevendays.test');
     const stub = stubCommitBucket({ [STAGING]: jpeg(1024) });

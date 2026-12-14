@@ -523,9 +523,12 @@ export type ReelFramingMode = 'static' | 'rotating' | 'inactive';
 /**
  * How one row would be shown on the homepage: a hidden/absent Gallery row
  * is `inactive` (never leads; preview the rotating default and say it is
- * not currently shown). Rotation Off is `static` (right center). Rotation
- * On is `rotating` only with two or more eligible frames: with exactly one
- * eligible frame that frame stays on screen, so it uses the static default.
+ * not currently shown). Rotation Off shows only the first eligible frame:
+ * that row is the `static` lead and every other eligible row is `inactive`
+ * (public but not currently shown, never mislabelled "not public").
+ * Rotation On is `rotating` only with two or more eligible frames: with
+ * exactly one eligible frame that frame stays on screen, so it uses the
+ * static default.
  */
 export function reelFramingMode(
   draft: HomeReelDraft,
@@ -548,7 +551,56 @@ export function reelFramingMode(
     return 'inactive';
   }
   if (!draft.rotationEnabled) {
-    return 'static';
+    // Lead by identity: only the first eligible row is the one on screen.
+    return firstEligibleReelPick(draft, photos) === rowId ? 'static' : 'inactive';
   }
   return draft.frames.filter(eligible).length >= 2 ? 'rotating' : 'static';
+}
+
+// --- #383 final review: protect an open framing session -------------------
+
+/** The value a dialog opened now must keep for its whole lifetime: its row
+ * identity and the framing it opened with (never a later refetch's value). */
+export type ReelFramingSession = {
+  rowId: string;
+  initial: HomeReelFraming | null;
+};
+
+export function openReelFramingSession(
+  draft: HomeReelDraft,
+  rowId: string
+): ReelFramingSession | null {
+  const frame = draft.frames.find((candidate) => homeReelFrameRowId(candidate) === rowId);
+  return frame ? { rowId, initial: frame.framing ?? null } : null;
+}
+
+/**
+ * A refetch landing while a framing dialog is open is deferred, not reseeded
+ * under it: the open session is work in flight and its Apply must be staged
+ * against the value it opened with. Closing the dialog releases the reseed on
+ * the next render.
+ */
+export function planHomeReelReseedWithFramingSession(input: {
+  saved: HomeReelDraft;
+  prevSaved: HomeReelDraft;
+  draft: HomeReelDraft;
+  pendingCount: number;
+  session: ReelFramingSession | null;
+}): 'reseed' | 'defer' | 'none' {
+  const plan = planHomeReelReseed(input);
+  return plan === 'reseed' && input.session ? 'defer' : plan;
+}
+
+/** The framing target survives a reorder but is cleared once its row is
+ * genuinely gone from the draft (so it can never reopen unexpectedly). */
+export function retainFramingRowId(
+  framingRowId: string | null,
+  draft: HomeReelDraft
+): string | null {
+  if (!framingRowId) {
+    return null;
+  }
+  return draft.frames.some((frame) => homeReelFrameRowId(frame) === framingRowId)
+    ? framingRowId
+    : null;
 }

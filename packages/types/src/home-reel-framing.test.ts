@@ -75,12 +75,52 @@ describe('projectCover (one source focus, any box)', () => {
     expect(at2xDesktop.offset.x).toBeCloseTo(-100);
     expect(at2xDesktop.offset.y).toBeCloseTo(120);
 
-    // Project phone → desktop → phone: the source value is untouched and the
-    // phone projection is identical (projection is pure).
-    const phoneOffset = projectCover(square, phone, f, center).offset;
-    projectCover(square, desktop, f, center);
-    expect(projectCover(square, phone, f, center).offset).toEqual(phoneOffset);
-    expect(f).toEqual({ x: 0.9, y: 0.2, zoom: 1 });
+    // Real inverse: project focus A and a different focus B into an
+    // unclamped box, then feed the offset delta through the pan helper. The
+    // recovered focus must be B (not merely "projection is pure").
+    const source = { width: 1000, height: 500 };
+    const box = { width: 400, height: 400 };
+    const focusA: HomeReelFraming = { x: 0.6, y: 0.4, zoom: 1.5 };
+    const focusB: HomeReelFraming = { x: 0.3, y: 0.65, zoom: 1.5 };
+    const projectedA = projectCover(source, box, focusA, center);
+    const projectedB = projectCover(source, box, focusB, center);
+    const recovered = focusAfterPan(
+      { x: focusA.x, y: focusA.y },
+      projectedA.size,
+      projectedA.offset,
+      projectedB.offset
+    );
+    expect(recovered.x).toBeCloseTo(focusB.x, 10);
+    expect(recovered.y).toBeCloseTo(focusB.y, 10);
+  });
+
+  it('ignores clamped-axis floating-point noise and blocked input', () => {
+    // 1200x800 source in a 385px-high Phone box at 1.05x: our projection's
+    // vertical limit is 9.625000000000028 while the cropper clamps to 9.625.
+    const source = { width: 1200, height: 800 };
+    const box = { width: (385 * 390) / (844 * 0.82), height: 385 };
+    const framing: HomeReelFraming = { x: 0.6, y: 0.35, zoom: 1.05 };
+    const projected = projectCover(source, box, framing, center);
+    expect(projected.offset.y).toBeCloseTo(9.625, 12);
+    const noisy = focusAfterPan(
+      { x: framing.x, y: framing.y },
+      projected.size,
+      { x: projected.offset.x, y: projected.offset.y + 2.8e-14 },
+      { x: projected.offset.x + 8, y: projected.offset.y }
+    );
+    // The untouched axis keeps its canonical value instead of drifting to
+    // 0.5 - 9.625 / size.height.
+    expect(noisy.y).toBe(framing.y);
+    expect(noisy.y).not.toBeCloseTo(0.5 - projected.offset.y / projected.size.height, 4);
+    expect(noisy.x).toBeCloseTo(0.5 - (projected.offset.x + 8) / projected.size.width, 10);
+
+    // A completely blocked input (same offset both times) returns the
+    // previous focus unchanged: callers can detect "nothing moved" and
+    // never seed a custom focus from it.
+    const blocked = focusAfterPan({ x: 0.42, y: 0.77 }, projected.size, projected.offset, {
+      ...projected.offset,
+    });
+    expect(blocked).toEqual({ x: 0.42, y: 0.77 });
   });
 
   it('keeps defaults distinct from an explicit focus', () => {

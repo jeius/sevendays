@@ -162,6 +162,11 @@ const state = {
   galleryPhotos: [GALLERY_PHOTO],
   presignDelayMs: 0,
   saveDelayMs: 0,
+  // #383 final-review controls: delayed/broken image sources and a failing
+  // background reel read, so loading, error and retry states are observable.
+  imageDelayMs: 0,
+  brokenImages: new Set(),
+  reelReadMode: 'ok',
   presigns: [],
   mediaPuts: [],
   saves: [],
@@ -304,6 +309,14 @@ const fixture = createServer((req, res) => {
           state.unexpectedWrites.push(`${req.method} ${path}`);
           return json(405, { error: 'probe fixture rejects writes' });
         }
+        if (state.brokenImages.has(path)) {
+          res.writeHead(404, { ...cors, 'content-type': 'text/plain' });
+          res.end('missing image');
+          return;
+        }
+        if (state.imageDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, state.imageDelayMs));
+        }
         const isPng = path.endsWith('.png');
         res.writeHead(200, { ...cors, 'content-type': isPng ? 'image/png' : 'image/jpeg' });
         res.end(isPng ? PNG : (state.asymmetricJpeg ?? JPEG));
@@ -338,6 +351,9 @@ const fixture = createServer((req, res) => {
       }
       if (path === '/api/v1/admin/home-reel' && req.method === 'GET') {
         recordStaffRead();
+        if (state.reelReadMode === 'fail') {
+          return json(500, { error: 'Fixture forced background read failure.' });
+        }
         return json(200, state.staffReel);
       }
       if (path === '/api/v1/admin/home-reel' && req.method === 'PUT') {
@@ -544,6 +560,16 @@ async function openFraming(page, title) {
   return trigger;
 }
 
+// Open without waiting for the cropper's crop area: it only renders after the
+// image loads, and the loading/unavailable states must be observed before that.
+async function openFramingPending(page, title) {
+  const trigger = page.getByRole('button', { name: `Adjust framing for ${title}` });
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+  await page.getByTestId('reel-framing-dialog').waitFor({ timeout: 10_000 });
+  return trigger;
+}
+
 const readCanonical = (page) =>
   page.getByTestId('reel-framing-canonical').evaluate((el) => ({
     x: el.dataset.x === '' ? null : Number(el.dataset.x),
@@ -639,6 +665,20 @@ async function dragCropper(page, dx, dy) {
   await page.mouse.move(cx, cy);
   await page.mouse.down();
   await page.mouse.move(cx + dx, cy + dy, { steps: 6 });
+  await page.mouse.up();
+  return true;
+}
+
+// A fast flick: one move then release, so a pending rAF drag update can land
+// after interaction end (the stale-callback race I5 names).
+async function dragCropperRapid(page, dx, dy) {
+  const box = await page.getByTestId('reel-framing-box').boundingBox();
+  if (!box) return false;
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx + dx, cy + dy, { steps: 1 });
   await page.mouse.up();
   return true;
 }
@@ -1309,7 +1349,87 @@ try {
   await selectSiteTab(page);
   await page.getByRole('heading', { name: 'Upload to Reel' }).waitFor({ timeout: 30_000 });
 
-  // ---- try-without-publishing -------------------------------------------
+  // ---- rotation-off lead vs inactive (I4) -------------------------------
+  // Rotation is Off: the Gallery row leads, so the second eligible row
+  // (reel-only) must preview at the rotating default and be explained as not
+  // currently shown, never as "not public".
+  await openFraming(page, 'Reel framing photo');
+  const secondEligibleCanonical = await readCanonical(page);
+  const notShownExplained = await waitForBodyText(page, 'currently shown on the homepage');
+  const calledNotPublic = (await page.getByText('This photo is not public.').count()) > 0;
+  const secondEligiblePlacement = placementMatches(await readPlacement(page));
+  await page.getByRole('button', { name: 'Cancel' }).click();
+
+  // ---- image readiness (I3) --------------------------------------------
+  const retainedPhoto = state.staffReel.frames[1];
+  const retainedUrl = retainedPhoto.photoUrl;
+  const retainedFraming = retainedPhoto.framing;
+  retainedPhoto.photoUrl = `${fixtureOrigin}/images/slow-framing.jpg`;
+  retainedPhoto.framing = { x: 0.4, y: 0.6, zoom: 1.3 };
+  state.imageDelayMs = 900;
+  await page.reload({ waitUntil: 'networkidle', timeout: 60_000 });
+  await selectSiteTab(page);
+  await page.getByRole('heading', { name: 'Upload to Reel' }).waitFor({ timeout: 30_000 });
+  await openFramingPending(page, 'Reel framing photo');
+  const loadingSeen = await page.getByTestId('reel-framing-loading').isVisible();
+  const applyDisabledLoading = await page
+    .getByRole('button', { name: 'Apply framing' })
+    .isDisabled();
+  const zoomDisabledLoading = await page.getByTestId('reel-framing-zoom').isDisabled();
+  await page
+    .getByTestId('reel-framing-loading')
+    .waitFor({ state: 'detached', timeout: 15_000 })
+    .catch(() => {});
+  const applyEnabledAfterLoad = await page
+    .getByRole('button', { name: 'Apply framing' })
+    .isEnabled();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  state.imageDelayMs = 0;
+
+  state.brokenImages.add('/images/broken-framing.jpg');
+  retainedPhoto.photoUrl = `${fixtureOrigin}/images/broken-framing.jpg`;
+  await page.reload({ waitUntil: 'networkidle', timeout: 60_000 });
+  await selectSiteTab(page);
+  await page.getByRole('heading', { name: 'Upload to Reel' }).waitFor({ timeout: 30_000 });
+  await openFramingPending(page, 'Reel framing photo');
+  const unavailableSeen = await page
+    .getByTestId('reel-framing-unavailable')
+    .waitFor({ timeout: 10_000 })
+    .then(() => true)
+    .catch(() => false);
+  const applyDisabledBroken = await page
+    .getByRole('button', { name: 'Apply framing' })
+    .isDisabled();
+  const retainedCanonical = await readCanonical(page);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await openFramingPending(page, 'Reel framing photo');
+  const retainedAfterFailure = await readCanonical(page);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  retainedPhoto.photoUrl = retainedUrl;
+  retainedPhoto.framing = retainedFraming;
+  state.brokenImages.delete('/images/broken-framing.jpg');
+  await page.reload({ waitUntil: 'networkidle', timeout: 60_000 });
+  await selectSiteTab(page);
+  await page.getByRole('heading', { name: 'Upload to Reel' }).waitFor({ timeout: 30_000 });
+  check(
+    'framing-readiness-and-rotation-off',
+    secondEligibleCanonical.mode === 'inactive' &&
+      notShownExplained &&
+      !calledNotPublic &&
+      secondEligiblePlacement.ok &&
+      loadingSeen &&
+      applyDisabledLoading &&
+      zoomDisabledLoading &&
+      applyEnabledAfterLoad &&
+      unavailableSeen &&
+      applyDisabledBroken &&
+      retainedCanonical.x === 0.4 &&
+      retainedCanonical.y === 0.6 &&
+      retainedCanonical.zoom === 1.3 &&
+      deepEq(retainedAfterFailure, retainedCanonical),
+    `secondMode=${secondEligibleCanonical.mode} notShown=${notShownExplained} calledNotPublic=${calledNotPublic} placement=${secondEligiblePlacement.detail} loading=${loadingSeen} applyOffLoading=${applyDisabledLoading} zoomOffLoading=${zoomDisabledLoading} applyOnLoaded=${applyEnabledAfterLoad} unavailable=${unavailableSeen} applyOffBroken=${applyDisabledBroken} retained=${JSON.stringify(retainedCanonical)} afterFailure=${JSON.stringify(retainedAfterFailure)}`
+  );
+
   const savesBeforeTry = state.saves.length;
   const orderBeforeArrow = await rowOrder(page);
   const trigger = await openFraming(page, 'Gallery portrait');
@@ -1408,6 +1528,8 @@ try {
   const parityBackPhone = await readCanonical(page);
   const parityBackPhonePlacement = placementMatches(await readPlacement(page));
   let switchesStable = true;
+  const savesBeforeSwitches = state.saves.length;
+  const dirtyBeforeSwitches = (await page.getByText('Unsaved changes').count()) > 0;
   for (let i = 0; i < 4; i += 1) {
     await page.getByTestId(`reel-framing-shape-${i % 2 === 0 ? 'desktop' : 'phone'}`).click();
     await page.waitForTimeout(200);
@@ -1415,8 +1537,13 @@ try {
   }
   await page.getByTestId('reel-framing-shape-phone').click();
   await page.waitForTimeout(250);
-  // Two-finger pinch must not move the canonical value: the stepped slider
-  // is the only zoom authority (the cropper refuses two-finger touches).
+  // Switch-only must never write or dirty the draft (minor 22).
+  const switchesNoPut = state.saves.length === savesBeforeSwitches;
+  const switchesNoDirty =
+    (await page.getByText('Unsaved changes').count()) > 0 === dirtyBeforeSwitches;
+  // Two-finger pinch must not move the canonical value at all: the stepped
+  // slider is the only zoom authority (the cropper refuses two-finger
+  // touches) and a pinch is suppressed for the whole gesture.
   const cdp = await context.newCDPSession(page);
   await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   const pinchBox = await page.getByTestId('reel-framing-box').boundingBox();
@@ -1434,19 +1561,37 @@ try {
     await cdp.send('Input.dispatchTouchEvent', {
       type: 'touchMove',
       touchPoints: [
-        { x: cx - 90, y: cy },
-        { x: cx + 90, y: cy },
+        { x: cx - 90, y: cy + 30 },
+        { x: cx + 90, y: cy - 10 },
       ],
     });
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   }
   await page.waitForTimeout(300);
   const afterPinch = await readCanonical(page);
-  // The invariant the finding names: pinch can never change the canonical
-  // ZOOM (the slider is the only authority). The browser may still emit a
-  // compatibility mouse drag for the touch, which only pans.
-  const pinchZoomBlocked = beforePinch.zoom === afterPinch.zoom;
+  const pinchPlacement = placementMatches(await readPlacement(page));
+  // Both focus coordinates AND zoom are unchanged by the pinch.
+  const pinchStable =
+    sameCanonical(beforePinch, afterPinch) && afterPinch.zoom === beforePinch.zoom;
   await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  // Rapid drag/release: the final accepted drag must be reconciled with the
+  // canonical value (displayed placement == what Apply would save).
+  await setZoom(page, 1.5);
+  const beforeRapid = await readCanonical(page);
+  const rapidDragged = await dragCropperRapid(page, 36, -24);
+  await page.waitForTimeout(300);
+  const afterRapid = await readCanonical(page);
+  const rapidPlacement = placementMatches(await readPlacement(page));
+  const rapidBothAxes = afterRapid.x !== beforeRapid.x && afterRapid.y !== beforeRapid.y;
+  const rapidZoomKept = afterRapid.zoom === beforeRapid.zoom;
+  const rapidReconciled =
+    rapidPlacement.ok &&
+    (await readPlacement(page).then(
+      (placement) =>
+        placement?.x === afterRapid.x &&
+        placement?.y === afterRapid.y &&
+        placement?.zoom === afterRapid.zoom
+    ));
   await page.setViewportSize({ width: 1024, height: 700 });
   await page.waitForTimeout(350);
   const parityResized = await readCanonical(page);
@@ -1532,8 +1677,15 @@ try {
       sameCanonical(parityEditedDesktop, parityBackPhone) &&
       parityBackPhonePlacement.ok &&
       switchesStable &&
-      pinchZoomBlocked &&
-      sameCanonical(afterPinch, parityResized) &&
+      switchesNoPut &&
+      switchesNoDirty &&
+      pinchStable &&
+      pinchPlacement.ok &&
+      rapidDragged &&
+      rapidBothAxes &&
+      rapidZoomKept &&
+      rapidReconciled &&
+      sameCanonical(afterRapid, parityResized) &&
       parityResizedPlacement.ok &&
       parityZoomed.x === parityResized.x &&
       parityZoomed.y === parityResized.y &&
@@ -1549,7 +1701,7 @@ try {
       leadIsNotHidden &&
       inactiveCanonical.mode === 'inactive' &&
       inactiveExplained,
-    `phone=${parityPhonePlacement.detail} desktop=${parityDesktopPlacement.detail} back=${parityBackPhonePlacement.detail} switchesStable=${switchesStable} pinchZoomBlocked=${pinchZoomBlocked}(${JSON.stringify(beforePinch)}->${JSON.stringify(afterPinch)}) resized=${parityResizedPlacement.detail} zoom=${JSON.stringify(parityZoomed)} zoomDesktop=${parityZoomedPlacement.detail} noScale=${noScale}(${JSON.stringify(motion)}) reopen=${JSON.stringify(parityReopened)} reduced=${JSON.stringify(reducedMotion)} narrow=${JSON.stringify(narrow)} hiddenEnabled=${hiddenEnabled} hiddenNotPublic=${hiddenNotPublic} leadNotHidden=${leadIsNotHidden} inactiveMode=${inactiveCanonical.mode} inactiveExplained=${inactiveExplained}`
+    `phone=${parityPhonePlacement.detail} desktop=${parityDesktopPlacement.detail} back=${parityBackPhonePlacement.detail} switchesStable=${switchesStable} switchesNoPut=${switchesNoPut} switchesNoDirty=${switchesNoDirty} pinchStable=${pinchStable}(${JSON.stringify(beforePinch)}->${JSON.stringify(afterPinch)}) pinchPlacement=${pinchPlacement.detail} rapid=${rapidDragged}/${rapidBothAxes}/${rapidZoomKept}/${rapidReconciled}(${JSON.stringify(beforeRapid)}->${JSON.stringify(afterRapid)}) rapidPlacement=${rapidPlacement.detail} resized=${parityResizedPlacement.detail} zoom=${JSON.stringify(parityZoomed)} zoomDesktop=${parityZoomedPlacement.detail} noScale=${noScale}(${JSON.stringify(motion)}) reopen=${JSON.stringify(parityReopened)} reduced=${JSON.stringify(reducedMotion)} narrow=${JSON.stringify(narrow)} hiddenEnabled=${hiddenEnabled} hiddenNotPublic=${hiddenNotPublic} leadNotHidden=${leadIsNotHidden} inactiveMode=${inactiveCanonical.mode} inactiveExplained=${inactiveExplained}`
   );
 
   // ---- apply-reorder-and-reset ------------------------------------------
@@ -1706,6 +1858,157 @@ try {
       deepEq(galleryAfterFraming.text, galleryBeforeFraming.text) &&
       state.mediaPuts.length === mediaPutsBeforeFraming + 1,
     `disabledPending=${disabledWhilePending} staged=${stagedSeen} boundEditable=${boundEditable} saveStarted=${saveStarted} disabledSaving=${disabledWhileSaving} failError=${failErrorSeen} liveUnchangedOnFail=${deepEq(liveAfterFail, liveBeforeFail)} draftRetained=${draftRetained} retryDone=${retryDone} reseeded=${retryReseeded} retriedFraming=${JSON.stringify(retriedFrame?.framing)} applied=${JSON.stringify(retryFraming)} galleryUnchanged=${deepEq(galleryAfterFraming.text, galleryBeforeFraming.text)} mediaPuts=${state.mediaPuts.length - mediaPutsBeforeFraming}`
+  );
+
+  // ---- open-session protection + seeded Save baseline (I2, C1) ----------
+  const C1_RETAINED_ID = '00000000-0000-4000-8000-0000000f2002';
+  const SEED_GALLERY = { x: 0.2, y: 0.3, zoom: 1.2 };
+  const SEED_RETAINED = { x: 0.7, y: 0.8, zoom: 1.6 };
+  const SERVER_GALLERY = { x: 0.9, y: 0.1, zoom: 2 };
+  const SERVER_RETAINED = { x: 0.1, y: 0.9, zoom: 1.4 };
+  const seedRefetchReel = async () => {
+    state.staffReel = {
+      rotationEnabled: false,
+      frames: [
+        {
+          id: GALLERY_PHOTO_ID,
+          photoUrl: `${fixtureOrigin}/images/gallery.jpg`,
+          title: 'Gallery portrait',
+          galleryPhotoId: GALLERY_PHOTO_ID,
+          isPublic: true,
+          source: 'gallery',
+          framing: { ...SEED_GALLERY },
+        },
+        {
+          id: C1_RETAINED_ID,
+          photoUrl: `${fixtureOrigin}/images/reel-framing.jpg`,
+          title: 'Reel framing photo',
+          isPublic: true,
+          source: 'reel-only',
+          framing: { ...SEED_RETAINED },
+        },
+      ],
+    };
+    state.galleryPhotos = [GALLERY_PHOTO, GALLERY_PHOTO_2];
+    state.saveMode = 'complete';
+    await page.reload({ waitUntil: 'networkidle', timeout: 60_000 });
+    await selectSiteTab(page);
+    await page.getByRole('heading', { name: 'Upload to Reel' }).waitFor({ timeout: 30_000 });
+  };
+  const triggerFocusRefetch = async () => {
+    const before = state.requestCounts['GET /api/v1/admin/home-reel'] ?? 0;
+    // React Query's focus manager listens on window 'visibilitychange' in
+    // v5 (and treats the document as visible); dispatching it forces an
+    // 'always' refetch without touching the page.
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.waitForTimeout(800);
+    return (state.requestCounts['GET /api/v1/admin/home-reel'] ?? 0) > before;
+  };
+
+  // I2: an untouched Apply while a refetch landed under the open dialog must
+  // stage nothing; closure then adopts the newer server value.
+  await seedRefetchReel();
+  const savesBeforeSession = state.saves.length;
+  await openFraming(page, 'Gallery portrait');
+  const sessionOpening = await readCanonical(page);
+  state.staffReel.frames[0].framing = { ...SERVER_GALLERY };
+  const sessionRefetched = await triggerFocusRefetch();
+  const sessionDialogHeld = (await page.getByTestId('reel-framing-dialog').count()) === 1;
+  const sessionValueHeld = sameCanonical(await readCanonical(page), sessionOpening);
+  await page.getByRole('button', { name: 'Apply framing' }).click();
+  await page.getByTestId('reel-framing-dialog').waitFor({ state: 'detached', timeout: 10_000 });
+  const unchangedApplyClean = (await page.getByText('Unsaved changes').count()) === 0;
+  await openFraming(page, 'Gallery portrait');
+  const afterClosureReseed = await readCanonical(page);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  check(
+    'framing-open-session-unchanged-apply',
+    sessionRefetched &&
+      sessionDialogHeld &&
+      sessionValueHeld &&
+      unchangedApplyClean &&
+      deepEq(framingOf(afterClosureReseed), SERVER_GALLERY) &&
+      state.saves.length === savesBeforeSession,
+    `refetched=${sessionRefetched} dialogHeld=${sessionDialogHeld} valueHeld=${sessionValueHeld} cleanAfterApply=${unchangedApplyClean} reopened=${JSON.stringify(afterClosureReseed)} saves=${state.saves.length - savesBeforeSession}`
+  );
+
+  // I2: a background read error/retry must keep the dialog and its
+  // unapplied work, not unmount it.
+  await openFraming(page, 'Gallery portrait');
+  await dragCropper(page, 30, 20);
+  const stagedBeforeError = await readCanonical(page);
+  state.reelReadMode = 'fail';
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('visibilitychange'));
+  });
+  const errorBannerSeen = await waitForBodyText(
+    page,
+    'The framing dialog keeps your unsaved work.',
+    25_000
+  );
+  const dialogSurvivesError = (await page.getByTestId('reel-framing-dialog').count()) === 1;
+  const stagedSurvivesError = sameCanonical(await readCanonical(page), stagedBeforeError);
+  state.reelReadMode = 'ok';
+  // The open modal legitimately intercepts pointer events for the card
+  // behind it; invoke the retry control directly to exercise its handler.
+  await page.getByRole('button', { name: 'Retry' }).evaluate((el) => el.click());
+  await page.waitForTimeout(1000);
+  const dialogSurvivesRetry = (await page.getByTestId('reel-framing-dialog').count()) === 1;
+  const stagedSurvivesRetry = sameCanonical(await readCanonical(page), stagedBeforeError);
+  await page.getByRole('button', { name: 'Apply framing' }).click();
+  const stagedApplied = (await page.getByText('Custom framing').count()) > 0;
+  check(
+    'framing-session-survives-error-retry',
+    errorBannerSeen &&
+      dialogSurvivesError &&
+      stagedSurvivesError &&
+      dialogSurvivesRetry &&
+      stagedSurvivesRetry &&
+      stagedApplied,
+    `banner=${errorBannerSeen} dialogError=${dialogSurvivesError} stagedError=${stagedSurvivesError} dialogRetry=${dialogSurvivesRetry} stagedRetry=${stagedSurvivesRetry} applied=${stagedApplied} staged=${JSON.stringify(stagedBeforeError)}`
+  );
+
+  // C1: with a dirty draft and a deferred refetch, Save compares framing
+  // against the SEEDED baseline, not the latest query result: an older tab's
+  // unchanged framing is omitted and the newer server crop survives, for a
+  // Gallery pick and a retained upload alike.
+  await seedRefetchReel();
+  await page.getByRole('button', { name: 'Move Gallery portrait down' }).click();
+  state.staffReel.frames[0].framing = { ...SERVER_GALLERY };
+  state.staffReel.frames[1].framing = { ...SERVER_RETAINED };
+  const c1Refetched = await triggerFocusRefetch();
+  const savesBeforeC1 = state.saves.length;
+  const c1Clicked = await clickReelSave(page);
+  const c1Saved = c1Clicked && (await waitForSavedCount(savesBeforeC1 + 1));
+  const c1Body = state.saves[savesBeforeC1]?.body;
+  const c1GalleryFrame = c1Body?.frames.find((f) => f.source === 'gallery');
+  const c1RetainedFrame = c1Body?.frames.find((f) => f.source === 'reel-only');
+  const c1OmitsGallery = Boolean(c1GalleryFrame) && !('framing' in c1GalleryFrame);
+  const c1OmitsRetained = Boolean(c1RetainedFrame) && !('framing' in c1RetainedFrame);
+  const c1Live = await staffReelSnapshot();
+  const c1LiveGallery = c1Live.frames.find((f) => f.galleryPhotoId === GALLERY_PHOTO_ID);
+  const c1LiveRetained = c1Live.frames.find((f) => f.id === C1_RETAINED_ID);
+  const c1ServerSurvived =
+    deepEq(c1LiveGallery?.framing, SERVER_GALLERY) &&
+    deepEq(c1LiveRetained?.framing, SERVER_RETAINED);
+  await openFraming(page, 'Gallery portrait');
+  const c1ReopenedGallery = await readCanonical(page);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await openFraming(page, 'Reel framing photo');
+  const c1ReopenedRetained = await readCanonical(page);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  check(
+    'framing-seeded-save-baseline',
+    c1Refetched &&
+      c1Saved &&
+      c1OmitsGallery &&
+      c1OmitsRetained &&
+      c1ServerSurvived &&
+      deepEq(framingOf(c1ReopenedGallery), SERVER_GALLERY) &&
+      deepEq(framingOf(c1ReopenedRetained), SERVER_RETAINED),
+    `refetched=${c1Refetched} saved=${c1Saved} omitGallery=${c1OmitsGallery} omitRetained=${c1OmitsRetained} serverSurvived=${c1ServerSurvived} reopenedGallery=${JSON.stringify(c1ReopenedGallery)} reopenedRetained=${JSON.stringify(c1ReopenedRetained)} body=${JSON.stringify(c1Body?.frames)}`
   );
 
   await context.close();
