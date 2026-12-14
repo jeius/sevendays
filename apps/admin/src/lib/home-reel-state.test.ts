@@ -442,6 +442,7 @@ describe('wave 2: bind / undo capture / deferred reseed decisions', () => {
         prevSaved: savedA,
         deferred: savedB,
         pendingCount: 0,
+        saved: savedB,
       })
     ).toEqual(savedB);
     // Still pending: no replay. Dirty draft: no replay. Nothing deferred: null.
@@ -451,6 +452,7 @@ describe('wave 2: bind / undo capture / deferred reseed decisions', () => {
         prevSaved: savedA,
         deferred: savedB,
         pendingCount: 1,
+        saved: savedB,
       })
     ).toBeNull();
     expect(
@@ -459,10 +461,17 @@ describe('wave 2: bind / undo capture / deferred reseed decisions', () => {
         prevSaved: savedA,
         deferred: savedB,
         pendingCount: 0,
+        saved: savedB,
       })
     ).toBeNull();
     expect(
-      seam.takeDeferredReseed({ draft: savedA, prevSaved: savedA, deferred: null, pendingCount: 0 })
+      seam.takeDeferredReseed({
+        draft: savedA,
+        prevSaved: savedA,
+        deferred: null,
+        pendingCount: 0,
+        saved: savedB,
+      })
     ).toBeNull();
     // Bound-then-removed (fixer Minor): pending already ended when the
     // upload bound, leaving the draft dirty vs baseline; removing the
@@ -478,6 +487,7 @@ describe('wave 2: bind / undo capture / deferred reseed decisions', () => {
         prevSaved: savedA,
         deferred: savedB,
         pendingCount: 0,
+        saved: savedB,
       })
     ).toBeNull();
     const unboundDraft: seam.HomeReelDraft = {
@@ -490,6 +500,7 @@ describe('wave 2: bind / undo capture / deferred reseed decisions', () => {
         prevSaved: savedA,
         deferred: savedB,
         pendingCount: 0,
+        saved: savedB,
       })
     ).toEqual(savedB);
   });
@@ -650,11 +661,13 @@ describe('targeted correction: two-tab exact-match baseline (Important)', () => 
   };
   const on: seam.HomeReelDraft = { ...off, rotationEnabled: true };
 
-  it('an exact whole-draft match against the latest save becomes clean when idle', () => {
-    // Both tabs turned On; B saved On; A refetched an exact match.
-    expect(
-      seam.planHomeReelReseed({ saved: on, prevSaved: off, draft: on, pendingCount: 0 })
-    ).not.toBe('defer');
+  it('an exact whole-draft match against the latest save returns reseed when idle', () => {
+    // Both tabs turned On; B saved On; A refetched an exact match. The
+    // decision must be exactly `reseed` (not merely anything but defer:
+    // `none` would leave the stale baseline in place).
+    expect(seam.planHomeReelReseed({ saved: on, prevSaved: off, draft: on, pendingCount: 0 })).toBe(
+      'reseed'
+    );
     // Adopting the baseline makes A clean: the same saved snapshot now
     // reports no change, so A's next Off edit stays local.
     expect(seam.planHomeReelReseed({ saved: on, prevSaved: on, draft: on, pendingCount: 0 })).toBe(
@@ -680,6 +693,7 @@ describe('targeted correction: two-tab exact-match baseline (Important)', () => 
         prevSaved: on,
         deferred: null,
         pendingCount: 0,
+        saved: on,
       })
     ).toBeNull();
     // A genuinely differing dirty draft is still deferred, never overwritten.
@@ -693,9 +707,65 @@ describe('targeted correction: two-tab exact-match baseline (Important)', () => 
     ).toBe('defer');
   });
 
+  it('replays only the latest saved snapshot: a superseded deferral cannot erase a deliberate On', () => {
+    // The card's decisions in order: render-time plan while pending, then
+    // the pending-end replay effect, then the next render.
+    // 1. A starts an upload with rotation Off; B saves On; A defers On.
+    let saved: seam.HomeReelDraft = on;
+    const prevSaved: seam.HomeReelDraft = off;
+    let deferred: seam.HomeReelDraft | null = on;
+    expect(seam.planHomeReelReseed({ saved, prevSaved, draft: off, pendingCount: 1 })).toBe(
+      'defer'
+    );
+    // 2. B saves Off again; A refetches while still pending. The latest
+    // save is back at the baseline, so there is nothing to reseed now —
+    // but the remembered On snapshot is now superseded.
+    saved = off;
+    expect(seam.planHomeReelReseed({ saved, prevSaved, draft: off, pendingCount: 1 })).toBe('none');
+    deferred = on;
+    // 3. A deliberately selects On, then abandons the last upload.
+    const draftAfterAOn = seam.applyReelDraftEdit(off, (current) =>
+      seam.setReelRotationEnabled(current, true)
+    );
+    expect(
+      seam.takeDeferredReseed({
+        draft: draftAfterAOn,
+        prevSaved,
+        deferred,
+        pendingCount: 0,
+        saved,
+      })
+    ).toBeNull();
+    // 4. The render after abandonment evaluates against the latest save:
+    // A's On must survive as dirty against Off, not be reseeded over.
+    expect(
+      seam.planHomeReelReseed({ saved, prevSaved, draft: draftAfterAOn, pendingCount: 0 })
+    ).toBe('none');
+    expect(draftAfterAOn.rotationEnabled).toBe(true);
+    expect(seam.isHomeReelDraftDirty(draftAfterAOn, saved)).toBe(true);
+    // Control: an untouched editor stays clean Off through the same steps.
+    expect(
+      seam.takeDeferredReseed({
+        draft: off,
+        prevSaved,
+        deferred,
+        pendingCount: 0,
+        saved,
+      })
+    ).toBeNull();
+    expect(seam.planHomeReelReseed({ saved, prevSaved, draft: off, pendingCount: 0 })).toBe('none');
+    expect(seam.isHomeReelDraftDirty(off, saved)).toBe(false);
+  });
+
   it('a deferred snapshot that now equals the draft is adopted, not discarded', () => {
     expect(
-      seam.takeDeferredReseed({ draft: on, prevSaved: off, deferred: on, pendingCount: 0 })
+      seam.takeDeferredReseed({
+        draft: on,
+        prevSaved: off,
+        deferred: on,
+        pendingCount: 0,
+        saved: on,
+      })
     ).toEqual(on);
   });
 
@@ -704,22 +774,46 @@ describe('targeted correction: two-tab exact-match baseline (Important)', () => 
       seam.planHomeReelReseed({ saved: on, prevSaved: off, draft: off, pendingCount: 1 })
     ).toBe('defer');
     expect(
-      seam.takeDeferredReseed({ draft: off, prevSaved: off, deferred: on, pendingCount: 0 })
+      seam.takeDeferredReseed({
+        draft: off,
+        prevSaved: off,
+        deferred: on,
+        pendingCount: 0,
+        saved: on,
+      })
     ).toEqual(on);
     const diffs: seam.HomeReelDraft = { ...off, frames: [galFrame(idA), galFrame(idB)] };
     expect(
-      seam.takeDeferredReseed({ draft: diffs, prevSaved: off, deferred: on, pendingCount: 0 })
+      seam.takeDeferredReseed({
+        draft: diffs,
+        prevSaved: off,
+        deferred: on,
+        pendingCount: 0,
+        saved: on,
+      })
     ).toBeNull();
     const boundDraft: seam.HomeReelDraft = {
       ...off,
       frames: [...off.frames, { source: 'reel-upload', stagingKey: STAGING, alt: 'Bound' }],
     };
     expect(
-      seam.takeDeferredReseed({ draft: boundDraft, prevSaved: off, deferred: on, pendingCount: 0 })
+      seam.takeDeferredReseed({
+        draft: boundDraft,
+        prevSaved: off,
+        deferred: on,
+        pendingCount: 0,
+        saved: on,
+      })
     ).toBeNull();
     const unbound: seam.HomeReelDraft = { ...off, frames: off.frames.slice() };
     expect(
-      seam.takeDeferredReseed({ draft: unbound, prevSaved: off, deferred: on, pendingCount: 0 })
+      seam.takeDeferredReseed({
+        draft: unbound,
+        prevSaved: off,
+        deferred: on,
+        pendingCount: 0,
+        saved: on,
+      })
     ).toEqual(on);
   });
 });

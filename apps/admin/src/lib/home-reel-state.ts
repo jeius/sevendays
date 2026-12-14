@@ -270,21 +270,29 @@ export function planHomeReelReseed(input: {
 
 /**
  * Replay a deferred refetch once pending uploads end: returns the
- * deferred snapshot when the draft is still clean against the (not yet
- * advanced) baseline, else null. Abandoning the last pending upload
- * therefore reseeds instead of leaving a stale clean draft that could
- * overwrite another session's Save.
+ * deferred snapshot when it is still the LATEST saved snapshot and the
+ * draft is still clean against the (not yet advanced) baseline, else
+ * null. Abandoning the last pending upload therefore reseeds instead of
+ * leaving a stale clean draft that could overwrite another session's
+ * Save — while a superseded snapshot (the latest save moved again since
+ * the deferral) can never be replayed over a deliberate local edit.
  */
 export function takeDeferredReseed(input: {
   draft: HomeReelDraft;
   prevSaved: HomeReelDraft | null;
   deferred: HomeReelDraft | null;
   pendingCount: number;
+  saved: HomeReelDraft;
 }): HomeReelDraft | null {
   if (!input.deferred || !input.prevSaved || input.pendingCount > 0) {
     return null;
   }
   if (!isHomeReelDraftDirty(input.prevSaved, input.deferred)) {
+    return null;
+  }
+  // Only the latest saved snapshot may be replayed: a deferral from an
+  // earlier save is obsolete once the server has moved again.
+  if (isHomeReelDraftDirty(input.deferred, input.saved)) {
     return null;
   }
   // Adopt the deferred snapshot when the draft already equals it (the

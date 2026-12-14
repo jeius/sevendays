@@ -268,6 +268,14 @@ export function HomeReelCard() {
         deferredSavedRef.current = null;
       } else if (plan === 'defer') {
         deferredSavedRef.current = savedDraft;
+      } else if (
+        deferredSavedRef.current &&
+        isHomeReelDraftDirty(deferredSavedRef.current, savedDraft)
+      ) {
+        // The latest save moved again since the deferral, so the
+        // remembered snapshot is superseded; only the latest saved state
+        // may ever be replayed.
+        deferredSavedRef.current = null;
       }
     }
   }
@@ -320,9 +328,9 @@ export function HomeReelCard() {
   // that was deliberately NOT advanced while pending (wave 2). Keyed to
   // draft + pending commits: bound-then-removed restores cleanliness
   // after pending already ended, which must replay too (fixer Minor).
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed to the pending-list commit; state is read through the synchronous refs
+  // biome-ignore lint/correctness/useExhaustiveDependencies: state is read through the synchronous refs
   useEffect(() => {
-    if (pendingUploads.length > 0) {
+    if (pendingUploads.length > 0 || !savedDraft) {
       return;
     }
     const deferred = takeDeferredReseed({
@@ -330,13 +338,14 @@ export function HomeReelCard() {
       prevSaved: prevSavedRef.current,
       deferred: deferredSavedRef.current,
       pendingCount: pendingUploadsRef.current.length,
+      saved: savedDraft,
     });
     if (deferred) {
       deferredSavedRef.current = null;
       applyDraft(deferred);
       advanceBaseline(deferred);
     }
-  }, [pendingUploads, draft]);
+  }, [pendingUploads, draft, savedDraft]);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
