@@ -4,7 +4,9 @@
 // checkout's landing dev server (API_URL via a fixture env file), then
 // drives Chromium through the real SSR loader over five case groups
 // (static modes, 5s rotation + manual selection, pause/resume, reduced
-// motion, read/image failure). Browser page.route() cannot intercept the
+// motion, read/image failure) plus the #382 uploaded-frame case (one
+// reel-only frame in the unchanged public shape leads statically for
+// both rotation flags). Browser page.route() cannot intercept the
 // initial SSR reel request, so the stub answers it. Main-side tooling
 // only: never part of pnpm check or the deployed smoke/visual suites
 // (ADR-0022). Every owned process is shut down in `finally`.
@@ -379,6 +381,50 @@ try {
         c.name,
         alt1 === c.alt && alt2 === c.alt && pauseCount === 0 && segmentCount === 0,
         `alt="${alt2}" controls=${pauseCount + segmentCount}, unchanged past one interval`
+      );
+    }
+
+    // Case 1b (#382): an uploaded reel-only frame arrives in the SAME
+    // public shape ({id, photoUrl, title}); its alt rides `title`. One
+    // such frame is a static lead for both rotation flags: one hero
+    // image with the supplied alt+src, no playback controls, and the
+    // page's edition links unchanged from the static baseline.
+    const pageHrefs = async (p) =>
+      [
+        ...new Set(
+          await p.locator('a[href]').evaluateAll((els) => els.map((e) => e.getAttribute('href')))
+        ),
+      ].sort();
+    scenario.status = 200;
+    scenario.body = { rotationEnabled: true, frames: [frame(1, 'Frame One')] };
+    await gotoHome(page);
+    const baselineHrefs = await pageHrefs(page);
+    const uploaded = frame(7, 'Studio portrait', 'uploaded.jpg');
+    for (const rotationEnabled of [false, true]) {
+      scenario.status = 200;
+      scenario.body = { rotationEnabled, frames: [uploaded] };
+      await gotoHome(page);
+      const heroCount = await page
+        .locator('[data-home-composition="darkroom-atelier"] section img')
+        .count();
+      const uploadedAlt = await heroImg(page).getAttribute('alt');
+      const uploadedSrc = await heroImg(page).getAttribute('src');
+      const uploadedPause = await page.getByLabel('Pause studio reel').count();
+      const uploadedSegments = await page.getByLabel(/Show studio frame/).count();
+      const uploadedHrefs = await pageHrefs(page);
+      const hrefsUnchanged = JSON.stringify(uploadedHrefs) === JSON.stringify(baselineHrefs);
+      if (!rotationEnabled) await page.waitForTimeout(5500);
+      const uploadedAltHeld = await heroImg(page).getAttribute('alt');
+      check(
+        `uploaded-frame/${rotationEnabled ? 'on' : 'off'}-single`,
+        heroCount === 1 &&
+          uploadedAlt === 'Studio portrait' &&
+          uploadedAltHeld === 'Studio portrait' &&
+          uploadedSrc === uploaded.photoUrl &&
+          uploadedPause === 0 &&
+          uploadedSegments === 0 &&
+          hrefsUnchanged,
+        `alt="${uploadedAltHeld}" src=${uploadedSrc} heroImgs=${heroCount} controls=${uploadedPause + uploadedSegments} editionLinksUnchanged=${hrefsUnchanged}`
       );
     }
 

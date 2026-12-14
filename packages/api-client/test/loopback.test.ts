@@ -1,3 +1,4 @@
+import type { SaveHomeReelInput } from '@sevendays/types';
 import { branchSchema } from '@sevendays/types';
 import { expect, it } from 'vitest';
 import { ZodError } from 'zod';
@@ -11,8 +12,10 @@ import {
   mockApiBrokenBranches,
   mockApiBrokenGallery,
   mockApiBrokenHomeReelInvalidIsPublic,
+  mockApiBrokenHomeReelBadCleanup,
   mockApiBrokenHomeReelInvalidUrl,
   mockApiBrokenHomeReelR2Key,
+  mockApiBrokenHomeReelUnconfirmedCleanup,
   mockApiBrokenTestimonials,
   mockHomeReelCapture,
 } from './mock-api.js';
@@ -363,6 +366,11 @@ const homeReelPublicPayload = {
       photoUrl: 'https://pub-test.r2.dev/gallery/aaaaaaaa-0000-4000-8000-000000000012.jpg',
       title: 'Golden hour at the amphitheater',
     },
+    {
+      id: 'a0000000-0000-4000-8000-000000000014',
+      photoUrl: 'https://pub-test.r2.dev/home-reel/b0000000-0000-4000-8000-000000000014.jpg',
+      title: 'Studio portrait',
+    },
   ],
 };
 const homeReelStaffPayload = {
@@ -374,6 +382,7 @@ const homeReelStaffPayload = {
       title: 'Golden hour at the amphitheater',
       galleryPhotoId: 'a0000000-0000-4000-8000-000000000010',
       isPublic: true,
+      source: 'gallery',
     },
     {
       id: 'a0000000-0000-4000-8000-000000000013',
@@ -381,6 +390,14 @@ const homeReelStaffPayload = {
       title: null,
       galleryPhotoId: 'a0000000-0000-4000-8000-000000000011',
       isPublic: false,
+      source: 'gallery',
+    },
+    {
+      id: 'a0000000-0000-4000-8000-000000000014',
+      photoUrl: 'https://pub-test.r2.dev/home-reel/b0000000-0000-4000-8000-000000000014.jpg',
+      title: 'Studio portrait',
+      source: 'reel-only',
+      isPublic: true,
     },
   ],
 };
@@ -396,43 +413,102 @@ it('admin.homeReel.get parses the staff payload incl. the retained ineligible pi
   expect(await client.admin.homeReel.get()).toEqual(homeReelStaffPayload);
 });
 
-it('admin.homeReel.update round-trips a set body through the parse gate', async () => {
+it('preserves RPC source identity: mixed frames round-trip, both cleanup outcomes parse, a malformed cleanup result fails parsing', async () => {
   const client = clientFor(mockApi);
-  const saved = await client.admin.homeReel.update({
+  const rawPutBody: SaveHomeReelInput = {
     rotationEnabled: false,
-    galleryPhotoIds: ['a0000000-0000-4000-8000-000000000010'],
-  });
+    frames: [
+      { source: 'gallery', galleryPhotoId: 'a0000000-0000-4000-8000-000000000010' },
+      {
+        source: 'reel-upload',
+        stagingKey: 'tmp/00000000-0000-4000-8000-000000000777.jpg',
+        alt: '  Second portrait  ',
+      },
+    ],
+    removedReelOnlyFrameIds: [],
+  };
+  const saved = await client.admin.homeReel.update(rawPutBody);
   expect(saved).toEqual({
     rotationEnabled: false,
-    frames: [homeReelStaffPayload.frames[0]],
+    frames: [
+      homeReelStaffPayload.frames[0],
+      {
+        id: 'a0000000-0000-4000-8000-000000000020',
+        photoUrl: 'https://pub-test.r2.dev/home-reel/00000000-0000-4000-8000-000000000777.jpg',
+        title: 'Second portrait',
+        source: 'reel-only',
+        isPublic: true,
+      },
+    ],
+    photoCleanup: 'complete',
   });
-  expect(JSON.parse(mockHomeReelCapture.lastRawBody ?? '{}')).toEqual({
+  expect(JSON.parse(mockHomeReelCapture.lastRawBody ?? '{}')).toEqual(rawPutBody);
+  // The mock's public GET now answers the two saved public frames.
+  expect(await client.homeReel.get()).toEqual({
     rotationEnabled: false,
-    galleryPhotoIds: ['a0000000-0000-4000-8000-000000000010'],
+    frames: [
+      homeReelPublicPayload.frames[0],
+      {
+        id: 'a0000000-0000-4000-8000-000000000020',
+        photoUrl: 'https://pub-test.r2.dev/home-reel/00000000-0000-4000-8000-000000000777.jpg',
+        title: 'Second portrait',
+      },
+    ],
   });
-  // The mock's public GET now answers the saved single public lead.
-  expect(await client.homeReel.get()).toEqual(homeReelPublicPayload);
+  // The unconfirmed cleanup outcome parses through the same gate.
+  const unconfirmed = await clientFor(
+    mockApiBrokenHomeReelUnconfirmedCleanup
+  ).admin.homeReel.update({
+    rotationEnabled: false,
+    frames: [{ source: 'gallery', galleryPhotoId: 'a0000000-0000-4000-8000-000000000010' }],
+    removedReelOnlyFrameIds: [],
+  });
+  expect(unconfirmed.photoCleanup).toBe('unconfirmed');
+  expect(unconfirmed.frames).toEqual([homeReelStaffPayload.frames[0]]);
+  // A malformed cleanup result fails parsing.
+  await expect(
+    clientFor(mockApiBrokenHomeReelBadCleanup).admin.homeReel.update({
+      rotationEnabled: false,
+      frames: [{ source: 'gallery', galleryPhotoId: 'a0000000-0000-4000-8000-000000000010' }],
+      removedReelOnlyFrameIds: [],
+    })
+  ).rejects.toBeInstanceOf(ZodError);
 });
 
 it('admin.homeReel.update clears with the exact clear JSON and returns the empty reel', async () => {
   const client = clientFor(mockApi);
   expect(
-    await client.admin.homeReel.update({ rotationEnabled: false, galleryPhotoIds: [] })
-  ).toEqual(homeReelEmpty);
-  expect(mockHomeReelCapture.lastRawBody).toBe('{"rotationEnabled":false,"galleryPhotoIds":[]}');
+    await client.admin.homeReel.update({
+      rotationEnabled: false,
+      frames: [],
+      removedReelOnlyFrameIds: [],
+    })
+  ).toEqual({
+    ...homeReelEmpty,
+    photoCleanup: 'complete',
+  });
+  expect(mockHomeReelCapture.lastRawBody).toBe(
+    '{"rotationEnabled":false,"frames":[],"removedReelOnlyFrameIds":[]}'
+  );
   expect(await client.homeReel.get()).toEqual(homeReelEmpty);
 });
 
 it('admin.homeReel.update surfaces a staff 400 as the ApiClientError envelope', async () => {
   const client = clientFor(mockApi);
   const err = await client.admin.homeReel
-    .update({ rotationEnabled: true, galleryPhotoIds: ['f0000000-0000-4000-8000-000000000000'] })
+    .update({
+      rotationEnabled: true,
+      frames: [{ source: 'gallery', galleryPhotoId: 'f0000000-0000-4000-8000-000000000000' }],
+      removedReelOnlyFrameIds: [],
+    })
     .catch((e) => e);
   expect(err).toBeInstanceOf(ApiClientError);
   expect((err as ApiClientError).status).toBe(400);
   expect((err as ApiClientError).details).toEqual({
     error: 'Choose a public Gallery photo.',
-    details: [{ path: ['galleryPhotoIds', '0'], message: 'Choose a public Gallery photo.' }],
+    details: [
+      { path: ['frames', '0', 'galleryPhotoId'], message: 'Choose a public Gallery photo.' },
+    ],
   });
 });
 
@@ -441,7 +517,8 @@ it('admin.homeReel.update rejects an invalid toggle as the ApiClientError envelo
   const err = await client.admin.homeReel
     .update({
       rotationEnabled: 'yes' as unknown as boolean,
-      galleryPhotoIds: ['a0000000-0000-4000-8000-000000000010'],
+      frames: [{ source: 'gallery', galleryPhotoId: 'a0000000-0000-4000-8000-000000000010' }],
+      removedReelOnlyFrameIds: [],
     })
     .catch((e) => e);
   expect(err).toBeInstanceOf(ApiClientError);
@@ -463,7 +540,8 @@ it('staff homeReel malformed 200s reject with ZodError (invalid URL, invalid isP
   await expect(
     invalidUrl.admin.homeReel.update({
       rotationEnabled: false,
-      galleryPhotoIds: ['a0000000-0000-4000-8000-000000000010'],
+      frames: [{ source: 'gallery', galleryPhotoId: 'a0000000-0000-4000-8000-000000000010' }],
+      removedReelOnlyFrameIds: [],
     })
   ).rejects.toBeInstanceOf(ZodError);
   const invalidIsPublic = clientFor(mockApiBrokenHomeReelInvalidIsPublic);
@@ -471,7 +549,8 @@ it('staff homeReel malformed 200s reject with ZodError (invalid URL, invalid isP
   await expect(
     invalidIsPublic.admin.homeReel.update({
       rotationEnabled: false,
-      galleryPhotoIds: ['a0000000-0000-4000-8000-000000000010'],
+      frames: [{ source: 'gallery', galleryPhotoId: 'a0000000-0000-4000-8000-000000000010' }],
+      removedReelOnlyFrameIds: [],
     })
   ).rejects.toBeInstanceOf(ZodError);
 });

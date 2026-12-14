@@ -45,13 +45,23 @@ export type CoverUploadStatus =
  *
  * The `previewUrl` object URL is revoked by the CALLER, the editor
  * revokes on replace/unmount.
+ *
+ * `#382 review:` an optional `AbortSignal` cancels the presign wait and
+ * the XHR PUT (the editor abandons an in-flight upload with it); an
+ * abort surfaces through the same `failed` status + rejection the XHR
+ * abort path already used, and late progress/load callbacks are ignored.
  */
 export async function uploadCover(
   file: File,
   presign: (req: MediaPresignRequest) => Promise<MediaPresignResponse>,
   onStatus: (status: CoverUploadStatus) => void,
-  purpose: MediaPurpose = 'package-cover'
+  purpose: MediaPurpose = 'package-cover',
+  signal?: AbortSignal
 ): Promise<void> {
+  if (signal?.aborted) {
+    onStatus({ phase: 'failed', message: 'Upload canceled.' });
+    return;
+  }
   // (1) Courtesy pre-checks, before any network call. The commit is the
   // real gate, these are never trusted server-side (#136). #246: allowed
   // types are per-purpose, the site-logo purpose also accepts PNG (owner
@@ -83,6 +93,10 @@ export async function uploadCover(
         ? { purpose, contentType: file.type as 'image/jpeg' | 'image/png' }
         : { purpose, contentType: 'image/jpeg' };
     const presigned = await presign(presignRequest);
+    if (signal?.aborted) {
+      onStatus({ phase: 'failed', message: 'Upload canceled.' });
+      return;
+    }
     stagingKey = presigned.key;
     uploadUrl = presigned.uploadUrl;
   } catch (error) {
@@ -97,12 +111,22 @@ export async function uploadCover(
   // no upload progress, so the XHR ruling stands.
   await new Promise<void>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    let aborted = false;
+    const onAbortSignal = () => {
+      aborted = true;
+      xhr.abort();
+    };
+    signal?.addEventListener('abort', onAbortSignal, { once: true });
+    const detach = () => signal?.removeEventListener('abort', onAbortSignal);
     xhr.open('PUT', uploadUrl);
     xhr.setRequestHeader('Content-Type', file.type);
     xhr.upload.onprogress = (event) => {
+      if (aborted) return;
       onStatus({ phase: 'uploading', sent: event.loaded, total: event.total });
     };
     xhr.onload = () => {
+      detach();
+      if (aborted) return;
       if (xhr.status >= 200 && xhr.status < 300) {
         // (4) Bound, the staging key rides the NEXT atomic save; the
         // object URL is the caller's to revoke (replace/unmount).
@@ -118,10 +142,13 @@ export async function uploadCover(
       }
     };
     xhr.onerror = () => {
+      detach();
+      if (aborted) return;
       onStatus({ phase: 'failed', message: 'Upload failed: network error.' });
       reject(new Error('Upload failed: network error.'));
     };
     xhr.onabort = () => {
+      detach();
       onStatus({ phase: 'failed', message: 'Upload canceled.' });
       reject(new Error('Upload canceled.'));
     };

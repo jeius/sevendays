@@ -17,7 +17,7 @@ import type { RequestLogger, RootEnv } from './logger.js';
 
 export type AdminMutationEntity = AuditEntity; // #185 canonicalized the list in packages/types, the ephemeral events and the durable rows share one vocabulary.
 
-export type MediaFailureOp = 'presign' | 'commit' | 'thumbnail';
+export type MediaFailureOp = 'presign' | 'commit' | 'thumbnail' | 'retire';
 
 export type EmailPhase = 'attempt' | 'sent' | 'failed';
 

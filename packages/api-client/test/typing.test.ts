@@ -1,6 +1,7 @@
 import type {
   AddonService,
   AdminHomeReel,
+  AdminHomeReelSaveResult,
   AppointmentWithAddons,
   BranchRead,
   HomeReel,
@@ -37,7 +38,9 @@ it('create input is the RPC-inferred zod input shape', () => {
 it('home reel wrapper returns come from the shared schemas (#380)', () => {
   expectTypeOf(client.homeReel.get).returns.toEqualTypeOf<Promise<HomeReel>>();
   expectTypeOf(client.admin.homeReel.get).returns.toEqualTypeOf<Promise<AdminHomeReel>>();
-  expectTypeOf(client.admin.homeReel.update).returns.toEqualTypeOf<Promise<AdminHomeReel>>();
+  expectTypeOf(client.admin.homeReel.update).returns.toEqualTypeOf<
+    Promise<AdminHomeReelSaveResult>
+  >();
 });
 
 it('delete wrappers resolve void with the param-id args (the 204 seam)', () => {

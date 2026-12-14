@@ -45,6 +45,20 @@ describe('resolveHomeReel (#381 slice 2: ordered reel)', () => {
     });
   });
 
+  it('single uploaded reel-only frame resolves statically to itself for both flags (#382)', () => {
+    const photo = {
+      id: '00000000-0000-4000-8000-000000000382',
+      photoUrl: 'https://pub-test.r2.dev/home-reel/000000000382.jpg',
+      title: 'Studio portrait',
+    };
+    const expected = {
+      mode: 'static',
+      lead: { id: photo.id, src: photo.photoUrl, alt: 'Studio portrait' },
+    } as const;
+    expect(resolveHomeReel({ rotationEnabled: false, frames: [photo] }, hero)).toEqual(expected);
+    expect(resolveHomeReel({ rotationEnabled: true, frames: [photo] }, hero)).toEqual(expected);
+  });
+
   it('Off with multiple eligible frames resolves statically to the first frame', () => {
     const first = frame({ title: 'First chosen' });
     const second = frame({ title: 'Second chosen' });
