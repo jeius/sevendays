@@ -127,6 +127,13 @@
       "when": 1797133258278,
       "tag": "0017_home_reel_rotation",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797150198174,
+      "tag": "0018_home_reel_upload",
+      "breakpoints": true
     }
   ]
 }

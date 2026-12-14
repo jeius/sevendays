@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, integer, pgTable, unique, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, integer, pgTable, text, unique, uuid } from 'drizzle-orm/pg-core';
 import { galleryPhotos } from './gallery-photos.js';
 
 // The homepage reel rotation singleton (#381): its own reel-owned settings
@@ -16,26 +16,40 @@ export const homeReelSettings = pgTable(
   (table) => [check('home_reel_settings_singleton', sql`${table.id} = 1`)]
 );
 
-// The homepage reel collection (#380): its own ordered table of up to five
-// slots referencing Gallery Photos. This is NOT folded into Site settings.
-// Starts EMPTY on both editions (no seed, no rotation-setting row): an
-// absent row per position is simply an unoccupied slot. galleryPhotoId is
-// unique (a photo occupies at most one slot) and cascades on Gallery
-// delete (a permanently deleted pick leaves the saved list); visibility
-// loss (deactivation / uncategorized) keeps the row, it only drops out of
-// the public read.
+// The homepage reel collection (#380, reel-only uploads #382): its own
+// ordered table of up to five slots. A slot holds EITHER a Gallery Photo
+// pick OR a reel-owned upload (its immutable `home-reel/…` key plus the
+// staff alt); the check below requires exactly one complete source. This
+// is NOT folded into Site settings. Starts EMPTY on both editions (no
+// seed, no rotation-setting row): an absent row per position is simply an
+// unoccupied slot. galleryPhotoId is unique among non-null values (a
+// photo occupies at most one slot; Postgres unique indexes pass nulls)
+// and cascades on Gallery delete (a permanently deleted pick leaves the
+// saved list); visibility loss (deactivation / uncategorized) keeps the
+// row, it only drops out of the public read. reelPhotoKey is unique (no
+// two slots share one promoted object) and a retained reel-only frame
+// keeps its id and key across Saves; only a Save that drops the frame
+// retires the key. Existing Gallery rows carry both reel fields null and
+// are preserved by the #382 migration untouched.
 export const homeReelFrames = pgTable(
   'home_reel_frames',
   {
     id: uuid('id').primaryKey().defaultRandom(),
     position: integer('position').notNull(),
-    galleryPhotoId: uuid('gallery_photo_id')
-      .notNull()
-      .references(() => galleryPhotos.id, { onDelete: 'cascade' }),
+    galleryPhotoId: uuid('gallery_photo_id').references(() => galleryPhotos.id, {
+      onDelete: 'cascade',
+    }),
+    reelPhotoKey: text('reel_photo_key'),
+    reelPhotoAlt: text('reel_photo_alt'),
   },
   (table) => [
     unique('home_reel_frames_position_unique').on(table.position),
     unique('home_reel_frames_gallery_photo_unique').on(table.galleryPhotoId),
+    unique('home_reel_frames_reel_photo_key_unique').on(table.reelPhotoKey),
     check('home_reel_frames_position_range', sql`${table.position} between 1 and 5`),
+    check(
+      'home_reel_frames_source_shape',
+      sql`(${table.galleryPhotoId} is not null and ${table.reelPhotoKey} is null and ${table.reelPhotoAlt} is null) or (${table.galleryPhotoId} is null and ${table.reelPhotoKey} is not null and ${table.reelPhotoAlt} is not null and btrim(${table.reelPhotoAlt}) <> '')`
+    ),
   ]
 );

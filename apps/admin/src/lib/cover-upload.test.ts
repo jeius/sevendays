@@ -26,6 +26,9 @@ class FakeXhr {
     this.headers.push([k, v]);
   }
   send() {}
+  abort() {
+    this.onabort?.();
+  }
 }
 
 beforeEach(() => {
@@ -201,5 +204,34 @@ describe('uploadCover', () => {
     xhr.onabort?.();
     await expect(promise).rejects.toThrow('Upload canceled.');
     expect(seen.at(-1)).toMatchObject({ phase: 'failed', message: 'Upload canceled.' });
+  });
+});
+
+describe('uploadCover AbortSignal (#382 review)', () => {
+  it('an already-aborted signal fails before presign', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const seen: CoverUploadStatus[] = [];
+    const presign = vi.fn(() => Promise.resolve({ key: 'tmp/k.jpg', uploadUrl: 'https://r2/put' }));
+    await uploadCover(JPEG, presign, (st) => seen.push(st), 'package-cover', controller.signal);
+    expect(presign).not.toHaveBeenCalled();
+    expect(seen).toEqual([{ phase: 'failed', message: 'Upload canceled.' }]);
+  });
+
+  it('aborting mid-PUT rejects canceled and never binds', async () => {
+    const controller = new AbortController();
+    const seen: CoverUploadStatus[] = [];
+    const promise = uploadCover(
+      JPEG,
+      () => Promise.resolve({ key: 'tmp/k.jpg', uploadUrl: 'https://r2/put' }),
+      (st) => seen.push(st),
+      'package-cover',
+      controller.signal
+    );
+    await vi.waitFor(() => expect(FakeXhr.last).toBeDefined());
+    controller.abort();
+    await expect(promise).rejects.toThrow('Upload canceled.');
+    expect(seen.at(-1)).toEqual({ phase: 'failed', message: 'Upload canceled.' });
+    expect(seen.some((st) => st.phase === 'bound')).toBe(false);
   });
 });

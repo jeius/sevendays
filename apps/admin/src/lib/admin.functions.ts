@@ -9,7 +9,7 @@ import { startSpan } from '@sentry/tanstackstart-react';
 import { ApiClientError } from '@sevendays/api-client';
 import type {
   AddonService,
-  AdminHomeReel,
+  AdminHomeReelSaveResult,
   Attire,
   BranchRead,
   GalleryCategory,
@@ -318,9 +318,9 @@ export const saveAdminSiteSettings = createServerFn({
     });
   });
 
-// #380: the Home Reel staff read + its INDEPENDENT Save (the slice-1
-// set-or-clear lead). Same result envelope as the Site settings save; the
-// card owns its query/draft and neither Save touches the other.
+// #380: the Home Reel staff read + its INDEPENDENT Save. The Save result
+// carries the post-commit cleanup verdict (#382) through the same success
+// branch; the card owns its query/draft and neither Save touches the other.
 export const fetchAdminHomeReel = createServerFn({ method: 'GET' }).handler(async () => {
   return startSpan({ name: 'GET /api/v1/admin/home-reel' }, async () => {
     return getSessionScopedApiClient(getRequestHeaders().get('cookie')).admin.homeReel.get();
@@ -334,7 +334,7 @@ export const saveAdminHomeReel = createServerFn({
   strict: { output: false },
 })
   .validator(saveHomeReelSchema)
-  .handler(async ({ data }): Promise<AdminMutationResult<AdminHomeReel>> => {
+  .handler(async ({ data }): Promise<AdminMutationResult<AdminHomeReelSaveResult>> => {
     return startSpan({ name: 'PUT /api/v1/admin/home-reel' }, async () => {
       const client = getSessionScopedApiClient(getRequestHeaders().get('cookie'));
       try {

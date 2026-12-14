@@ -1,0 +1,5 @@
+ALTER TABLE "home_reel_frames" ALTER COLUMN "gallery_photo_id" DROP NOT NULL;--> statement-breakpoint
+ALTER TABLE "home_reel_frames" ADD COLUMN "reel_photo_key" text;--> statement-breakpoint
+ALTER TABLE "home_reel_frames" ADD COLUMN "reel_photo_alt" text;--> statement-breakpoint
+ALTER TABLE "home_reel_frames" ADD CONSTRAINT "home_reel_frames_reel_photo_key_unique" UNIQUE("reel_photo_key");--> statement-breakpoint
+ALTER TABLE "home_reel_frames" ADD CONSTRAINT "home_reel_frames_source_shape" CHECK (("home_reel_frames"."gallery_photo_id" is not null and "home_reel_frames"."reel_photo_key" is null and "home_reel_frames"."reel_photo_alt" is null) or ("home_reel_frames"."gallery_photo_id" is null and "home_reel_frames"."reel_photo_key" is not null and "home_reel_frames"."reel_photo_alt" is not null and btrim("home_reel_frames"."reel_photo_alt") <> ''));

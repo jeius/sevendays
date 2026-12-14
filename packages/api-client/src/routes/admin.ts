@@ -8,6 +8,7 @@ import type {
   AcceptTestimonialSubmissionInput,
   AddonService,
   AdminHomeReel,
+  AdminHomeReelSaveResult,
   Attire,
   BranchRead,
   GalleryCategory,
@@ -24,6 +25,7 @@ import type {
 } from '@sevendays/types';
 import {
   addonServiceSchema,
+  adminHomeReelSaveResultSchema,
   adminHomeReelSchema,
   attireSchema,
   branchReadSchema,
@@ -599,10 +601,10 @@ export function adminHomeReel(raw: RpcClient) {
       const res = await raw.api.v1.admin['home-reel'].$get();
       return unwrap(res, adminHomeReelSchema);
     },
-    /** PUT /api/v1/admin/home-reel, the slice-1 Save ([] clears, [galleryPhotoId] sets/replaces); the refreshed staff read. */
-    async update(json: SaveHomeReelInput): Promise<AdminHomeReel> {
+    /** PUT /api/v1/admin/home-reel, the mixed Save (#382): the refreshed staff read plus the post-commit cleanup verdict (`photoCleanup`). */
+    async update(json: SaveHomeReelInput): Promise<AdminHomeReelSaveResult> {
       const res = await raw.api.v1.admin['home-reel'].$put({ json });
-      return unwrap(res, adminHomeReelSchema);
+      return unwrap(res, adminHomeReelSaveResultSchema);
     },
   };
 }

@@ -64,7 +64,7 @@ describe('the anonymous 401 envelope on every admin router', () => {
       {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
-        body: '{"galleryPhotoIds": "nope"}',
+        body: '{"frames": "nope"}',
       },
       testEnv(url)
     );

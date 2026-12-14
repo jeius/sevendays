@@ -1,23 +1,54 @@
-import type { AdminHomeReel, GalleryPhoto, SaveHomeReelInput } from '@sevendays/types';
+import type {
+  AdminHomeReel,
+  GalleryPhoto,
+  HomeReelSaveFrame,
+  SaveHomeReelInput,
+} from '@sevendays/types';
 import { isGalleryPhotoPublic } from '@sevendays/types';
+import type { CoverUploadStatus } from './cover-upload';
 
-// The Home Reel editor seam (#381 slice 2): the ordered draft behind the
-// card. The draft IS the Save payload (toggle + 0–5 ordered Gallery ids);
-// hidden retained picks keep their slots in the draft exactly as saved.
+// The Home Reel editor seam (#381 slice 2, mixed uploads #382): the draft
+// behind the card IS the Save payload (toggle + 0–5 ordered frames of any
+// source). Hidden retained Gallery picks keep their slots in the draft
+// exactly as saved; reel-only frames ride by id with an editable alt;
+// a fresh reel-upload rides by staging key. Transient upload state (the
+// file, its preview, presign/upload progress) never enters this shape.
 
 export type HomeReelDraft = SaveHomeReelInput;
 
+/** The stable, source-prefixed editor row id for one draft frame: the
+ * dnd-kit identity and the reorder currency. The prefix keeps the three
+ * source namespaces from ever colliding in one list. */
+export function homeReelFrameRowId(frame: HomeReelSaveFrame): string {
+  switch (frame.source) {
+    case 'gallery':
+      return `gallery:${frame.galleryPhotoId}`;
+    case 'reel-upload':
+      return `reel-upload:${frame.stagingKey}`;
+    case 'reel-only':
+      return `reel-only:${frame.frameId}`;
+  }
+}
+
 /** `#381 seam: read → draft`. Frames in read order (= position order),
- * hidden middle picks included; the saved toggle rides along. */
+ * hidden middle picks included; the saved toggle rides along. A saved
+ * reel-only frame's id/title map to `frameId`/`alt`. */
 export function draftFromReel(reel: AdminHomeReel): HomeReelDraft {
   return {
     rotationEnabled: reel.rotationEnabled,
-    galleryPhotoIds: reel.frames.map((frame) => frame.galleryPhotoId),
+    removedReelOnlyFrameIds: [],
+    frames: reel.frames.map(
+      (frame): HomeReelSaveFrame =>
+        frame.source === 'gallery'
+          ? { source: 'gallery', galleryPhotoId: frame.galleryPhotoId }
+          : { source: 'reel-only', frameId: frame.id, alt: frame.title }
+    ),
   };
 }
 
 /** `#381 seam: local reorder by row identity` (the package-editor law):
- * arrayMove over the draft ids, immutable; unknown or equal ids no-op. */
+ * moves the frame named by either source-prefixed row id onto the other,
+ * immutable; unknown or equal ids no-op. */
 export function reorderHomeReelDraft(
   draft: HomeReelDraft,
   activeId: string,
@@ -26,43 +57,362 @@ export function reorderHomeReelDraft(
   if (activeId === overId) {
     return draft;
   }
-  const from = draft.galleryPhotoIds.indexOf(activeId);
-  const to = draft.galleryPhotoIds.indexOf(overId);
+  const from = draft.frames.findIndex((frame) => homeReelFrameRowId(frame) === activeId);
+  const to = draft.frames.findIndex((frame) => homeReelFrameRowId(frame) === overId);
   if (from < 0 || to < 0) {
     return draft;
   }
-  const galleryPhotoIds = [...draft.galleryPhotoIds];
-  const [moved] = galleryPhotoIds.splice(from, 1);
-  galleryPhotoIds.splice(to, 0, moved as string);
-  return { ...draft, galleryPhotoIds };
+  const frames = [...draft.frames];
+  const [moved] = frames.splice(from, 1);
+  frames.splice(to, 0, moved as HomeReelSaveFrame);
+  return { ...draft, frames };
 }
 
-/** `#381 seam: draft vs saved`. Toggle-only and order-only edits are dirty;
- * an equal snapshot is clean. */
+function frameEquals(a: HomeReelSaveFrame, b: HomeReelSaveFrame): boolean {
+  if (a.source !== b.source) {
+    return false;
+  }
+  switch (a.source) {
+    case 'gallery':
+      return b.source === 'gallery' && a.galleryPhotoId === b.galleryPhotoId;
+    case 'reel-upload':
+      return b.source === 'reel-upload' && a.stagingKey === b.stagingKey && a.alt === b.alt;
+    case 'reel-only':
+      return b.source === 'reel-only' && a.frameId === b.frameId && a.alt === b.alt;
+  }
+}
+
+/** `#381 seam: draft vs saved`. Toggle-only, order-only, membership,
+ * alt-only and removal-acknowledgement edits are dirty; an equal
+ * snapshot is clean. */
 export function isHomeReelDraftDirty(draft: HomeReelDraft, saved: HomeReelDraft): boolean {
   if (draft.rotationEnabled !== saved.rotationEnabled) {
     return true;
   }
-  if (draft.galleryPhotoIds.length !== saved.galleryPhotoIds.length) {
+  if (draft.frames.length !== saved.frames.length) {
     return true;
   }
-  return draft.galleryPhotoIds.some((id, index) => id !== saved.galleryPhotoIds[index]);
+  if (draft.removedReelOnlyFrameIds.length !== saved.removedReelOnlyFrameIds.length) {
+    return true;
+  }
+  if (
+    draft.removedReelOnlyFrameIds.some((id, index) => id !== saved.removedReelOnlyFrameIds[index])
+  ) {
+    return true;
+  }
+  return draft.frames.some((frame, index) => {
+    const other = saved.frames[index];
+    return other === undefined || !frameEquals(frame, other);
+  });
 }
 
-/** `#381 seam: the Lead`: the first draft id whose Gallery photo is
- * currently public (the shared Gallery predicate). Hidden/absent ids are
- * skipped, never the Lead; null when none are eligible. The API remains
- * the final eligibility authority at Save. */
+/** `#382 seam: the Lead`: the editor row id of the first draft frame that
+ * would lead: a Gallery frame only while its photo is currently public
+ * (the shared Gallery predicate; a hidden/absent Gallery row never
+ * leads), a reel-only or reel-upload frame always (it publishes exactly
+ * as saved). Null when none are eligible. The API remains the final
+ * eligibility authority at Save. */
 export function firstEligibleReelPick(
   draft: HomeReelDraft,
   photos: readonly Pick<GalleryPhoto, 'id' | 'isActive' | 'categoryId'>[]
 ): string | null {
   const byId = new Map(photos.map((photo) => [photo.id, photo]));
-  for (const id of draft.galleryPhotoIds) {
-    const photo = byId.get(id);
+  for (const frame of draft.frames) {
+    if (frame.source !== 'gallery') {
+      return homeReelFrameRowId(frame);
+    }
+    const photo = byId.get(frame.galleryPhotoId);
     if (photo && isGalleryPhotoPublic(photo)) {
-      return id;
+      return homeReelFrameRowId(frame);
     }
   }
   return null;
+}
+
+/** The shared five-slot cap (the card's MAX_FRAMES law, at the state seam). */
+export const HOME_REEL_MAX_FRAMES = 5;
+
+/**
+ * Wave 2 Important 1: bind a completed upload into the draft as ONE
+ * transition. Returns the next draft with the frame appended, or null
+ * when the draft is already at cap, the caller keeps the pending row
+ * visible as a recoverable overflow instead of ever silently dropping
+ * a successful upload. Pure: the input draft is never mutated.
+ */
+export function appendReelUploadFrame(
+  draft: HomeReelDraft,
+  frame: Extract<HomeReelSaveFrame, { source: 'reel-upload' }>
+): HomeReelDraft | null {
+  if (draft.frames.length >= HOME_REEL_MAX_FRAMES) {
+    return null;
+  }
+  return { ...draft, frames: [...draft.frames, frame] };
+}
+
+/** What Undo needs to restore a removed published reel-only row exactly:
+ * the full draft frame (edited alt included), its draft neighbours, and
+ * its index IN THE DRAFT at removal time (wave 2 Important 2). */
+export type RemovedReelFrameInfo = {
+  frame: Extract<HomeReelSaveFrame, { source: 'reel-only' }>;
+  prevRowId: string | null;
+  nextRowId: string | null;
+  draftIndex: number;
+};
+
+/**
+ * Capture + remove one published reel-only frame from the draft in one
+ * transition: returns the draft without the frame and with its id
+ * acknowledged in `removedReelOnlyFrameIds`, plus the Undo record.
+ * Null when the id is not a retained reel-only frame in this draft.
+ */
+export function captureReelOnlyRemoval(
+  draft: HomeReelDraft,
+  frameId: string
+): { draft: HomeReelDraft; removed: RemovedReelFrameInfo } | null {
+  const index = draft.frames.findIndex(
+    (frame) => frame.source === 'reel-only' && frame.frameId === frameId
+  );
+  if (index < 0) {
+    return null;
+  }
+  const frame = draft.frames[index] as Extract<HomeReelSaveFrame, { source: 'reel-only' }>;
+  const rowIds = draft.frames.map(homeReelFrameRowId);
+  const removed: RemovedReelFrameInfo = {
+    frame,
+    prevRowId: index > 0 ? (rowIds[index - 1] ?? null) : null,
+    nextRowId: rowIds[index + 1] ?? null,
+    draftIndex: index,
+  };
+  return {
+    removed,
+    draft: {
+      ...draft,
+      frames: draft.frames.filter((_, i) => i !== index),
+      removedReelOnlyFrameIds: draft.removedReelOnlyFrameIds.includes(frameId)
+        ? draft.removedReelOnlyFrameIds
+        : [...draft.removedReelOnlyFrameIds, frameId],
+    },
+  };
+}
+
+/**
+ * Undo one captured removal: reinserts the frame before its draft next
+ * neighbour, else after its draft previous neighbour, else at the
+ * clamped DRAFT index captured at removal, and clears the removal
+ * acknowledgement. Null at cap (never crosses it) or when the frame is
+ * already back in the draft.
+ */
+export function reinstateRemovedReelFrame(
+  draft: HomeReelDraft,
+  removed: RemovedReelFrameInfo
+): HomeReelDraft | null {
+  if (draft.frames.length >= HOME_REEL_MAX_FRAMES) {
+    return null;
+  }
+  if (
+    draft.frames.some(
+      (frame) => frame.source === 'reel-only' && frame.frameId === removed.frame.frameId
+    )
+  ) {
+    return null;
+  }
+  const frames = [...draft.frames];
+  const byRowId = (rowId: string) => frames.findIndex((f) => homeReelFrameRowId(f) === rowId);
+  const nextIndex = removed.nextRowId ? byRowId(removed.nextRowId) : -1;
+  const prevIndex = removed.prevRowId ? byRowId(removed.prevRowId) : -1;
+  const at =
+    nextIndex >= 0
+      ? nextIndex
+      : prevIndex >= 0
+        ? prevIndex + 1
+        : Math.min(Math.max(removed.draftIndex, 0), frames.length);
+  frames.splice(at, 0, removed.frame);
+  return {
+    ...draft,
+    frames,
+    removedReelOnlyFrameIds: draft.removedReelOnlyFrameIds.filter(
+      (id) => id !== removed.frame.frameId
+    ),
+  };
+}
+
+/**
+ * Wave 2 New Important: decide a background-refetch reseed. The saved
+ * baseline (`prevSaved`) advances ONLY together with a reseed; while
+ * an upload is pending (or the draft is dirty) the refetch is reported
+ * as 'defer' and the caller remembers it instead of advancing the
+ * baseline past a clean draft that has not been reseeded.
+ */
+export function planHomeReelReseed(input: {
+  saved: HomeReelDraft;
+  prevSaved: HomeReelDraft;
+  draft: HomeReelDraft;
+  pendingCount: number;
+}): 'reseed' | 'defer' | 'none' {
+  if (!isHomeReelDraftDirty(input.prevSaved, input.saved)) {
+    return 'none';
+  }
+  if (input.pendingCount > 0) {
+    return 'defer';
+  }
+  // Clean against the old baseline reseeds; so does a draft that already
+  // EXACTLY matches the latest save (targeted correction): both tabs made
+  // the same edit, so advancing the baseline is lossless and stops the
+  // stale baseline from reseeding a later local edit away.
+  if (
+    !isHomeReelDraftDirty(input.draft, input.prevSaved) ||
+    !isHomeReelDraftDirty(input.draft, input.saved)
+  ) {
+    return 'reseed';
+  }
+  return 'defer';
+}
+
+/**
+ * Replay a deferred refetch once pending uploads end: returns the
+ * deferred snapshot when it is still the LATEST saved snapshot and the
+ * draft is still clean against the (not yet advanced) baseline, else
+ * null. Abandoning the last pending upload therefore reseeds instead of
+ * leaving a stale clean draft that could overwrite another session's
+ * Save, while a superseded snapshot (the latest save moved again since
+ * the deferral) can never be replayed over a deliberate local edit.
+ */
+export function takeDeferredReseed(input: {
+  draft: HomeReelDraft;
+  prevSaved: HomeReelDraft | null;
+  deferred: HomeReelDraft | null;
+  pendingCount: number;
+  saved: HomeReelDraft;
+}): HomeReelDraft | null {
+  if (!input.deferred || !input.prevSaved || input.pendingCount > 0) {
+    return null;
+  }
+  if (!isHomeReelDraftDirty(input.prevSaved, input.deferred)) {
+    return null;
+  }
+  // Only the latest saved snapshot may be replayed: a deferral from an
+  // earlier save is obsolete once the server has moved again.
+  if (isHomeReelDraftDirty(input.deferred, input.saved)) {
+    return null;
+  }
+  // Adopt the deferred snapshot when the draft already equals it (the
+  // exact whole-draft match is lossless); otherwise replay only a draft
+  // still clean against the deliberately un-advanced baseline.
+  if (!isHomeReelDraftDirty(input.draft, input.deferred)) {
+    return input.deferred;
+  }
+  if (isHomeReelDraftDirty(input.draft, input.prevSaved)) {
+    return null;
+  }
+  return input.deferred;
+}
+
+/**
+ * The editor's whole transient state for binding (#382 targeted
+ * correction): draft + pending rows + staging previews. Binding is ONE
+ * pure transition over this state, so a completed upload and any
+ * competing edit can never replace each other through a stale render.
+ */
+export type PendingReelUpload = {
+  id: string;
+  alt: string;
+  status: CoverUploadStatus;
+  /** Set only in the defensive overflow state (bound but no slot): the
+   * staged preview stays visible until the row is removed. */
+  previewUrl?: string;
+};
+
+export type ReelEditorState = {
+  draft: HomeReelDraft;
+  pending: PendingReelUpload[];
+  previews: Record<string, string>;
+};
+
+export type BindReelUploadInput = {
+  pendingId: string;
+  stagingKey: string;
+  alt: string;
+  previewUrl: string;
+};
+
+/**
+ * Bind a completed upload into the current editor state. Under the cap:
+ * append the frame, drop the pending row, register the preview (one
+ * transition). At cap: keep the completed upload as a recoverable
+ * overflow row with its preview and a clear message; draft/previews and
+ * the rest of the state are untouched. Never mutates its input.
+ */
+export function bindReelUpload(
+  state: ReelEditorState,
+  input: BindReelUploadInput
+): { state: ReelEditorState; outcome: 'bound' | 'overflow' } {
+  const frame: Extract<HomeReelSaveFrame, { source: 'reel-upload' }> = {
+    source: 'reel-upload',
+    stagingKey: input.stagingKey,
+    alt: input.alt.trim(),
+  };
+  const boundDraft = appendReelUploadFrame(state.draft, frame);
+  if (!boundDraft) {
+    return {
+      outcome: 'overflow',
+      state: {
+        draft: state.draft,
+        previews: state.previews,
+        pending: state.pending.map((pending) =>
+          pending.id === input.pendingId
+            ? {
+                ...pending,
+                previewUrl: input.previewUrl,
+                status: {
+                  phase: 'failed',
+                  message: 'Reel is full: remove a frame, then remove this upload and try again.',
+                },
+              }
+            : pending
+        ),
+      },
+    };
+  }
+  return {
+    outcome: 'bound',
+    state: {
+      draft: boundDraft,
+      previews: { ...state.previews, [input.stagingKey]: input.previewUrl },
+      pending: state.pending.filter((pending) => pending.id !== input.pendingId),
+    },
+  };
+}
+
+/**
+ * The ONE draft-mutation law the card uses for competing edits: the edit
+ * is applied to the CURRENT draft, never a captured render snapshot, so
+ * an upload binding between render and event cannot be erased.
+ */
+export function applyReelDraftEdit(
+  current: HomeReelDraft,
+  edit: (draft: HomeReelDraft) => HomeReelDraft
+): HomeReelDraft {
+  return edit(current);
+}
+
+/** Alt edit by draft index on the current draft (index positions are
+ * stable under appends, which is where a bind lands). */
+export function editReelFrameAlt(draft: HomeReelDraft, index: number, alt: string): HomeReelDraft {
+  if (!draft.frames[index] || draft.frames[index]?.source === 'gallery') {
+    return draft;
+  }
+  return {
+    ...draft,
+    frames: draft.frames.map((frame, i) =>
+      i === index && frame.source !== 'gallery' ? { ...frame, alt } : frame
+    ),
+  };
+}
+
+/** Rotation toggle on the current draft. */
+export function setReelRotationEnabled(
+  draft: HomeReelDraft,
+  rotationEnabled: boolean
+): HomeReelDraft {
+  return { ...draft, rotationEnabled };
 }

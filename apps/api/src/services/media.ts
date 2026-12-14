@@ -38,6 +38,10 @@ const FINAL_PREFIXES: Record<MediaPurpose, string> = {
   // M9 #331: studio-service covers share the covers/ prefix, the
   // branch-cover ruling carried to the fifth purpose.
   'service-cover': 'covers',
+  // #382: Home Reel photos get their own immutable directory, a reel
+  // photo is not a cover (the purpose names the owner, the prefix
+  // names the class).
+  'home-reel-photo': 'home-reel',
 };
 
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
@@ -99,45 +103,26 @@ export async function presignUpload(
   return { key, uploadUrl: signed.url };
 }
 
+export type VerifyStagingResult =
+  | { ok: true; stagingKey: string; contentType: string }
+  | {
+      ok: false;
+      reason: 'foreign_key' | 'not_found' | 'cap_violation';
+      details: { path: string[]; message: string }[];
+    };
+
 /**
- * The commit contract (trust-but-verify, closed): HEAD-verify the staging
- * object → enforce the caps (10 MiB, image/jpeg, PNG for the site-logo
- * purpose only, #246, the presigned PUT carried
- * no size condition, so this is the real gate) → promote to the immutable
- * final key via the binding (no S3 credentials involved) → delete the
- * staging key → hand the final key back for the caller to persist (#137).
- * Miss or violation deletes the object and answers the typed 400 shape. A
- * staging key that was never minted by presign (anything not tmp/<uuid>.jpg)
- * is refused WITHOUT deleting, the commit path must never be able to delete
- * an arbitrary (promoted) object.
+ * The non-destructive staging preflight (#382): the same closed checks
+ * commitUpload runs (presign-minted shape → HEAD → caps by purpose) but
+ * WITHOUT promoting or deleting anything, so a multi-upload Save can
+ * validate every staging key before it touches the first one. A key
+ * that was never minted by presign is refused without any bucket write,
+ * exactly as on the commit path.
  */
-export async function commitUpload(
-  bucket: R2Bucket,
-  input: { stagingKey: string; purpose: MediaPurpose }
-): Promise<CommitUploadResult> {
-  const stagingKey = mediaStagingKeySchema.safeParse(input.stagingKey);
-  if (!stagingKey.success) {
-    return {
-      ok: false,
-      reason: 'foreign_key',
-      message: 'Invalid staging key.',
-      details: [
-        {
-          path: ['key'],
-          message: 'must be a tmp/<uuid>.jpg or tmp/<uuid>.png staging key minted by presign',
-        },
-      ],
-    };
-  }
-  const obj = await bucket.head(stagingKey.data);
-  if (!obj) {
-    return {
-      ok: false,
-      reason: 'not_found',
-      message: 'Upload not found: the PUT may have failed, expired, or been already committed.',
-      details: [{ path: ['key'], message: 'no object at the staging key' }],
-    };
-  }
+function stagingViolations(
+  obj: { size: number; httpMetadata?: { contentType?: string } },
+  purpose: MediaPurpose
+): { violations: { path: string[]; message: string }[]; contentType: string } {
   const violations: { path: string[]; message: string }[] = [];
   if (obj.size > MAX_UPLOAD_BYTES) {
     violations.push({
@@ -148,7 +133,7 @@ export async function commitUpload(
   // #246: allowed types are per-purpose, site-logo accepts PNG (owner
   // ruling 2026-11-13); every other purpose stays JPG-only (#170).
   const allowedTypes: readonly string[] =
-    input.purpose === 'site-logo' ? ['image/jpeg', 'image/png'] : ['image/jpeg'];
+    purpose === 'site-logo' ? ['image/jpeg', 'image/png'] : ['image/jpeg'];
   const contentType = obj.httpMetadata?.contentType ?? '';
   if (!allowedTypes.includes(contentType)) {
     violations.push({
@@ -156,16 +141,159 @@ export async function commitUpload(
       message: `stored content type ${contentType || '(none)'} is not allowed`,
     });
   }
-  if (violations.length > 0) {
-    await bucket.delete(stagingKey.data);
+  return { violations, contentType };
+}
+
+function foreignStagingKey(): {
+  ok: false;
+  reason: 'foreign_key';
+  details: { path: string[]; message: string }[];
+} {
+  return {
+    ok: false,
+    reason: 'foreign_key',
+    details: [
+      {
+        path: ['key'],
+        message: 'must be a tmp/<uuid>.jpg or tmp/<uuid>.png staging key minted by presign',
+      },
+    ],
+  };
+}
+
+export async function verifyStagingObject(
+  bucket: R2Bucket,
+  input: { stagingKey: string; purpose: MediaPurpose }
+): Promise<VerifyStagingResult> {
+  const stagingKey = mediaStagingKeySchema.safeParse(input.stagingKey);
+  if (!stagingKey.success) {
+    return foreignStagingKey();
+  }
+  const obj = await bucket.head(stagingKey.data);
+  if (!obj) {
     return {
       ok: false,
-      reason: 'cap_violation',
-      message: 'Upload failed the media caps and was deleted.',
-      details: violations,
+      reason: 'not_found',
+      details: [{ path: ['key'], message: 'no object at the staging key' }],
     };
   }
-  const src = await bucket.get(stagingKey.data);
+  const { violations, contentType } = stagingViolations(obj, input.purpose);
+  if (violations.length > 0) {
+    return { ok: false, reason: 'cap_violation', details: violations };
+  }
+  return { ok: true, stagingKey: stagingKey.data, contentType };
+}
+
+export type FetchStagingResult =
+  | { ok: true; stagingKey: string; contentType: string; body: ArrayBuffer }
+  | {
+      ok: false;
+      reason: 'foreign_key' | 'not_found' | 'cap_violation';
+      details: { path: string[]; message: string }[];
+    };
+
+/**
+ * Fetch + validate one staging object in a single read (#382 wave 2): the
+ * bytes returned are the exact bytes `putFinalObject` will promote, so a
+ * multi-upload Save can validate every object before promoting any of
+ * them; an object vanishing between a HEAD preflight and a second read
+ * can no longer strand an earlier valid upload. NEVER deletes staging:
+ * the caller owns staging lifetime and deletes it only after its own
+ * commit succeeds, leaving every not-yet-committed key retryable.
+ */
+export async function fetchStagingObject(
+  bucket: R2Bucket,
+  input: { stagingKey: string; purpose: MediaPurpose }
+): Promise<FetchStagingResult> {
+  const stagingKey = mediaStagingKeySchema.safeParse(input.stagingKey);
+  if (!stagingKey.success) {
+    return foreignStagingKey();
+  }
+  const obj = await bucket.get(stagingKey.data);
+  if (!obj) {
+    return {
+      ok: false,
+      reason: 'not_found',
+      details: [{ path: ['key'], message: 'no object at the staging key' }],
+    };
+  }
+  const { violations, contentType } = stagingViolations(obj, input.purpose);
+  if (violations.length > 0) {
+    return { ok: false, reason: 'cap_violation', details: violations };
+  }
+  const body =
+    typeof obj.arrayBuffer === 'function'
+      ? await obj.arrayBuffer()
+      : await new Response(obj.body as BodyInit).arrayBuffer();
+  return { ok: true, stagingKey: stagingKey.data, contentType, body };
+}
+
+/**
+ * Promote already-fetched bytes to their immutable final key (#382 wave
+ * 2): a COPY only; staging is left untouched for the caller's post-commit
+ * deletion, so any pre-commit rejection keeps the staging key retryable.
+ */
+export async function putFinalObject(
+  bucket: R2Bucket,
+  input: { purpose: MediaPurpose; contentType: string; body: ArrayBuffer }
+): Promise<string> {
+  const finalKey = `${FINAL_PREFIXES[input.purpose]}/${crypto.randomUUID()}.${EXTENSIONS[input.contentType as 'image/jpeg' | 'image/png']}`;
+  await bucket.put(finalKey, input.body, {
+    httpMetadata: {
+      contentType: input.contentType,
+      cacheControl: IMMUTABLE_CACHE_CONTROL,
+    },
+  });
+  return finalKey;
+}
+
+/**
+ * The commit contract (trust-but-verify, closed): HEAD-verify the staging
+ * object → enforce the caps (10 MiB, image/jpeg, PNG for the site-logo
+ * purpose only, #246, the presigned PUT carried
+ * no size condition, so this is the real gate) → promote to the immutable
+ * final key via the binding (no S3 credentials involved) → delete the
+ * staging key → hand the final key back for the caller to persist (#137).
+ * A miss answers the typed 400 shape untouched; a cap violation deletes the
+ * staging object (the #382 preflight above never does). A
+ * staging key that was never minted by presign (anything not tmp/<uuid>.jpg)
+ * is refused WITHOUT deleting, the commit path must never be able to delete
+ * an arbitrary (promoted) object.
+ */
+export async function commitUpload(
+  bucket: R2Bucket,
+  input: { stagingKey: string; purpose: MediaPurpose }
+): Promise<CommitUploadResult> {
+  const verified = await verifyStagingObject(bucket, input);
+  if (!verified.ok) {
+    if (verified.reason === 'foreign_key') {
+      return {
+        ok: false,
+        reason: verified.reason,
+        message: 'Invalid staging key.',
+        details: verified.details,
+      };
+    }
+    if (verified.reason === 'not_found') {
+      return {
+        ok: false,
+        reason: verified.reason,
+        message: 'Upload not found: the PUT may have failed, expired, or been already committed.',
+        details: verified.details,
+      };
+    }
+    // Cap violation on the commit path: the object is deleted (the
+    // preflight itself never deletes; this is the commit's own cleanup).
+    await bucket.delete(input.stagingKey);
+    return {
+      ok: false,
+      reason: verified.reason,
+      message: 'Upload failed the media caps and was deleted.',
+      details: verified.details,
+    };
+  }
+  const { stagingKey, contentType } = verified;
+  const src = await bucket.get(stagingKey);
   if (!src) {
     // Vanished between head and get (strongly consistent binding, this is a
     // concurrent commit winning the race, or a manual delete). Nothing to
@@ -181,7 +309,7 @@ export async function commitUpload(
   await bucket.put(finalKey, src.body, {
     httpMetadata: { contentType, cacheControl: IMMUTABLE_CACHE_CONTROL },
   });
-  await bucket.delete(stagingKey.data);
+  await bucket.delete(stagingKey);
   return { ok: true, finalKey };
 }
 

@@ -25,7 +25,12 @@ export async function setup(): Promise<() => Promise<void>> {
 
   const { createTestDb } = await import('./helpers/db.js');
   const { truncateAll } = await import('./helpers/truncate.js');
-  await truncateAll(createTestDb(url));
+  const truncateDb = createTestDb(url);
+  try {
+    await truncateAll(truncateDb);
+  } finally {
+    await truncateDb.$client.end({ timeout: 5 });
+  }
 
   return async () => {
     // no teardown: leave the compose volume clean (crashed-run leftovers are

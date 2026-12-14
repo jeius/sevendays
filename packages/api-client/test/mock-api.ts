@@ -236,6 +236,13 @@ let MOCK_SUBMISSIONS = [
 export const mockHomeReelCapture: { lastRawBody: string | null } = { lastRawBody: null };
 const HOME_REEL_PUBLIC_GALLERY_ID = 'a0000000-0000-4000-8000-000000000010';
 const HOME_REEL_INELIGIBLE_GALLERY_ID = 'a0000000-0000-4000-8000-000000000011';
+const HOME_REEL_REEL_ONLY_FRAME = {
+  id: 'a0000000-0000-4000-8000-000000000014',
+  photoUrl: 'https://pub-test.r2.dev/home-reel/b0000000-0000-4000-8000-000000000014.jpg',
+  title: 'Studio portrait',
+  source: 'reel-only' as const,
+  isPublic: true,
+};
 const HOME_REEL_STAFF_FRAMES = [
   {
     id: 'a0000000-0000-4000-8000-000000000012',
@@ -243,6 +250,7 @@ const HOME_REEL_STAFF_FRAMES = [
     title: 'Golden hour at the amphitheater',
     galleryPhotoId: HOME_REEL_PUBLIC_GALLERY_ID,
     isPublic: true,
+    source: 'gallery' as const,
   },
   {
     id: 'a0000000-0000-4000-8000-000000000013',
@@ -250,13 +258,26 @@ const HOME_REEL_STAFF_FRAMES = [
     title: null,
     galleryPhotoId: HOME_REEL_INELIGIBLE_GALLERY_ID,
     isPublic: false,
+    source: 'gallery' as const,
   },
+  HOME_REEL_REEL_ONLY_FRAME,
 ];
+// Saved reel-only frames by ID (seeded with the initial frame; reel-upload
+// Saves mint + register new ones), so a retained reel-only write resolves.
+const MOCK_REEL_ONLY_FRAMES = new Map<string, typeof HOME_REEL_REEL_ONLY_FRAME>([
+  [HOME_REEL_REEL_ONLY_FRAME.id, HOME_REEL_REEL_ONLY_FRAME],
+]);
+let nextMockReelFrameN = 20;
 let MOCK_HOME_REEL_STAFF_FRAMES = [...HOME_REEL_STAFF_FRAMES];
 let MOCK_HOME_REEL_ROTATION = false;
 const homeReelStaffFrameFor = (galleryPhotoId: string) =>
-  HOME_REEL_STAFF_FRAMES.find((f) => f.galleryPhotoId === galleryPhotoId);
-type BrokenHomeReelKind = 'invalid-url' | 'r2key' | 'invalid-is-public';
+  HOME_REEL_STAFF_FRAMES.find((f) => f.source === 'gallery' && f.galleryPhotoId === galleryPhotoId);
+type BrokenHomeReelKind =
+  | 'invalid-url'
+  | 'r2key'
+  | 'invalid-is-public'
+  | 'bad-cleanup'
+  | 'unconfirmed-cleanup';
 
 // The API's uniform-error hook, mirrored. Duplicated (not runtime-imported
 // from apps/api) because the API is consumed types-only by rule.
@@ -461,38 +482,78 @@ const makeApi = ({
       },
       validatedJson(saveHomeReelSchema),
       (c) => {
-        if (brokenHomeReel) {
+        if (
+          brokenHomeReel === 'invalid-url' ||
+          brokenHomeReel === 'r2key' ||
+          brokenHomeReel === 'invalid-is-public'
+        ) {
           return c.json(staffHomeReelPayload());
         }
         const input = c.req.valid('json');
         MOCK_HOME_REEL_ROTATION = input.rotationEnabled;
-        if (input.galleryPhotoIds.length === 0) {
-          MOCK_HOME_REEL_STAFF_FRAMES = [];
-          return c.json({
-            rotationEnabled: MOCK_HOME_REEL_ROTATION,
-            frames: MOCK_HOME_REEL_STAFF_FRAMES,
-          });
-        }
-        const frames = input.galleryPhotoIds.map((id) => homeReelStaffFrameFor(id));
-        const missingIndex = frames.findIndex((f) => !f);
-        if (missingIndex !== -1) {
-          return c.json(
-            {
-              error: 'Choose a public Gallery photo.',
-              details: [
+        const frames: (typeof HOME_REEL_STAFF_FRAMES)[number][] = [];
+        for (const [index, frame] of input.frames.entries()) {
+          if (frame.source === 'gallery') {
+            const found = homeReelStaffFrameFor(frame.galleryPhotoId);
+            if (!found) {
+              return c.json(
                 {
-                  path: ['galleryPhotoIds', String(missingIndex)],
-                  message: 'Choose a public Gallery photo.',
+                  error: 'Choose a public Gallery photo.',
+                  details: [
+                    {
+                      path: ['frames', String(index), 'galleryPhotoId'],
+                      message: 'Choose a public Gallery photo.',
+                    },
+                  ],
                 },
-              ],
-            },
-            400
-          );
+                400
+              );
+            }
+            frames.push({ ...found, isPublic: true });
+          } else if (frame.source === 'reel-upload') {
+            const stored = {
+              id: `a0000000-0000-4000-8000-${String(nextMockReelFrameN).padStart(12, '0')}`,
+              photoUrl: `https://pub-test.r2.dev/home-reel/${frame.stagingKey.replace('tmp/', '')}`,
+              title: frame.alt,
+              source: 'reel-only' as const,
+              isPublic: true,
+            };
+            nextMockReelFrameN += 1;
+            MOCK_REEL_ONLY_FRAMES.set(stored.id, stored);
+            frames.push(stored);
+          } else {
+            const found = MOCK_REEL_ONLY_FRAMES.get(frame.frameId);
+            if (!found) {
+              return c.json(
+                {
+                  error: 'Choose a saved reel photo.',
+                  details: [
+                    {
+                      path: ['frames', String(index), 'frameId'],
+                      message: 'Choose a saved reel photo.',
+                    },
+                  ],
+                },
+                400
+              );
+            }
+            frames.push({ ...found, title: frame.alt });
+          }
         }
-        MOCK_HOME_REEL_STAFF_FRAMES = frames.flatMap((f) => (f ? [{ ...f, isPublic: true }] : []));
+        for (const removedId of input.removedReelOnlyFrameIds) {
+          MOCK_REEL_ONLY_FRAMES.delete(removedId);
+        }
+        MOCK_HOME_REEL_STAFF_FRAMES = frames;
+        const photoCleanup =
+          brokenHomeReel === 'unconfirmed-cleanup'
+            ? 'unconfirmed'
+            : brokenHomeReel === 'bad-cleanup'
+              ? 'sometimes'
+              : 'complete';
         return c.json({
           rotationEnabled: MOCK_HOME_REEL_ROTATION,
           frames: MOCK_HOME_REEL_STAFF_FRAMES,
+          photoCleanup,
         });
       }
     )
@@ -557,4 +618,8 @@ export const mockApiBrokenHomeReelInvalidUrl = makeApi({ brokenHomeReel: 'invali
 export const mockApiBrokenHomeReelR2Key = makeApi({ brokenHomeReel: 'r2key' });
 export const mockApiBrokenHomeReelInvalidIsPublic = makeApi({
   brokenHomeReel: 'invalid-is-public',
+});
+export const mockApiBrokenHomeReelBadCleanup = makeApi({ brokenHomeReel: 'bad-cleanup' });
+export const mockApiBrokenHomeReelUnconfirmedCleanup = makeApi({
+  brokenHomeReel: 'unconfirmed-cleanup',
 });
