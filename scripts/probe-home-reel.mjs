@@ -411,6 +411,18 @@ async function checkFramed(page, caseName, framing, alignment) {
   const markerDx = Math.abs(markerX - expectedMarkerX);
   const markerDy = Math.abs(markerY - expectedMarkerY);
 
+  // #383: the framed path must end as opaque as the unframed path. The
+  // entrance keyframes (fill: both) now sit on the wrapper, so the product
+  // of the image's ancestors must be 1 at rest, never the base 0.65.
+  const effectiveOpacity = await heroImg(page).evaluate((element) => {
+    let opacity = 1;
+    for (let node = element; node && node !== document.documentElement; node = node.parentElement) {
+      opacity *= Number(getComputedStyle(node).opacity);
+    }
+    return opacity;
+  });
+  const opacityOk = Math.abs(effectiveOpacity - 1) < 0.01;
+
   const viewportSize = page.viewportSize();
   const clip = {
     x: Math.max(0, sectionBox.x),
@@ -440,8 +452,9 @@ async function checkFramed(page, caseName, framing, alignment) {
       markerDx <= 1 &&
       markerDy <= 1 &&
       covered &&
-      markerOk,
-    `Δ=(${dx.toFixed(2)},${dy.toFixed(2)},${dw.toFixed(2)},${dh.toFixed(2)}) markerΔ=(${markerDx.toFixed(2)},${markerDy.toFixed(2)}) covered=${covered} ${pixelDetail} box=${box.width.toFixed(0)}x${box.height.toFixed(0)}`
+      markerOk &&
+      opacityOk,
+    `Δ=(${dx.toFixed(2)},${dy.toFixed(2)},${dw.toFixed(2)},${dh.toFixed(2)}) markerΔ=(${markerDx.toFixed(2)},${markerDy.toFixed(2)}) covered=${covered} opacity=${effectiveOpacity.toFixed(2)} ${pixelDetail} box=${box.width.toFixed(0)}x${box.height.toFixed(0)}`
   );
 }
 

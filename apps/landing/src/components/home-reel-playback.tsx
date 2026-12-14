@@ -138,13 +138,15 @@ export function HomeReelPlayback({
         className='pointer-events-none absolute inset-0 will-change-transform'
       >
         {framed ? (
-          // #383: the entrance motion sits on the clipping wrapper, so a
-          // keyframe's transform can never override the placement transform
-          // on the image (CSS animations win over inline styles).
+          // #383: the entrance motion and the base opacity sit on the
+          // clipping wrapper, so a keyframe's transform can never override
+          // the placement transform on the image, while its opacity keyframe
+          // still overrides `opacity-65` exactly as it did when it lived on
+          // the image (matching the unframed path's final opacity).
           <div
             key={active.id}
             ref={measureBox}
-            className={cn('absolute inset-0 overflow-hidden', motionClass)}
+            className={cn('absolute inset-0 overflow-hidden opacity-65', motionClass)}
           >
             <img
               ref={imgRef}
@@ -157,10 +159,7 @@ export function HomeReelPlayback({
                 // leaves the built-in in place (no flip-flop loop).
                 if (active.src !== fallback.src) setFailed(true);
               }}
-              className={cn(
-                'opacity-65',
-                projected ? 'absolute max-w-none' : 'size-full object-cover'
-              )}
+              className={projected ? 'absolute max-w-none' : 'size-full object-cover'}
               style={
                 projected
                   ? {
