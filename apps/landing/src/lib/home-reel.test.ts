@@ -1,4 +1,4 @@
-import type { HomeReel } from '@sevendays/types';
+import type { HomeReel, HomeReelFraming } from '@sevendays/types';
 import { describe, expect, it } from 'vitest';
 import { loadHomeReel, resolveHomeReel } from './home-reel';
 import { GALLERY_ALT_FALLBACK } from './viewer';
@@ -98,6 +98,75 @@ describe('resolveHomeReel (#381 slice 2: ordered reel)', () => {
         { id: c.id, src: c.photoUrl, alt: 'C' },
       ],
     });
+    expect(frames).toEqual(snapshot);
+    expect(reel.frames).toBe(frames);
+  });
+
+  it('preserves framing in static and rotating resolution', async () => {
+    const a: HomeReelFraming = { x: 0.9, y: 0.2, zoom: 1.25 };
+    const b: HomeReelFraming = { x: 0, y: 1, zoom: 3 };
+    const photoA = {
+      id: '00000000-0000-4000-8000-000000000383',
+      photoUrl: 'https://pub-test.r2.dev/gallery/framed-a.jpg',
+      title: 'Studio',
+      framing: a,
+    };
+    const photoB = {
+      id: '00000000-0000-4000-8000-000000000384',
+      photoUrl: 'https://pub-test.r2.dev/gallery/framed-b.jpg',
+      title: 'Studio two',
+      framing: b,
+    };
+    const expectedA = { id: photoA.id, src: photoA.photoUrl, alt: 'Studio', framing: a };
+
+    // Off or On with one eligible photo leads statically with that photo's framing.
+    for (const rotationEnabled of [false, true]) {
+      expect(resolveHomeReel({ rotationEnabled, frames: [photoA] }, hero)).toEqual({
+        mode: 'static',
+        lead: expectedA,
+      });
+    }
+
+    // On with two photos rotates in order, each carrying its own framing.
+    const rotating = resolveHomeReel({ rotationEnabled: true, frames: [photoA, photoB] }, hero);
+    expect(rotating.mode).toBe('rotating');
+    if (rotating.mode === 'rotating') {
+      expect(rotating.frames.map((p) => p.framing)).toEqual([a, b]);
+    }
+
+    // Missing framing adds no field (not `framing: undefined`).
+    const unframed = {
+      id: '00000000-0000-4000-8000-000000000385',
+      photoUrl: 'https://pub-test.r2.dev/gallery/unframed.jpg',
+      title: 'Studio',
+    };
+    const plain = resolveHomeReel({ rotationEnabled: false, frames: [unframed] }, hero);
+    expect(plain).toEqual({
+      mode: 'static',
+      lead: { id: unframed.id, src: unframed.photoUrl, alt: 'Studio' },
+    });
+    expect(plain.mode === 'static' && plain.lead).not.toHaveProperty('framing');
+
+    // Null, empty and failed reads use the untouched built-in.
+    expect(resolveHomeReel(null, hero)).toEqual({ mode: 'static', lead: hero });
+    expect(resolveHomeReel({ rotationEnabled: false, frames: [] }, hero)).toEqual({
+      mode: 'static',
+      lead: hero,
+    });
+    expect(resolveHomeReel({ rotationEnabled: true, frames: [] }, hero)).toEqual({
+      mode: 'static',
+      lead: hero,
+    });
+    const rejectedRead = () => Promise.reject(new Error('transport failure'));
+    const failed = resolveHomeReel(await loadHomeReel(rejectedRead), hero);
+    expect(failed).toEqual({ mode: 'static', lead: hero });
+    expect(failed.mode === 'static' && failed.lead).not.toHaveProperty('framing');
+
+    // The source frames are never mutated.
+    const frames = [photoA, photoB];
+    const snapshot = frames.map((f) => ({ ...f, framing: { ...f.framing } }));
+    const reel: HomeReel = { rotationEnabled: true, frames };
+    resolveHomeReel(reel, hero);
     expect(frames).toEqual(snapshot);
     expect(reel.frames).toBe(frames);
   });

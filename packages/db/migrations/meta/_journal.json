@@ -134,6 +134,13 @@
       "when": 1797150198174,
       "tag": "0018_home_reel_upload",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797234414398,
+      "tag": "0019_home_reel_framing",
+      "breakpoints": true
     }
   ]
 }

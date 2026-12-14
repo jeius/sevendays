@@ -86,10 +86,36 @@ const PNG = Buffer.from(
   'base64'
 );
 
+// #383: an asymmetric 400x300 image with bright quadrants and three visible
+// off-center markers. The probe knows every marker's natural coordinate, so
+// it can predict where each must land on screen for a given framing.
+const ASYMMETRIC = { width: 400, height: 300 };
+const MARKERS = {
+  magenta: { x: 120, y: 90 },
+  cyan: { x: 280, y: 210 },
+  yellow: { x: 200, y: 150 },
+};
+const ASYMMETRIC_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="${ASYMMETRIC.width}" height="${ASYMMETRIC.height}" viewBox="0 0 ${ASYMMETRIC.width} ${ASYMMETRIC.height}">
+  <rect width="200" height="150" fill="#d29922"/>
+  <rect x="200" width="200" height="150" fill="#8250df"/>
+  <rect y="150" width="200" height="150" fill="#1f6feb"/>
+  <rect x="200" y="150" width="200" height="150" fill="#2ea043"/>
+  <circle cx="${MARKERS.magenta.x}" cy="${MARKERS.magenta.y}" r="26" fill="#ff00ff"/>
+  <circle cx="${MARKERS.cyan.x}" cy="${MARKERS.cyan.y}" r="26" fill="#00ffff"/>
+  <circle cx="${MARKERS.yellow.x}" cy="${MARKERS.yellow.y}" r="20" fill="#ffff00"/>
+</svg>`;
+
 const frame = (n, title, image = `frame${n}.png`) => ({
   id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
   photoUrl: `${stubOrigin}/images/${image}`,
   title,
+});
+
+// #383: a frame carrying the one normalized source focus (or none at all:
+// an absent key, never `framing: undefined`).
+const framedFrame = (n, title, framing, image = 'asymmetric.svg') => ({
+  ...frame(n, title, image),
+  ...(framing ? { framing } : {}),
 });
 
 // Mutable fixture scenario: each case varies ONLY the reel response.
@@ -119,6 +145,11 @@ const stub = createServer((req, res) => {
     case '/api/v1/home-reel':
       return json(scenario.status, scenario.body);
     default:
+      if (url.pathname === '/images/asymmetric.svg') {
+        res.writeHead(200, { 'content-type': 'image/svg+xml' });
+        res.end(ASYMMETRIC_SVG);
+        return;
+      }
       if (url.pathname.startsWith('/images/') && url.pathname !== '/images/broken.png') {
         res.writeHead(200, { 'content-type': 'image/png' });
         res.end(PNG);
@@ -275,6 +306,239 @@ const heroImg = (page) =>
 async function gotoHome(page) {
   await page.goto(`${base}/`, { waitUntil: 'networkidle', timeout: 60_000 });
   await page.waitForSelector('[data-home-composition="darkroom-atelier"]', { timeout: 30_000 });
+}
+
+const heroSection = (page) =>
+  page.locator('[data-home-composition="darkroom-atelier"] section').first();
+
+// #383: wait until the saved-focus placement has been measured and every
+// entrance animation has finished, so geometry is read at rest.
+async function settleHero(page) {
+  await page.waitForFunction(
+    () => {
+      const img = document.querySelector('[data-home-composition="darkroom-atelier"] section img');
+      if (!img) return false;
+      const wrapper = img.parentElement;
+      const animations = [...(img.getAnimations?.() ?? []), ...(wrapper?.getAnimations?.() ?? [])];
+      return animations.every((animation) => animation.playState !== 'running');
+    },
+    null,
+    { timeout: 10_000 }
+  );
+}
+
+// Independent projection written from the plan text (cover scale x zoom,
+// centre-relative offset, clamped to the covered edge). Never imported from
+// the app under test.
+function expectedPlacement(source, box, framing, alignment) {
+  const scale =
+    Math.max(box.width / source.width, box.height / source.height) * (framing?.zoom ?? 1);
+  const size = { width: source.width * scale, height: source.height * scale };
+  const clampValue = (value, min, max) => Math.min(max, Math.max(min, value));
+  const axis = (rendered, boxLength, focus, align) => {
+    const halfOverflow = (rendered - boxLength) / 2;
+    return focus === undefined
+      ? (0.5 - align) * 2 * halfOverflow
+      : clampValue((0.5 - focus) * rendered, -halfOverflow, halfOverflow);
+  };
+  return {
+    size,
+    offset: {
+      x: axis(size.width, box.width, framing?.x, alignment.x),
+      y: axis(size.height, box.height, framing?.y, alignment.y),
+    },
+  };
+}
+
+// Decode the real screenshot in the page and return the requested pixels.
+async function samplePixels(page, clip, points) {
+  const shot = await page.screenshot({ clip });
+  return page.evaluate(
+    async ({ b64, samplePoints }) => {
+      const blob = await (await fetch(`data:image/png;base64,${b64}`)).blob();
+      const bitmap = await createImageBitmap(blob);
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+      const context = canvas.getContext('2d');
+      context.drawImage(bitmap, 0, 0);
+      return samplePoints.map(([x, y]) =>
+        Array.from(context.getImageData(Math.round(x), Math.round(y), 1, 1).data)
+      );
+    },
+    { b64: shot.toString('base64'), samplePoints: points }
+  );
+}
+
+const near = (actual, expected, tolerance = 1) => Math.abs(actual - expected) <= tolerance;
+
+// #383: a framed hero must place the scaled image exactly where the shared
+// projection says, cover the whole visible box, and show the magenta marker
+// at its predicted pixel when it is not legitimately cropped away.
+async function checkFramed(page, caseName, framing, alignment) {
+  await settleHero(page);
+  const sectionBox = await heroSection(page).boundingBox();
+  const imgBox = await heroImg(page).boundingBox();
+  if (!sectionBox || !imgBox) {
+    check(caseName, false, 'hero section or image not visible');
+    return;
+  }
+  const box = { width: sectionBox.width, height: sectionBox.height };
+  const expected = expectedPlacement(ASYMMETRIC, box, framing, alignment);
+  const expectedLeft = sectionBox.x + box.width / 2 - expected.size.width / 2 + expected.offset.x;
+  const expectedTop = sectionBox.y + box.height / 2 - expected.size.height / 2 + expected.offset.y;
+  const dx = Math.abs(imgBox.x - expectedLeft);
+  const dy = Math.abs(imgBox.y - expectedTop);
+  const dw = Math.abs(imgBox.width - expected.size.width);
+  const dh = Math.abs(imgBox.height - expected.size.height);
+  const covered =
+    imgBox.x <= sectionBox.x + 1 &&
+    imgBox.y <= sectionBox.y + 1 &&
+    imgBox.x + imgBox.width >= sectionBox.x + box.width - 1 &&
+    imgBox.y + imgBox.height >= sectionBox.y + box.height - 1;
+
+  const marker = MARKERS.magenta;
+  const markerX = imgBox.x + (marker.x / ASYMMETRIC.width) * imgBox.width;
+  const markerY = imgBox.y + (marker.y / ASYMMETRIC.height) * imgBox.height;
+  const expectedMarkerX =
+    sectionBox.x +
+    box.width / 2 +
+    expected.offset.x +
+    (marker.x / ASYMMETRIC.width - 0.5) * expected.size.width;
+  const expectedMarkerY =
+    sectionBox.y +
+    box.height / 2 +
+    expected.offset.y +
+    (marker.y / ASYMMETRIC.height - 0.5) * expected.size.height;
+  const markerDx = Math.abs(markerX - expectedMarkerX);
+  const markerDy = Math.abs(markerY - expectedMarkerY);
+
+  // #383: the framed path must end as opaque as the unframed path. The
+  // entrance keyframes (fill: both) now sit on the wrapper, so the product
+  // of the image's ancestors must be 1 at rest, never the base 0.65.
+  const effectiveOpacity = await heroImg(page).evaluate((element) => {
+    let opacity = 1;
+    for (let node = element; node && node !== document.documentElement; node = node.parentElement) {
+      opacity *= Number(getComputedStyle(node).opacity);
+    }
+    return opacity;
+  });
+  const opacityOk = Math.abs(effectiveOpacity - 1) < 0.01;
+
+  const viewportSize = page.viewportSize();
+  const clip = {
+    x: Math.max(0, sectionBox.x),
+    y: Math.max(0, sectionBox.y),
+    width: Math.min(viewportSize.width, sectionBox.x + box.width) - Math.max(0, sectionBox.x),
+    height: Math.min(viewportSize.height, sectionBox.y + box.height) - Math.max(0, sectionBox.y),
+  };
+  const markerInClip =
+    markerX >= clip.x &&
+    markerX <= clip.x + clip.width &&
+    markerY >= clip.y &&
+    markerY <= clip.y + clip.height;
+  let markerOk = true;
+  let pixelDetail = 'marker cropped away (skipped)';
+  if (markerInClip) {
+    const [[r, g, b]] = await samplePixels(page, clip, [[markerX - clip.x, markerY - clip.y]]);
+    markerOk = r > g + 20 && b > g + 20;
+    pixelDetail = `markerPixel=rgb(${r},${g},${b}) magenta=${markerOk}`;
+  }
+
+  check(
+    caseName,
+    dx <= 1 &&
+      dy <= 1 &&
+      dw <= 1 &&
+      dh <= 1 &&
+      markerDx <= 1 &&
+      markerDy <= 1 &&
+      covered &&
+      markerOk &&
+      opacityOk,
+    `Δ=(${dx.toFixed(2)},${dy.toFixed(2)},${dw.toFixed(2)},${dh.toFixed(2)}) markerΔ=(${markerDx.toFixed(2)},${markerDy.toFixed(2)}) covered=${covered} opacity=${effectiveOpacity.toFixed(2)} ${pixelDetail} box=${box.width.toFixed(0)}x${box.height.toFixed(0)}`
+  );
+}
+
+// #383: no saved focus keeps the shipped object-position rule (static
+// right/center, rotating 50% / 20%) and the plain full-box image.
+async function checkUnframed(page, caseName, alignment) {
+  const sectionBox = await heroSection(page).boundingBox();
+  const img = heroImg(page);
+  const imgBox = await img.boundingBox();
+  if (!sectionBox || !imgBox) {
+    check(caseName, false, 'hero section or image not visible');
+    return;
+  }
+  const objectPosition = await img.evaluate((element) => getComputedStyle(element).objectPosition);
+  const inlineTransform = await img.evaluate((element) => element.style.transform);
+  const expectedPosition = `${alignment.x * 100}% ${alignment.y * 100}%`;
+  const boxCovers =
+    near(imgBox.x, sectionBox.x) &&
+    near(imgBox.y, sectionBox.y) &&
+    near(imgBox.width, sectionBox.width) &&
+    near(imgBox.height, sectionBox.height);
+  check(
+    caseName,
+    boxCovers && objectPosition === expectedPosition && inlineTransform === '',
+    `objectPosition="${objectPosition}" expected="${expectedPosition}" boxCovers=${boxCovers} inlineTransform="${inlineTransform}"`
+  );
+}
+
+const FRAMING_A = { x: 0.3, y: 0.3, zoom: 1.5 };
+const FRAMING_B = { x: 0.7, y: 0.7, zoom: 2 };
+
+async function runFramingCases(page, viewport) {
+  const vp = `${viewport.width}x${viewport.height}`;
+  await page.setViewportSize(viewport);
+  scenario.status = 200;
+
+  scenario.body = { rotationEnabled: false, frames: [framedFrame(31, 'Framed static', FRAMING_A)] };
+  await gotoHome(page);
+  await checkFramed(page, `framing/${vp}/static`, FRAMING_A, { x: 1, y: 0.5 });
+
+  scenario.body = {
+    rotationEnabled: true,
+    frames: [framedFrame(31, 'Framed A', FRAMING_A), framedFrame(32, 'Framed B', FRAMING_B)],
+  };
+  await gotoHome(page);
+  await page.getByLabel('Pause studio reel').click();
+  await checkFramed(page, `framing/${vp}/rotating-first`, FRAMING_A, { x: 0.5, y: 0.2 });
+  await page.getByLabel('Resume studio reel').click();
+  await waitForCounter(page, '02 / 02', 9000);
+  await page.getByLabel('Pause studio reel').click();
+  await checkFramed(page, `framing/${vp}/rotating-advance`, FRAMING_B, { x: 0.5, y: 0.2 });
+
+  scenario.body = {
+    rotationEnabled: true,
+    frames: [framedFrame(32, 'Framed B', FRAMING_B), framedFrame(31, 'Framed A', FRAMING_A)],
+  };
+  await gotoHome(page);
+  await page.getByLabel('Pause studio reel').click();
+  await checkFramed(page, `framing/${vp}/reorder`, FRAMING_B, { x: 0.5, y: 0.2 });
+
+  scenario.body = { rotationEnabled: false, frames: [framedFrame(31, 'Unframed static')] };
+  await gotoHome(page);
+  await checkUnframed(page, `framing/${vp}/reset-static`, { x: 1, y: 0.5 });
+
+  scenario.body = {
+    rotationEnabled: true,
+    frames: [framedFrame(31, 'Unframed first'), framedFrame(32, 'Framed second', FRAMING_B)],
+  };
+  await gotoHome(page);
+  await page.getByLabel('Pause studio reel').click();
+  await checkUnframed(page, `framing/${vp}/reset-rotating`, { x: 0.5, y: 0.2 });
+
+  // Resize without reload: the ResizeObserver must re-measure the new box.
+  const other = viewport.width === 390 ? { width: 1280, height: 720 } : { width: 390, height: 844 };
+  scenario.body = { rotationEnabled: false, frames: [framedFrame(31, 'Framed static', FRAMING_A)] };
+  await gotoHome(page);
+  await checkFramed(page, `framing/${vp}/resize-before`, FRAMING_A, { x: 1, y: 0.5 });
+  await page.setViewportSize(other);
+  await checkFramed(page, `framing/${vp}/resize-without-reload`, FRAMING_A, { x: 1, y: 0.5 });
+  await page.setViewportSize(viewport);
+
+  // Cached image load: the same URL again, complete before hydration.
+  await gotoHome(page);
+  await checkFramed(page, `framing/${vp}/cached-reload`, FRAMING_A, { x: 1, y: 0.5 });
 }
 
 try {
@@ -503,7 +767,25 @@ try {
         altReducedHeld === 'Frame Two',
       `held 01 / 03=${heldReduced} activeSegmentAnimation=${animName} manual→"${altReducedManual}" held="${altReducedHeld}"`
     );
+
+    // Case 4b (#383): reduced motion still places a framed image exactly.
+    scenario.status = 200;
+    scenario.body = {
+      rotationEnabled: true,
+      frames: [framedFrame(31, 'Framed A', FRAMING_A), framedFrame(32, 'Framed B', FRAMING_B)],
+    };
+    await gotoHome(reducedPage);
+    await checkFramed(reducedPage, 'framing/reduced-motion', FRAMING_A, { x: 0.5, y: 0.2 });
     await reducedContext.close();
+
+    // Case 4c (#383): both editions' hero boxes: static, rotating, reorder,
+    // Reset, resize without reload and a cached image, at phone and desktop.
+    for (const viewport of [
+      { width: 390, height: 844 },
+      { width: 1280, height: 720 },
+    ]) {
+      await runFramingCases(page, viewport);
+    }
 
     // Case 5a: Failed reel read: homepage + built-in photo still render.
     scenario.status = 500;
@@ -546,6 +828,36 @@ try {
       'failure/image',
       controlsAfterFailure === 0 && altImageFailHeld === BUILTIN_ALT,
       `switched to built-in alt="${altImageFailHeld}" controls=${controlsAfterFailure}, held past one interval`
+    );
+
+    // Case 5b2 (#383): a framed active image fails: same built-in fallback.
+    scenario.status = 200;
+    scenario.body = {
+      rotationEnabled: true,
+      frames: [
+        framedFrame(31, 'Framed A', FRAMING_A),
+        framedFrame(9, 'Broken Framed', FRAMING_A, 'broken.png'),
+      ],
+    };
+    await gotoHome(page);
+    await waitForCounter(page, '01 / 02');
+    await page.getByLabel('Show studio frame 2').click();
+    await page.waitForFunction(
+      (alt) => {
+        const img = document.querySelector(
+          '[data-home-composition="darkroom-atelier"] section img'
+        );
+        return img?.getAttribute('alt') === alt;
+      },
+      BUILTIN_ALT,
+      { timeout: 8000 }
+    );
+    const controlsAfterFramedFailure = await page.getByLabel('Pause studio reel').count();
+    const altFramedFailure = await heroImg(page).getAttribute('alt');
+    check(
+      'framing/active-image-failure',
+      controlsAfterFramedFailure === 0 && altFramedFailure === BUILTIN_ALT,
+      `switched to built-in alt="${altFramedFailure}" controls=${controlsAfterFramedFailure}`
     );
 
     // Case 5c: the FIRST curated frame 404s before hydration (client JS

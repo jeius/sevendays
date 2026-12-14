@@ -1,6 +1,7 @@
 import type {
   AdminHomeReel,
   GalleryPhoto,
+  HomeReelFraming,
   HomeReelSaveFrame,
   SaveHomeReelInput,
 } from '@sevendays/types';
@@ -37,12 +38,14 @@ export function draftFromReel(reel: AdminHomeReel): HomeReelDraft {
   return {
     rotationEnabled: reel.rotationEnabled,
     removedReelOnlyFrameIds: [],
-    frames: reel.frames.map(
-      (frame): HomeReelSaveFrame =>
-        frame.source === 'gallery'
-          ? { source: 'gallery', galleryPhotoId: frame.galleryPhotoId }
-          : { source: 'reel-only', frameId: frame.id, alt: frame.title }
-    ),
+    frames: reel.frames.map((frame): HomeReelSaveFrame => {
+      // Absent framing stays absent: the draft's default is the shipped
+      // default, never a fabricated coordinate. A saved focus rides along.
+      const framing = frame.framing ? { framing: frame.framing } : {};
+      return frame.source === 'gallery'
+        ? { source: 'gallery', galleryPhotoId: frame.galleryPhotoId, ...framing }
+        : { source: 'reel-only', frameId: frame.id, alt: frame.title, ...framing };
+    }),
   };
 }
 
@@ -68,8 +71,22 @@ export function reorderHomeReelDraft(
   return { ...draft, frames };
 }
 
+// #383: the draft's framing is compared by VALUE, and its two "default"
+// spellings are one: absent (untouched) and null (explicit Reset) both mean
+// the shipped default, so setting then resetting an originally default
+// photo is clean. Only an effective change marks dirty.
+export function framingValueEquals(
+  a: HomeReelFraming | null | undefined,
+  b: HomeReelFraming | null | undefined
+): boolean {
+  if (!a || !b) {
+    return !a === !b;
+  }
+  return a.x === b.x && a.y === b.y && a.zoom === b.zoom;
+}
+
 function frameEquals(a: HomeReelSaveFrame, b: HomeReelSaveFrame): boolean {
-  if (a.source !== b.source) {
+  if (a.source !== b.source || !framingValueEquals(a.framing, b.framing)) {
     return false;
   }
   switch (a.source) {
@@ -415,4 +432,175 @@ export function setReelRotationEnabled(
   rotationEnabled: boolean
 ): HomeReelDraft {
   return { ...draft, rotationEnabled };
+}
+
+// --- #383 framing: stage, remember, and emit only effective differences ---
+
+/**
+ * Apply one staged framing to a draft row by its source-prefixed identity
+ * (never its index, so a reorder can never transfer a crop to a neighbour).
+ * `null` is an explicit Reset. Unknown row ids and equal values are no-ops
+ * (the same draft reference is returned).
+ */
+export function applyReelFraming(
+  draft: HomeReelDraft,
+  rowId: string,
+  next: HomeReelFraming | null
+): HomeReelDraft {
+  let changed = false;
+  const frames = draft.frames.map((frame): HomeReelSaveFrame => {
+    if (homeReelFrameRowId(frame) !== rowId) {
+      return frame;
+    }
+    if (framingValueEquals(frame.framing, next)) {
+      return frame;
+    }
+    changed = true;
+    return { ...frame, framing: next };
+  });
+  return changed ? { ...draft, frames } : draft;
+}
+
+/**
+ * The Save payload: every non-framing field complete, plus a `framing` key
+ * ONLY where the staged value differs from the seeded baseline, matched by
+ * source-prefixed identity (not index). Unchanged retained frames omit the
+ * key even on reorder; an edited or new frame sends its object; resetting a
+ * saved frame sends `null`; resetting an originally default frame omits.
+ */
+export function reelSaveInput(draft: HomeReelDraft, baseline: HomeReelDraft): SaveHomeReelInput {
+  const baselineByRowId = new Map(
+    baseline.frames.map((frame) => [homeReelFrameRowId(frame), frame] as const)
+  );
+  return {
+    rotationEnabled: draft.rotationEnabled,
+    removedReelOnlyFrameIds: draft.removedReelOnlyFrameIds,
+    frames: draft.frames.map((frame): HomeReelSaveFrame => {
+      const { framing, ...rest } = frame;
+      if (framing === undefined) {
+        return rest;
+      }
+      const previous = baselineByRowId.get(homeReelFrameRowId(frame))?.framing;
+      if (framing === null) {
+        return previous ? { ...rest, framing: null } : rest;
+      }
+      return framingValueEquals(framing, previous) ? rest : { ...rest, framing };
+    }),
+  };
+}
+
+/**
+ * Draft-only memory for removed Gallery rows: a removed pick's staged
+ * framing is remembered by Photo ID so re-adding the SAME photo restores
+ * it, while a new upload (another namespace) starts unframed. Cleared on a
+ * committed reseed.
+ */
+export type ReelFramingMemory = Record<string, HomeReelFraming | null>;
+
+export function rememberReelFraming(
+  memory: ReelFramingMemory,
+  frame: HomeReelSaveFrame
+): ReelFramingMemory {
+  if (frame.source !== 'gallery' || frame.framing === undefined) {
+    return memory;
+  }
+  return { ...memory, [homeReelFrameRowId(frame)]: frame.framing };
+}
+
+export function rememberedReelFraming(
+  memory: ReelFramingMemory,
+  rowId: string
+): HomeReelFraming | null | undefined {
+  return memory[rowId];
+}
+
+export function clearReelFramingMemory(): ReelFramingMemory {
+  return {};
+}
+
+export type ReelFramingMode = 'static' | 'rotating' | 'inactive';
+
+/**
+ * How one row would be shown on the homepage: a hidden/absent Gallery row
+ * is `inactive` (never leads; preview the rotating default and say it is
+ * not currently shown). Rotation Off shows only the first eligible frame:
+ * that row is the `static` lead and every other eligible row is `inactive`
+ * (public but not currently shown, never mislabelled "not public").
+ * Rotation On is `rotating` only with two or more eligible frames: with
+ * exactly one eligible frame that frame stays on screen, so it uses the
+ * static default.
+ */
+export function reelFramingMode(
+  draft: HomeReelDraft,
+  photos: readonly Pick<GalleryPhoto, 'id' | 'isActive' | 'categoryId'>[],
+  rowId: string
+): ReelFramingMode {
+  const frame = draft.frames.find((candidate) => homeReelFrameRowId(candidate) === rowId);
+  if (!frame) {
+    return 'inactive';
+  }
+  const byId = new Map(photos.map((photo) => [photo.id, photo]));
+  const eligible = (candidate: HomeReelSaveFrame): boolean => {
+    if (candidate.source !== 'gallery') {
+      return true;
+    }
+    const photo = byId.get(candidate.galleryPhotoId);
+    return photo ? isGalleryPhotoPublic(photo) : false;
+  };
+  if (!eligible(frame)) {
+    return 'inactive';
+  }
+  if (!draft.rotationEnabled) {
+    // Lead by identity: only the first eligible row is the one on screen.
+    return firstEligibleReelPick(draft, photos) === rowId ? 'static' : 'inactive';
+  }
+  return draft.frames.filter(eligible).length >= 2 ? 'rotating' : 'static';
+}
+
+// --- #383 final review: protect an open framing session -------------------
+
+/** The value a dialog opened now must keep for its whole lifetime: its row
+ * identity and the framing it opened with (never a later refetch's value). */
+export type ReelFramingSession = {
+  rowId: string;
+  initial: HomeReelFraming | null;
+};
+
+export function openReelFramingSession(
+  draft: HomeReelDraft,
+  rowId: string
+): ReelFramingSession | null {
+  const frame = draft.frames.find((candidate) => homeReelFrameRowId(candidate) === rowId);
+  return frame ? { rowId, initial: frame.framing ?? null } : null;
+}
+
+/**
+ * A refetch landing while a framing dialog is open is deferred, not reseeded
+ * under it: the open session is work in flight and its Apply must be staged
+ * against the value it opened with. Closing the dialog releases the reseed on
+ * the next render.
+ */
+export function planHomeReelReseedWithFramingSession(input: {
+  saved: HomeReelDraft;
+  prevSaved: HomeReelDraft;
+  draft: HomeReelDraft;
+  pendingCount: number;
+  session: ReelFramingSession | null;
+}): 'reseed' | 'defer' | 'none' {
+  const plan = planHomeReelReseed(input);
+  return plan === 'reseed' && input.session ? 'defer' : plan;
+}
+
+/** The framing target survives a reorder but is cleared once its row is
+ * genuinely gone from the draft (so it can never reopen unexpectedly). */
+export function retainFramingRowId(
+  framingRowId: string | null,
+  draft: HomeReelDraft
+): string | null {
+  if (!framingRowId) {
+    return null;
+  }
+  return draft.frames.some((frame) => homeReelFrameRowId(frame) === framingRowId)
+    ? framingRowId
+    : null;
 }

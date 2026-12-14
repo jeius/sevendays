@@ -353,6 +353,20 @@ describe('the home-reel public read cache (#380)', () => {
       },
       testEnv(url)
     );
+  const putReelFrames = (token: string, frames: unknown[]) =>
+    app.request(
+      '/api/v1/admin/home-reel',
+      {
+        method: 'PUT',
+        headers: { ...bearer(token), 'content-type': 'application/json' },
+        body: JSON.stringify({
+          rotationEnabled: false,
+          frames,
+          removedReelOnlyFrameIds: [],
+        }),
+      },
+      testEnv(url)
+    );
   const UNKNOWN = '99999999-9999-4999-8999-999999999999';
 
   beforeEach(() => {
@@ -446,6 +460,54 @@ describe('the home-reel public read cache (#380)', () => {
 
     mockedWriteAuditRow.mockRejectedValueOnce(new Error('forced audit failure'));
     expect((await putReel(token, [gallery.photoB])).status).toBe(500);
+    expect(store.keys()).toEqual(['/api/v1/home-reel']);
+  });
+
+  it('a framing-only Save evicts the reel read; an invalid crop evicts nothing', async () => {
+    setReadCacheStore(store);
+    const gallery = await loadGalleryFixtures(db);
+    const { token } = await signUpSession(url, 'reel-cache-framing@test.local');
+    const a = { x: 0.9, y: 0.2, zoom: 1.25 };
+    const b = { x: 0, y: 1, zoom: 3 };
+    expect(
+      (
+        await putReelFrames(token, [
+          { source: 'gallery', galleryPhotoId: gallery.photoA, framing: a },
+        ])
+      ).status
+    ).toBe(200);
+    const firstRead = (await (
+      await app.request('/api/v1/home-reel', undefined, testEnv(url))
+    ).json()) as { frames: { framing?: unknown }[] };
+    expect(firstRead.frames[0]?.framing).toEqual(a);
+    expect(store.keys()).toEqual(['/api/v1/home-reel']);
+
+    // Same membership, framing only: it still evicts.
+    expect(
+      (
+        await putReelFrames(token, [
+          { source: 'gallery', galleryPhotoId: gallery.photoA, framing: b },
+        ])
+      ).status
+    ).toBe(200);
+    expect(store.keys()).toEqual([]);
+    const secondRead = (await (
+      await app.request('/api/v1/home-reel', undefined, testEnv(url))
+    ).json()) as { frames: { framing?: unknown }[] };
+    expect(secondRead.frames[0]?.framing).toEqual(b);
+
+    // An off-grid zoom is a 400 and leaves the primed snapshot alone.
+    expect(
+      (
+        await putReelFrames(token, [
+          {
+            source: 'gallery',
+            galleryPhotoId: gallery.photoA,
+            framing: { x: 0.5, y: 0.5, zoom: 1.01 },
+          },
+        ])
+      ).status
+    ).toBe(400);
     expect(store.keys()).toEqual(['/api/v1/home-reel']);
   });
 });
