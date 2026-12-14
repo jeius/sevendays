@@ -1,4 +1,4 @@
-import type { HomeReel } from '@sevendays/types';
+import type { HomeReel, HomeReelFraming } from '@sevendays/types';
 import { GALLERY_ALT_FALLBACK } from './viewer';
 
 // The homepage reel (#380 slice 1, #381 slice 2): the tolerant read keeps
@@ -17,7 +17,12 @@ export async function loadHomeReel(read: () => Promise<HomeReel>): Promise<HomeR
   }
 }
 
-export type HomeReelHeroImage = { id: string; src: string; alt: string };
+export type HomeReelHeroImage = {
+  id: string;
+  src: string;
+  alt: string;
+  framing?: HomeReelFraming;
+};
 
 export type ResolvedHomeReel =
   | { mode: 'static'; lead: HomeReelHeroImage }
@@ -31,6 +36,9 @@ export function resolveHomeReel(
     id: frame.id,
     src: frame.photoUrl,
     alt: frame.title ?? GALLERY_ALT_FALLBACK,
+    // #383: the saved focus rides along only when set, so an unframed
+    // frame keeps #382's exact shape. The frame object is never mutated.
+    ...(frame.framing === undefined ? {} : { framing: frame.framing }),
   }));
   if (reel?.rotationEnabled && frames.length >= 2) {
     return { mode: 'rotating', frames };

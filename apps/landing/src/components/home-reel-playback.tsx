@@ -1,7 +1,8 @@
+import { projectCover } from '@sevendays/types';
 import { cn } from 'cn';
 import { Pause, Play } from 'lucide-react';
 import type { RefObject } from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { HomeReelHeroImage, ResolvedHomeReel } from '../lib/home-reel';
 
 // The curated homepage reel playback (#381 slice 2, restoring #369's
@@ -65,7 +66,14 @@ export function HomeReelPlayback({
   // `failed` state when the mounted image is already complete-but-broken;
   // the built-in is guarded exactly as onError guards it (no flip-flop).
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const boxObserverRef = useRef<ResizeObserver | null>(null);
+  const [box, setBox] = useState<{ width: number; height: number } | null>(null);
+  const [natural, setNatural] = useState<{ src: string; width: number; height: number } | null>(
+    null
+  );
   const activeSrc = active.src;
+  const activeFraming = active.framing;
+  const framed = activeFraming !== undefined;
   useEffect(() => {
     const img = imgRef.current;
     if (!img) return;
@@ -74,29 +82,117 @@ export function HomeReelPlayback({
     }
   }, [activeSrc, fallback.src]);
 
+  // The untransformed visible hero box. ResizeObserver's contentRect ignores
+  // the composition's scroll drift and entrance transforms, so placement is
+  // computed in the box's own coordinates and the outer motion stays on top.
+  // The callback ref follows each keyed wrapper (frame change), skips
+  // zero-size boxes and disconnects on unmount.
+  const measureBox = useCallback((element: HTMLDivElement | null) => {
+    boxObserverRef.current?.disconnect();
+    boxObserverRef.current = null;
+    if (!element) {
+      setBox(null);
+      return;
+    }
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect || rect.width <= 0 || rect.height <= 0) return;
+      setBox({ width: rect.width, height: rect.height });
+    });
+    observer.observe(element);
+    boxObserverRef.current = observer;
+  }, []);
+  useEffect(() => () => boxObserverRef.current?.disconnect(), []);
+
+  // Natural size on load, or immediately for an already-complete (cached)
+  // mount, which never fires onLoad after hydration. Tagged by src so a stale
+  // measurement from the previous frame can never place the next one.
+  useEffect(() => {
+    if (!framed) return;
+    const img = imgRef.current;
+    if (!img || img.getAttribute('src') !== activeSrc) return;
+    if (img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      setNatural({ src: activeSrc, width: img.naturalWidth, height: img.naturalHeight });
+    }
+  }, [framed, activeSrc]);
+
+  const onHeroLoad = () => {
+    const img = imgRef.current;
+    if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
+    setNatural({ src: activeSrc, width: img.naturalWidth, height: img.naturalHeight });
+  };
+
+  const alignment = isBuiltin || reel.mode === 'static' ? { x: 1, y: 0.5 } : { x: 0.5, y: 0.2 };
+  const naturalSize = natural?.src === activeSrc ? natural : null;
+  const projected =
+    activeFraming && box && naturalSize
+      ? projectCover(naturalSize, box, activeFraming, alignment)
+      : null;
+  const motionClass =
+    isBuiltin || reel.mode === 'static' ? 'animate-rack-focus' : 'animate-plate-dissolve';
+
   return (
     <>
       <div
         ref={backgroundRef}
         className='pointer-events-none absolute inset-0 will-change-transform'
       >
-        <img
-          ref={imgRef}
-          key={active.id}
-          src={active.src}
-          alt={active.alt}
-          onError={() => {
-            // Only a curated failure transitions; a built-in failure
-            // leaves the built-in in place (no flip-flop loop).
-            if (active.src !== fallback.src) setFailed(true);
-          }}
-          className={cn(
-            'size-full object-cover opacity-65',
-            isBuiltin || reel.mode === 'static'
-              ? 'animate-rack-focus object-right'
-              : 'animate-plate-dissolve object-[50%_20%]'
-          )}
-        />
+        {framed ? (
+          // #383: the entrance motion sits on the clipping wrapper, so a
+          // keyframe's transform can never override the placement transform
+          // on the image (CSS animations win over inline styles).
+          <div
+            key={active.id}
+            ref={measureBox}
+            className={cn('absolute inset-0 overflow-hidden', motionClass)}
+          >
+            <img
+              ref={imgRef}
+              key={active.id}
+              src={active.src}
+              alt={active.alt}
+              onLoad={onHeroLoad}
+              onError={() => {
+                // Only a curated failure transitions; a built-in failure
+                // leaves the built-in in place (no flip-flop loop).
+                if (active.src !== fallback.src) setFailed(true);
+              }}
+              className={cn(
+                'opacity-65',
+                projected ? 'absolute max-w-none' : 'size-full object-cover'
+              )}
+              style={
+                projected
+                  ? {
+                      width: projected.size.width,
+                      height: projected.size.height,
+                      left: '50%',
+                      top: '50%',
+                      transform: `translate(-50%, -50%) translate(${projected.offset.x}px, ${projected.offset.y}px)`,
+                    }
+                  : undefined
+              }
+            />
+          </div>
+        ) : (
+          <img
+            ref={imgRef}
+            key={active.id}
+            src={active.src}
+            alt={active.alt}
+            onError={() => {
+              // Only a curated failure transitions; a built-in failure
+              // leaves the built-in in place (no flip-flop loop).
+              if (active.src !== fallback.src) setFailed(true);
+            }}
+            className={cn(
+              'size-full object-cover opacity-65',
+              isBuiltin || reel.mode === 'static'
+                ? 'animate-rack-focus object-right'
+                : 'animate-plate-dissolve object-[50%_20%]'
+            )}
+          />
+        )}
       </div>
 
       {showControls && (
