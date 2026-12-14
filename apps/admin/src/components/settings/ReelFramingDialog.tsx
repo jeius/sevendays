@@ -117,6 +117,12 @@ export function ReelFramingDialog({
   // touch-move listener survives the refused second touch-start, so every
   // crop it emits for the rest of that gesture must be ignored.
   const multiTouchRef = useRef(false);
+  // A gesture's final drag update is scheduled through requestAnimationFrame
+  // and can land AFTER interaction end. Accept callbacks until our own
+  // settlement frame (queued behind it) runs, then reconcile with the
+  // canonical value so display and Apply agree.
+  const settlingRef = useRef(false);
+  const settleRafRef = useRef<number | null>(null);
   // The canonical focus is the source of truth; `crop` is only the
   // library's pixel translation for the ACTIVE box.
   const focusRef = useRef<Point | null>(initial ? { x: initial.x, y: initial.y } : null);
@@ -149,7 +155,6 @@ export function ReelFramingDialog({
 
   const ready = imageStatus === 'ready' && media !== null && media.width > 0 && media.height > 0;
   const alignment = ALIGNMENT[mode];
-  const framing = focus ? { x: focus.x, y: focus.y, zoom } : null;
 
   // Measure the ACTIVE box through a callback ref: it fires exactly when the
   // node mounts, so the first measurement never races the dialog's layout.
@@ -231,7 +236,10 @@ export function ReelFramingDialog({
     // displayed crop, and only bracketed user input may move the canonical
     // focus. Accepting them could change what staff see without changing
     // what Apply saves.
-    if (!interactingRef.current || !ready || !media || box.width === 0 || box.height === 0) {
+    if (!interactingRef.current && !settlingRef.current) {
+      return;
+    }
+    if (!ready || !media || box.width === 0 || box.height === 0) {
       return;
     }
     const before = cropRef.current;
@@ -450,26 +458,42 @@ export function ReelFramingDialog({
                     }
                   }}
                   onInteractionStart={() => {
+                    if (settleRafRef.current !== null) {
+                      cancelAnimationFrame(settleRafRef.current);
+                      settleRafRef.current = null;
+                    }
+                    settlingRef.current = false;
                     interactingRef.current = true;
                   }}
                   onInteractionEnd={() => {
                     interactingRef.current = false;
-                    multiTouchRef.current = false;
-                    // Re-project from the canonical value after ANY gesture:
-                    // the library may have emitted a crop in another zoom's
-                    // pixel space during the interaction.
-                    if (!ready || !media || box.width === 0) {
-                      return;
-                    }
-                    const current = focusRef.current;
-                    const next = projectCover(
-                      media,
-                      box,
-                      current ? { x: current.x, y: current.y, zoom: zoomRef.current } : null,
-                      alignment
-                    ).offset;
-                    cropRef.current = next;
-                    setCrop(next);
+                    settlingRef.current = true;
+                    const reproject = () => {
+                      if (!ready || !media || box.width === 0) {
+                        return;
+                      }
+                      const current = focusRef.current;
+                      const next = projectCover(
+                        media,
+                        box,
+                        current ? { x: current.x, y: current.y, zoom: zoomRef.current } : null,
+                        alignment
+                      ).offset;
+                      cropRef.current = next;
+                      setCrop(next);
+                    };
+                    // Re-project now, then once more after any drag update
+                    // already queued for this gesture (rAF is FIFO: the
+                    // library's frame runs before ours), so the final
+                    // accepted drag is never dropped and a late callback
+                    // can never leave display out of sync with Apply.
+                    reproject();
+                    settleRafRef.current = requestAnimationFrame(() => {
+                      settleRafRef.current = null;
+                      settlingRef.current = false;
+                      multiTouchRef.current = false;
+                      reproject();
+                    });
                   }}
                   mediaProps={{
                     alt,
@@ -571,9 +595,14 @@ export function ReelFramingDialog({
                 className='min-h-10'
                 disabled={!ready}
                 onClick={() => {
-                  if (ready) {
-                    onApply(framing);
+                  if (!ready) {
+                    return;
                   }
+                  // Read the canonical REFS, not the last render: a gesture's
+                  // final accepted drag update may have landed between render
+                  // and this click.
+                  const current = focusRef.current;
+                  onApply(current ? { x: current.x, y: current.y, zoom: zoomRef.current } : null);
                 }}
               >
                 Apply framing

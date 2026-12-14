@@ -570,6 +570,15 @@ async function openFramingPending(page, title) {
   return trigger;
 }
 
+// React Query's focus manager listens on window 'visibilitychange' in v5;
+// dispatching it forces the card's 'always' refetch without a page reload.
+async function forceWindowRefetch(page, settleMs = 800) {
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForTimeout(settleMs);
+}
+
 const readCanonical = (page) =>
   page.getByTestId('reel-framing-canonical').evaluate((el) => ({
     x: el.dataset.x === '' ? null : Number(el.dataset.x),
@@ -1366,10 +1375,8 @@ try {
   const retainedFraming = retainedPhoto.framing;
   retainedPhoto.photoUrl = `${fixtureOrigin}/images/slow-framing.jpg`;
   retainedPhoto.framing = { x: 0.4, y: 0.6, zoom: 1.3 };
-  state.imageDelayMs = 900;
-  await page.reload({ waitUntil: 'networkidle', timeout: 60_000 });
-  await selectSiteTab(page);
-  await page.getByRole('heading', { name: 'Upload to Reel' }).waitFor({ timeout: 30_000 });
+  state.imageDelayMs = 2000;
+  await forceWindowRefetch(page);
   await openFramingPending(page, 'Reel framing photo');
   const loadingSeen = await page.getByTestId('reel-framing-loading').isVisible();
   const applyDisabledLoading = await page
@@ -1388,9 +1395,7 @@ try {
 
   state.brokenImages.add('/images/broken-framing.jpg');
   retainedPhoto.photoUrl = `${fixtureOrigin}/images/broken-framing.jpg`;
-  await page.reload({ waitUntil: 'networkidle', timeout: 60_000 });
-  await selectSiteTab(page);
-  await page.getByRole('heading', { name: 'Upload to Reel' }).waitFor({ timeout: 30_000 });
+  await forceWindowRefetch(page);
   await openFramingPending(page, 'Reel framing photo');
   const unavailableSeen = await page
     .getByTestId('reel-framing-unavailable')
@@ -1408,9 +1413,7 @@ try {
   retainedPhoto.photoUrl = retainedUrl;
   retainedPhoto.framing = retainedFraming;
   state.brokenImages.delete('/images/broken-framing.jpg');
-  await page.reload({ waitUntil: 'networkidle', timeout: 60_000 });
-  await selectSiteTab(page);
-  await page.getByRole('heading', { name: 'Upload to Reel' }).waitFor({ timeout: 30_000 });
+  await forceWindowRefetch(page);
   check(
     'framing-readiness-and-rotation-off',
     secondEligibleCanonical.mode === 'inactive' &&
@@ -1723,7 +1726,12 @@ try {
   const afterRepick = await readCanonical(page);
   await page.getByRole('button', { name: 'Cancel' }).click();
   await openFraming(page, 'Reel framing photo');
+  // Give the crop slack on both axes first: as the lead it opens clamped to
+  // the static right-center edge, where a left/down drag is legitimately
+  // blocked and would stage nothing.
+  await setZoom(page, 1.5);
   await dragCropper(page, -36, 26);
+  await page.waitForTimeout(120);
   const reelOnlyApplied = await readCanonical(page);
   await page.getByRole('button', { name: 'Apply framing' }).click();
   await page.getByRole('button', { name: 'Remove Reel framing photo from the reel' }).click();
@@ -1949,16 +1957,28 @@ try {
     25_000
   );
   const dialogSurvivesError = (await page.getByTestId('reel-framing-dialog').count()) === 1;
-  const stagedSurvivesError = sameCanonical(await readCanonical(page), stagedBeforeError);
+  const stagedSurvivesError =
+    dialogSurvivesError && sameCanonical(await readCanonical(page), stagedBeforeError);
   state.reelReadMode = 'ok';
   // The open modal legitimately intercepts pointer events for the card
   // behind it; invoke the retry control directly to exercise its handler.
-  await page.getByRole('button', { name: 'Retry' }).evaluate((el) => el.click());
+  // A card that unmounted its error state is recorded by the next
+  // assertions instead of aborting the probe.
+  try {
+    await page.getByRole('button', { name: 'Retry' }).evaluate((el) => el.click());
+  } catch {}
   await page.waitForTimeout(1000);
   const dialogSurvivesRetry = (await page.getByTestId('reel-framing-dialog').count()) === 1;
-  const stagedSurvivesRetry = sameCanonical(await readCanonical(page), stagedBeforeError);
-  await page.getByRole('button', { name: 'Apply framing' }).click();
-  const stagedApplied = (await page.getByText('Custom framing').count()) > 0;
+  const stagedSurvivesRetry =
+    dialogSurvivesRetry && sameCanonical(await readCanonical(page), stagedBeforeError);
+  let stagedApplied = false;
+  try {
+    await page.getByRole('button', { name: 'Apply framing' }).click({ timeout: 10_000 });
+    stagedApplied = (await page.getByText('Custom framing').count()) > 0;
+  } catch {
+    // A card that unmounts the dialog on a background error is exactly the
+    // regression this case names: record it instead of aborting the probe.
+  }
   check(
     'framing-session-survives-error-retry',
     errorBannerSeen &&
