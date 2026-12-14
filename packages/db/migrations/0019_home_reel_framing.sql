@@ -1,0 +1,4 @@
+ALTER TABLE "home_reel_frames" ADD COLUMN "focus_x" double precision;--> statement-breakpoint
+ALTER TABLE "home_reel_frames" ADD COLUMN "focus_y" double precision;--> statement-breakpoint
+ALTER TABLE "home_reel_frames" ADD COLUMN "zoom_ticks" integer;--> statement-breakpoint
+ALTER TABLE "home_reel_frames" ADD CONSTRAINT "home_reel_frames_framing_shape" CHECK (("home_reel_frames"."focus_x" is null and "home_reel_frames"."focus_y" is null and "home_reel_frames"."zoom_ticks" is null) or ("home_reel_frames"."focus_x" is not null and "home_reel_frames"."focus_y" is not null and "home_reel_frames"."zoom_ticks" is not null and "home_reel_frames"."focus_x" >= 0 and "home_reel_frames"."focus_x" <= 1 and "home_reel_frames"."focus_y" >= 0 and "home_reel_frames"."focus_y" <= 1 and "home_reel_frames"."zoom_ticks" between 20 and 60));

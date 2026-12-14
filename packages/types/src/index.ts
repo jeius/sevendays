@@ -8,6 +8,7 @@ export * from './branch.js';
 export * from './frames.js';
 export * from './gallery.js';
 export * from './home-reel.js';
+export * from './home-reel-framing.js';
 export * from './inclusion.js';
 export * from './media.js';
 export * from './package.js';

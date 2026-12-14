@@ -347,6 +347,49 @@ describe('admin_mutation events (M6 #183, one per committed CMS write)', () => {
     expect(reelLines[0]?.route).toBe('/api/v1/admin/home-reel');
   });
 
+  it('a framing-only home-reel Save → one line and the new framing, no media event', async () => {
+    const [cat] = await db
+      .insert(galleryCategories)
+      .values({ name: 'Framing Cat', position: 1 })
+      .returning({ id: galleryCategories.id });
+    const [photo] = await db
+      .insert(galleryPhotos)
+      .values({
+        r2Key: 'gallery/aaaaaaaa-0000-4000-8000-0000000000ab.jpg',
+        title: 'Framing photo',
+        categoryId: cat?.id,
+        position: 1,
+      })
+      .returning({ id: galleryPhotos.id });
+    if (!photo) throw new Error('photo fixture missing');
+    expect(
+      (
+        await authed('PUT', '/api/v1/admin/home-reel', 'mut-reel-framing-seed@sevendays.test', {
+          rotationEnabled: false,
+          frames: [{ source: 'gallery', galleryPhotoId: photo.id }],
+          removedReelOnlyFrameIds: [],
+        })
+      ).status
+    ).toBe(200);
+
+    const lines = captureLines();
+    const framing = { x: 0.9, y: 0.2, zoom: 1.25 };
+    const res = await authed('PUT', '/api/v1/admin/home-reel', 'mut-reel-framing@sevendays.test', {
+      rotationEnabled: false,
+      frames: [{ source: 'gallery', galleryPhotoId: photo.id, framing }],
+      removedReelOnlyFrameIds: [],
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { frames: { framing?: unknown }[] };
+    expect(body.frames[0]?.framing).toEqual(framing);
+    expect(mutations(lines).filter((line) => line.entity === 'home-reel')).toHaveLength(1);
+    expect(
+      lines
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+        .filter((line) => line.evt === 'media_failure')
+    ).toEqual([]);
+  });
+
   it('accept testimonial-submission → one line: entity testimonial-submission, entityId = the submission id (M7 #216)', async () => {
     const lines = captureLines();
     expect(
