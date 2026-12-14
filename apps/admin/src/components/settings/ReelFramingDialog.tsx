@@ -7,6 +7,7 @@
 // Only the card mutates the draft; Apply hands the staged value back.
 import type { HomeReelFraming, Point, Size } from '@sevendays/types';
 import { focusAfterPan, projectCover } from '@sevendays/types';
+import { Badge } from '@sevendays/ui/components/badge';
 import { Button } from '@sevendays/ui/components/button';
 import {
   Dialog,
@@ -16,6 +17,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@sevendays/ui/components/dialog';
+import { Check, Monitor, RotateCcw, Smartphone } from 'lucide-react';
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react';
 import Cropper from 'react-easy-crop';
 import type { ReelFramingMode } from '#/lib/home-reel-state';
@@ -28,6 +30,16 @@ const SHAPES: Record<PreviewShape, Size> = {
   phone: { width: 390, height: 844 * HERO_MIN_VH },
   desktop: { width: 1280, height: 720 * HERO_MIN_VH },
 };
+const DEVICES = [
+  { id: 'phone', name: 'Phone', dimensions: '390×844', icon: Smartphone },
+  { id: 'desktop', name: 'Desktop', dimensions: '1280×720', icon: Monitor },
+] as const;
+
+const PREVIEW_LABEL: Record<ReelFramingMode, string> = {
+  static: 'Static preview',
+  rotating: 'Rotating preview',
+  inactive: 'Inactive',
+};
 
 // The shipped default placement per mode: static leads use right center
 // (100% / 50%); rotating frames (and an inactive/hidden preview, which is
@@ -39,6 +51,41 @@ const ALIGNMENT: Record<ReelFramingMode, Point> = {
 };
 
 export type PreviewShape = 'phone' | 'desktop';
+
+// Approximate the landing hero's copy and links in image space. The guides
+// scale with the visible hero, never with the zoomed photo underneath.
+function HeroGuides({ shape }: { shape: PreviewShape }) {
+  return (
+    <div aria-hidden='true' className='pointer-events-none absolute inset-0'>
+      <div className='absolute inset-0 bg-linear-to-r from-brand-ink/65 via-brand-ink/20 to-transparent' />
+      <div className='absolute inset-0 bg-linear-to-t from-brand-ink/65 via-transparent to-brand-ink/10' />
+      <svg
+        aria-hidden='true'
+        viewBox='0 0 320 184'
+        className={`absolute fill-white/80 ${
+          shape === 'phone' ? 'bottom-[8%] left-[6%] w-[82%]' : 'bottom-[14%] left-[7%] w-[38%]'
+        }`}
+      >
+        <rect width='274' height='22' rx='4' />
+        <rect y='32' width='194' height='22' rx='4' />
+        <g className='fill-white/50'>
+          <rect y='78' width='316' height='8' rx='3' />
+          <rect y='96' width='248' height='8' rx='3' />
+        </g>
+        <rect y='138' width='126' height='44' rx='8' />
+        <rect
+          x='139'
+          y='139'
+          width='104'
+          height='42'
+          rx='7'
+          className='fill-none stroke-white/80'
+          strokeWidth='2'
+        />
+      </svg>
+    </div>
+  );
+}
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const roundTick = (zoom: number) => clamp(Math.round(zoom * 20) / 20, 1, 3);
@@ -208,8 +255,7 @@ export function ReelFramingDialog({
     }
   };
 
-  const activeShape = SHAPES[shape];
-  const maxWidth = shape === 'phone' ? 260 : 520;
+  const ratio = SHAPES[shape].width / SHAPES[shape].height;
 
   return (
     <Dialog
@@ -224,56 +270,77 @@ export function ReelFramingDialog({
         data-testid='reel-framing-dialog'
         onKeyDown={handleKeyDown}
         showCloseButton
-        className='reel-framing-dialog flex max-h-[calc(100dvh-2rem)] w-full max-w-2xl flex-col gap-3 overflow-hidden p-4 duration-100 data-closed:zoom-out-100 data-open:zoom-in-100 motion-reduce:animate-none sm:max-w-2xl sm:p-5'
+        className='reel-framing-dialog grid h-[min(48rem,calc(100dvh-2rem))] w-[calc(100%-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-3 overflow-hidden p-4 sm:max-w-[44rem] sm:p-5'
       >
-        {/* Scoped only to this dialog: a fade-only open/close (no scale) and
-            no motion at all under reduced motion; the shared primitive is
-            untouched. */}
+        {/* Scale would distort the cropper's first bounding box. Override the
+            primitive's keyframes locally, including the reverse transition. */}
         <style>{`
-          [data-testid='reel-framing-dialog'][data-open] { --tw-enter-scale: 1 !important; }
-          [data-testid='reel-framing-dialog'][data-closed] { --tw-exit-scale: 1 !important; }
+          @keyframes reel-framing-fade {
+            from { opacity: 0; }
+            to { opacity: 1; }
+          }
+          .reel-framing-dialog[data-open] { animation: reel-framing-fade 100ms ease-out; }
+          .reel-framing-dialog[data-closed] { animation: reel-framing-fade 100ms ease-in reverse both; }
           @media (prefers-reduced-motion: reduce) {
-            [data-testid='reel-framing-dialog'] { animation: none !important; }
+            .reel-framing-dialog:is([data-open], [data-closed]),
+            [data-slot='dialog-overlay']:has(~ .reel-framing-dialog) { animation: none; }
+            .reel-framing-dialog button { transition: none; translate: none; }
           }
         `}</style>
-        <DialogHeader>
-          <DialogTitle>Adjust framing</DialogTitle>
-          <DialogDescription>
-            Drag or use the arrow keys to move the photo, and the zoom slider to scale it. One
-            setting is shared by both screen sizes; Reset returns to the shipped default.
-          </DialogDescription>
+        <DialogHeader className='pr-10'>
+          <div className='flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1'>
+            <DialogTitle>Adjust framing</DialogTitle>
+            <Badge variant='outline'>{PREVIEW_LABEL[mode]}</Badge>
+          </div>
+          {mode === 'inactive' ? (
+            <p className='text-[13px]'>
+              This photo is not public. Adjusting it won’t make it visible.
+            </p>
+          ) : null}
         </DialogHeader>
 
-        <div
-          role='tablist'
-          aria-label='Preview screen size'
-          className='grid grid-cols-2 gap-1 rounded-lg bg-muted p-1'
-        >
-          {(['phone', 'desktop'] as const).map((option) => (
-            <button
-              key={option}
-              type='button'
-              role='tab'
-              aria-selected={shape === option}
-              data-testid={`reel-framing-shape-${option}`}
-              onClick={() => setShape(option)}
-              className={`rounded-md px-3 py-2 font-semibold text-[13px] transition-colors ${
-                shape === option
-                  ? 'bg-background text-foreground shadow-sm ring-1 ring-foreground/10'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              {option === 'phone' ? 'Phone 390×844' : 'Desktop 1280×720'}
-            </button>
-          ))}
-        </div>
+        <div className='-mx-1 grid min-h-0 grid-rows-[auto_auto_minmax(10rem,1fr)_auto_auto] gap-3 overflow-y-auto overscroll-contain px-1'>
+          <DialogDescription className='text-[13px]'>
+            Check both screen sizes. They share one framing, but the visible edges differ.
+          </DialogDescription>
+          <div role='group' aria-label='Preview screen size' className='grid grid-cols-2 gap-2'>
+            {DEVICES.map(({ id, name, dimensions, icon: Icon }) => (
+              <button
+                key={id}
+                type='button'
+                aria-pressed={shape === id}
+                data-testid={`reel-framing-shape-${id}`}
+                onClick={() => setShape(id)}
+                className={`relative flex min-h-14 cursor-pointer items-center justify-center gap-2 rounded-xl border py-1.5 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover max-[400px]:pr-4 sm:gap-3 ${
+                  shape === id
+                    ? 'border-primary bg-primary text-primary-foreground'
+                    : 'border-border bg-popover text-foreground hover:bg-muted'
+                }`}
+              >
+                <Icon aria-hidden='true' className='size-5 sm:size-6' />
+                <span>
+                  <span className='block font-semibold'>{name}</span>
+                  <span className='block text-xs tabular-nums'>{dimensions}</span>
+                </span>
+                {shape === id ? (
+                  <Check
+                    aria-hidden='true'
+                    className='absolute right-1 size-3 min-[400px]:right-3 min-[400px]:size-4'
+                  />
+                ) : null}
+              </button>
+            ))}
+          </div>
 
-        <div className='min-h-0 flex-1 overflow-y-auto'>
-          <div
-            style={{ aspectRatio: `${activeShape.width} / ${activeShape.height}`, maxWidth }}
-            className='relative mx-auto w-full overflow-hidden rounded-lg bg-muted ring-1 ring-foreground/10'
-          >
-            <div ref={measureBox} data-testid='reel-framing-box' className='relative size-full'>
+          {/* Fit the entire hero in the space left by the controls. Only the
+              inner box changes size when staff switch the preview. */}
+          <div className='grid place-items-center rounded-xl bg-muted/50 p-2 ring-1 ring-foreground/10 [container-type:size]'>
+            <div
+              ref={measureBox}
+              data-testid='reel-framing-box'
+              style={{ aspectRatio: ratio, width: `min(100cqw, calc(100cqh * ${ratio}))` }}
+              className='relative overflow-hidden rounded-lg bg-brand-ink ring-1 ring-foreground/10 has-focus-visible:ring-2 has-focus-visible:ring-ring has-focus-visible:ring-offset-2 has-focus-visible:ring-offset-popover'
+            >
               {mounted && box.width > 0 && box.height > 0 ? (
                 <Cropper
                   image={src}
@@ -284,6 +351,7 @@ export function ReelFramingDialog({
                   minZoom={1}
                   maxZoom={3}
                   zoomWithScroll={false}
+                  showGrid={false}
                   keyboardStep={8}
                   onCropChange={handleCropChange}
                   onZoomChange={(next) => {
@@ -308,52 +376,34 @@ export function ReelFramingDialog({
                   }}
                 />
               ) : null}
-              {/* Approximate landing hero copy/button placement; never
-                  interactive, so it can never steal a cropper gesture. */}
-              <div aria-hidden='true' className='pointer-events-none absolute inset-0'>
-                <div className='absolute inset-0 bg-gradient-to-r from-black/70 via-black/30 to-transparent' />
-                <div className='absolute inset-x-0 bottom-0 h-1/3 bg-gradient-to-t from-black/70 to-transparent' />
-                <div className='absolute bottom-[9%] left-[8%] flex max-w-[72%] flex-col gap-1.5'>
-                  <span className='h-2.5 w-24 max-w-full rounded-sm bg-white/80' />
-                  <span className='h-2.5 w-16 max-w-full rounded-sm bg-white/70' />
-                  <span className='mt-0.5 h-1 w-32 max-w-full rounded-sm bg-white/45' />
-                  <span className='flex gap-1.5 pt-1'>
-                    <span className='h-4 w-12 rounded bg-white/80' />
-                    <span className='h-4 w-10 rounded border border-white/70' />
-                  </span>
-                </div>
-              </div>
+              <HeroGuides shape={shape} />
             </div>
           </div>
-          <p className='mx-auto mt-2 max-w-[520px] text-[12px] text-muted-foreground'>
-            {mode === 'inactive'
-              ? 'This photo is not public right now, so it will not appear on the homepage. The preview shows the rotating default; its slot is kept.'
-              : `Previewing ${shape === 'phone' ? 'Phone 390×844' : 'Desktop 1280×720'}. Switch screen size to check the other hero; visible edges differ by screen, and nothing publishes until Save.`}
+          <p className='text-[13px] text-muted-foreground'>
+            Drag or use arrow keys to move the photo. Guides show where text and buttons may appear.
           </p>
-        </div>
 
-        <div className='flex items-center gap-3'>
-          <label htmlFor='reel-framing-zoom' className='text-[13px]'>
-            Zoom
-          </label>
-          <input
-            id='reel-framing-zoom'
-            data-testid='reel-framing-zoom'
-            aria-label='Zoom'
-            type='range'
-            min={1}
-            max={3}
-            step={0.05}
-            value={zoom}
-            className='min-w-0 flex-1 accent-primary'
-            onChange={(event) => applyZoom(Number(event.target.value))}
-          />
-          <output
-            data-testid='reel-framing-zoom-value'
-            className='w-12 shrink-0 text-right text-[13px] tabular-nums'
-          >
-            {zoom.toFixed(2)}×
-          </output>
+          <div className='flex items-center gap-3 font-medium text-[13px]'>
+            <label htmlFor='reel-framing-zoom'>Zoom</label>
+            <input
+              id='reel-framing-zoom'
+              data-testid='reel-framing-zoom'
+              aria-label='Zoom'
+              type='range'
+              min={1}
+              max={3}
+              step={0.05}
+              value={zoom}
+              className='h-8 min-w-0 flex-1 cursor-pointer accent-primary'
+              onChange={(event) => applyZoom(Number(event.target.value))}
+            />
+            <output
+              data-testid='reel-framing-zoom-value'
+              className='w-12 shrink-0 text-right tabular-nums'
+            >
+              {zoom.toFixed(2)}×
+            </output>
+          </div>
         </div>
 
         <output
@@ -370,16 +420,25 @@ export function ReelFramingDialog({
             : `Shipped default at ${zoom.toFixed(2)}×`}
         </output>
 
-        <DialogFooter className='shrink-0 border-border border-t pt-3'>
-          <Button type='button' variant='ghost' size='sm' onClick={reset}>
-            Reset
-          </Button>
-          <Button type='button' variant='outline' size='sm' onClick={onCancel}>
-            Cancel
-          </Button>
-          <Button type='button' size='sm' onClick={() => onApply(framing)}>
-            Apply framing
-          </Button>
+        <DialogFooter className='flex-col gap-4 border-border border-t pt-3 sm:flex-col sm:gap-2'>
+          <p className='text-balance text-muted-foreground text-xs max-sm:order-last'>
+            Apply updates the draft. Save in Home Reel to{' '}
+            {mode === 'inactive' ? 'keep this framing.' : 'publish changes.'}
+          </p>
+          <div className='flex flex-wrap items-center gap-2'>
+            <Button type='button' variant='ghost' className='min-h-10 px-2' onClick={reset}>
+              <RotateCcw aria-hidden='true' />
+              Reset
+            </Button>
+            <div className='ml-auto flex gap-2'>
+              <Button type='button' variant='outline' className='min-h-10' onClick={onCancel}>
+                Cancel
+              </Button>
+              <Button type='button' className='min-h-10' onClick={() => onApply(framing)}>
+                Apply framing
+              </Button>
+            </div>
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>
