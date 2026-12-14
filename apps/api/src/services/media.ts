@@ -119,31 +119,10 @@ export type VerifyStagingResult =
  * that was never minted by presign is refused without any bucket write,
  * exactly as on the commit path.
  */
-export async function verifyStagingObject(
-  bucket: R2Bucket,
-  input: { stagingKey: string; purpose: MediaPurpose }
-): Promise<VerifyStagingResult> {
-  const stagingKey = mediaStagingKeySchema.safeParse(input.stagingKey);
-  if (!stagingKey.success) {
-    return {
-      ok: false,
-      reason: 'foreign_key',
-      details: [
-        {
-          path: ['key'],
-          message: 'must be a tmp/<uuid>.jpg or tmp/<uuid>.png staging key minted by presign',
-        },
-      ],
-    };
-  }
-  const obj = await bucket.head(stagingKey.data);
-  if (!obj) {
-    return {
-      ok: false,
-      reason: 'not_found',
-      details: [{ path: ['key'], message: 'no object at the staging key' }],
-    };
-  }
+function stagingViolations(
+  obj: { size: number; httpMetadata?: { contentType?: string } },
+  purpose: MediaPurpose
+): { violations: { path: string[]; message: string }[]; contentType: string } {
   const violations: { path: string[]; message: string }[] = [];
   if (obj.size > MAX_UPLOAD_BYTES) {
     violations.push({
@@ -154,7 +133,7 @@ export async function verifyStagingObject(
   // #246: allowed types are per-purpose, site-logo accepts PNG (owner
   // ruling 2026-11-13); every other purpose stays JPG-only (#170).
   const allowedTypes: readonly string[] =
-    input.purpose === 'site-logo' ? ['image/jpeg', 'image/png'] : ['image/jpeg'];
+    purpose === 'site-logo' ? ['image/jpeg', 'image/png'] : ['image/jpeg'];
   const contentType = obj.httpMetadata?.contentType ?? '';
   if (!allowedTypes.includes(contentType)) {
     violations.push({
@@ -162,10 +141,110 @@ export async function verifyStagingObject(
       message: `stored content type ${contentType || '(none)'} is not allowed`,
     });
   }
+  return { violations, contentType };
+}
+
+function foreignStagingKey(): {
+  ok: false;
+  reason: 'foreign_key';
+  details: { path: string[]; message: string }[];
+} {
+  return {
+    ok: false,
+    reason: 'foreign_key',
+    details: [
+      {
+        path: ['key'],
+        message: 'must be a tmp/<uuid>.jpg or tmp/<uuid>.png staging key minted by presign',
+      },
+    ],
+  };
+}
+
+export async function verifyStagingObject(
+  bucket: R2Bucket,
+  input: { stagingKey: string; purpose: MediaPurpose }
+): Promise<VerifyStagingResult> {
+  const stagingKey = mediaStagingKeySchema.safeParse(input.stagingKey);
+  if (!stagingKey.success) {
+    return foreignStagingKey();
+  }
+  const obj = await bucket.head(stagingKey.data);
+  if (!obj) {
+    return {
+      ok: false,
+      reason: 'not_found',
+      details: [{ path: ['key'], message: 'no object at the staging key' }],
+    };
+  }
+  const { violations, contentType } = stagingViolations(obj, input.purpose);
   if (violations.length > 0) {
     return { ok: false, reason: 'cap_violation', details: violations };
   }
   return { ok: true, stagingKey: stagingKey.data, contentType };
+}
+
+export type FetchStagingResult =
+  | { ok: true; stagingKey: string; contentType: string; body: ArrayBuffer }
+  | {
+      ok: false;
+      reason: 'foreign_key' | 'not_found' | 'cap_violation';
+      details: { path: string[]; message: string }[];
+    };
+
+/**
+ * Fetch + validate one staging object in a single read (#382 wave 2): the
+ * bytes returned are the exact bytes `putFinalObject` will promote, so a
+ * multi-upload Save can validate every object before promoting any of
+ * them — an object vanishing between a HEAD preflight and a second read
+ * can no longer strand an earlier valid upload. NEVER deletes staging:
+ * the caller owns staging lifetime and deletes it only after its own
+ * commit succeeds, leaving every not-yet-committed key retryable.
+ */
+export async function fetchStagingObject(
+  bucket: R2Bucket,
+  input: { stagingKey: string; purpose: MediaPurpose }
+): Promise<FetchStagingResult> {
+  const stagingKey = mediaStagingKeySchema.safeParse(input.stagingKey);
+  if (!stagingKey.success) {
+    return foreignStagingKey();
+  }
+  const obj = await bucket.get(stagingKey.data);
+  if (!obj) {
+    return {
+      ok: false,
+      reason: 'not_found',
+      details: [{ path: ['key'], message: 'no object at the staging key' }],
+    };
+  }
+  const { violations, contentType } = stagingViolations(obj, input.purpose);
+  if (violations.length > 0) {
+    return { ok: false, reason: 'cap_violation', details: violations };
+  }
+  const body =
+    typeof obj.arrayBuffer === 'function'
+      ? await obj.arrayBuffer()
+      : await new Response(obj.body as BodyInit).arrayBuffer();
+  return { ok: true, stagingKey: stagingKey.data, contentType, body };
+}
+
+/**
+ * Promote already-fetched bytes to their immutable final key (#382 wave
+ * 2): a COPY only — staging is left untouched for the caller's post-commit
+ * deletion, so any pre-commit rejection keeps the staging key retryable.
+ */
+export async function putFinalObject(
+  bucket: R2Bucket,
+  input: { purpose: MediaPurpose; contentType: string; body: ArrayBuffer }
+): Promise<string> {
+  const finalKey = `${FINAL_PREFIXES[input.purpose]}/${crypto.randomUUID()}.${EXTENSIONS[input.contentType as 'image/jpeg' | 'image/png']}`;
+  await bucket.put(finalKey, input.body, {
+    httpMetadata: {
+      contentType: input.contentType,
+      cacheControl: IMMUTABLE_CACHE_CONTROL,
+    },
+  });
+  return finalKey;
 }
 
 /**

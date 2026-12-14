@@ -694,6 +694,8 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
   const STAGING_MISSING = 'tmp/00000000-0000-4000-8000-000000000199.jpg';
   const STAGING_OVERCAP = 'tmp/00000000-0000-4000-8000-000000000103.jpg';
   const STAGING_PNG = 'tmp/00000000-0000-4000-8000-000000000104.jpg';
+  const STAGING_C = 'tmp/00000000-0000-4000-8000-000000000105.jpg';
+  const FINAL_U = 'home-reel/00000000-0000-4000-8000-000000000199.jpg';
   const jpeg = (size = 10) => ({ size, contentType: 'image/jpeg' });
 
   const galleryRowsSorted = async () =>
@@ -1255,18 +1257,253 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
     expect(stub.deleteCalls).toEqual([STAGING_A]);
   });
 
+  it('bounds a held staging delete without delaying the committed response (wave 2 fixer)', async () => {
+    const { token } = await signUpSession(url, 'reel-upload-held-staging@sevendays.test');
+    let heldResolved = false;
+    let markStagingHeld: (() => void) | null = null;
+    let stagingHeldAt = 0;
+    const stagingHeld = new Promise<void>((r) => {
+      markStagingHeld = r;
+    });
+    let resolveGate: (() => void) | null = null;
+    const gate = new Promise<void>((r) => {
+      resolveGate = r;
+    });
+    const releaseHeld = () => {
+      if (heldResolved) return;
+      heldResolved = true;
+      resolveGate?.();
+    };
+    // Auto-release so a regression to an unbounded await fails by
+    // assertion (response only after release) instead of hanging.
+    const autoRelease = setTimeout(releaseHeld, 800);
+    const stub = stubCommitBucket(
+      { [STAGING_A]: jpeg(1024), [STAGING_B]: jpeg(1024) },
+      {
+        holdDelete: async (key) => {
+          if (key !== STAGING_B) return;
+          stagingHeldAt = Date.now();
+          markStagingHeld?.();
+          await gate;
+        },
+      }
+    );
+    const env = { MEDIA_BUCKET: stub.bucket, MEDIA_RETIRE_TIMEOUT_MS: 50 };
+    try {
+      const seedRes = await save(
+        token,
+        { rotationEnabled: false, frames: [uploadFrame(STAGING_A, 'First')] },
+        env
+      );
+      expect(seedRes.status).toBe(200);
+      const seedBody = (await seedRes.json()) as AdminReelBody;
+      const frameA = seedBody.frames[0];
+      if (frameA?.source !== 'reel-only') throw new Error('expected the seeded reel-only frame');
+      const finalA = stub.putCalls[0]?.key ?? '';
+
+      const pending = save(
+        token,
+        {
+          rotationEnabled: true,
+          frames: [uploadFrame(STAGING_B, 'Second')],
+          removedReelOnlyFrameIds: [frameA.id],
+        },
+        env
+      );
+      await Promise.race([
+        stagingHeld,
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('staging delete never started')), 5000)
+        ),
+      ]);
+      const res = await pending;
+      const heldResolvedAtResponse = heldResolved;
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { photoCleanup: string };
+      // Departed-key retirement completed; staging cleanup is verdict-exempt.
+      expect(body.photoCleanup).toBe('complete');
+      // The response returned on the injected 50ms bound, while the
+      // staging delete was still held (not on the 800ms auto-release,
+      // and not on any unbounded wait).
+      expect(heldResolvedAtResponse).toBe(false);
+      expect(Date.now() - stagingHeldAt).toBeLessThan(500);
+      expect(await stub.bucket.head(finalA)).toBeNull();
+    } finally {
+      clearTimeout(autoRelease);
+      releaseHeld();
+    }
+    await new Promise((r) => setTimeout(r, 25));
+    expect(stub.deleteCalls.filter((k) => k === STAGING_B)).toHaveLength(1);
+  });
+
+  it('preserves a stale Save upload staged when a concurrent publish lands mid-Save (wave 2 Critical)', async () => {
+    const store = fakeStore();
+    setReadCacheStore(store);
+    const { token } = await signUpSession(url, 'reel-upload-stale-race@sevendays.test');
+    let raceArmed = false;
+    let raced = false;
+    const stub = stubCommitBucket(
+      { [STAGING_A]: jpeg(1024), [STAGING_C]: jpeg(1024), [FINAL_U]: jpeg(1024) },
+      {
+        onPut: async (key) => {
+          if (!raceArmed || raced || !key.startsWith('home-reel/')) return;
+          raced = true;
+          // Tab B publishes U between Tab A's precheck and its transaction.
+          await db.insert(homeReelFrames).values({
+            position: 2,
+            reelPhotoKey: FINAL_U,
+            reelPhotoAlt: 'Second tab photo',
+          });
+        },
+      }
+    );
+    const env = { MEDIA_BUCKET: stub.bucket };
+    const seedRes = await save(
+      token,
+      { rotationEnabled: false, frames: [uploadFrame(STAGING_A, 'First')] },
+      env
+    );
+    expect(seedRes.status).toBe(200);
+    const frameA = ((await seedRes.json()) as AdminReelBody).frames[0];
+    if (frameA?.source !== 'reel-only') throw new Error('expected the seeded reel-only frame');
+    expect((await publicGet()).status).toBe(200);
+    expect(store.keys()).toEqual(['/api/v1/home-reel']);
+    const auditsBefore = (await auditRows()).length;
+    const deletesBefore = stub.deleteCalls.length;
+
+    raceArmed = true;
+    const stale = await save(
+      token,
+      {
+        rotationEnabled: true,
+        frames: [reelOnlyFrame(frameA.id, 'First'), uploadFrame(STAGING_C, 'Tab A upload')],
+      },
+      env
+    );
+    expect(raced).toBe(true);
+    expect(stale.status).toBe(400);
+    const staleBody = (await stale.json()) as { details: { path: string[] }[] };
+    expect(staleBody.details[0]?.path).toEqual(['removedReelOnlyFrameIds']);
+    // The stale Save consumed nothing: Tab A's staging is retryable, the
+    // unseen photo's file was neither promoted over nor deleted.
+    expect(await stub.bucket.head(STAGING_C)).not.toBeNull();
+    expect(await stub.bucket.head(FINAL_U)).not.toBeNull();
+    const staleDeletes = stub.deleteCalls.slice(deletesBefore);
+    expect(staleDeletes).not.toContain(STAGING_C);
+    expect(staleDeletes).not.toContain(FINAL_U);
+    expect((await auditRows()).length).toBe(auditsBefore);
+    // Cache untouched by the rejected stale Save: no eviction requested.
+    expect(store.keys()).toEqual(['/api/v1/home-reel']);
+    resetReadCacheStore();
+    const pub = (await (await publicGet()).json()) as { frames: { title: string | null }[] };
+    expect(pub.frames.map((f) => f.title)).toEqual(['First', 'Second tab photo']);
+
+    // After refresh the same staging key saves, retaining U; its staging
+    // is deleted only now (post-commit), exactly once.
+    const staff = (await (await adminGet(token)).json()) as AdminReelBody;
+    const frameU = staff.frames[1];
+    if (frameU?.source !== 'reel-only') throw new Error('expected the concurrent reel-only frame');
+    const refreshed = await save(
+      token,
+      {
+        rotationEnabled: true,
+        frames: [
+          reelOnlyFrame(frameA.id, 'First'),
+          reelOnlyFrame(frameU.id, 'Second tab photo'),
+          uploadFrame(STAGING_C, 'Tab A upload'),
+        ],
+      },
+      env
+    );
+    expect(refreshed.status).toBe(200);
+    expect(await stub.bucket.head(STAGING_C)).toBeNull();
+    expect(stub.deleteCalls.filter((k) => k === STAGING_C)).toHaveLength(1);
+    expect(await stub.bucket.head(FINAL_U)).not.toBeNull();
+    expect((await auditRows()).length).toBe(auditsBefore + 1);
+    const refreshedBody = (await refreshed.json()) as AdminReelBody;
+    const frameC = refreshedBody.frames[2];
+    if (frameC?.source !== 'reel-only') throw new Error('expected the refreshed upload frame');
+
+    // Acknowledged retirement of the unseen photo, in this same test: the
+    // refreshed editor (now seeing U) removes it explicitly and exactly
+    // its file is retired, once.
+    const acked = await save(
+      token,
+      {
+        rotationEnabled: true,
+        frames: [reelOnlyFrame(frameA.id, 'First'), reelOnlyFrame(frameC.id, 'Tab A upload')],
+        removedReelOnlyFrameIds: [frameU.id],
+      },
+      env
+    );
+    expect(acked.status).toBe(200);
+    expect(await stub.bucket.head(FINAL_U)).toBeNull();
+    expect(stub.deleteCalls.filter((k) => k === FINAL_U)).toHaveLength(1);
+    const pubAfterAck = (await (await publicGet()).json()) as { frames: { id: string }[] };
+    expect(pubAfterAck.frames.map((f) => f.id)).toEqual([frameA.id, frameC.id]);
+  });
+
+  it('leaves every staging key retryable when a later upload vanishes before promotion (wave 2 Important 3)', async () => {
+    const { token } = await signUpSession(url, 'reel-upload-vanish@sevendays.test');
+    const stub = stubCommitBucket(
+      { [STAGING_A]: jpeg(1024), [STAGING_B]: jpeg(1024) },
+      { vanishOnGet: (key) => key === STAGING_B }
+    );
+    const env = { MEDIA_BUCKET: stub.bucket };
+    const res = await save(
+      token,
+      {
+        rotationEnabled: false,
+        frames: [uploadFrame(STAGING_A, 'First'), uploadFrame(STAGING_B, 'Vanishing')],
+      },
+      env
+    );
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { details: { path: string[] }[] };
+    expect(body.details[0]?.path).toEqual(['frames', '1', 'stagingKey']);
+    // Zero staging deletions and zero promotions: A is still retryable.
+    expect(stub.putCalls).toHaveLength(0);
+    expect(stub.deleteCalls).toEqual([]);
+    expect(await stub.bucket.head(STAGING_A)).not.toBeNull();
+    expect((await auditRows()).length).toBe(0);
+
+    const retry = await save(
+      token,
+      { rotationEnabled: false, frames: [uploadFrame(STAGING_A, 'First')] },
+      env
+    );
+    expect(retry.status).toBe(200);
+    expect(await stub.bucket.head(STAGING_A)).toBeNull();
+    expect(stub.deleteCalls).toEqual([STAGING_A]);
+  });
+
   it('bounds slow retirement without delaying the committed response', async () => {
     const store = fakeStore();
     setReadCacheStore(store);
     const { token } = await signUpSession(url, 'reel-upload-slow-retire@sevendays.test');
-    let finalSeen = 0;
+    let releaseHeld: (() => void) | null = null;
+    let markHeldStarted: (() => void) | null = null;
+    let heldKey = '';
+    let heldResolved = false;
+    let heldAt = 0;
+    const heldStarted = new Promise<void>((r) => {
+      markHeldStarted = r;
+    });
+    const heldGate = new Promise<void>((r) => {
+      releaseHeld = () => {
+        heldResolved = true;
+        r();
+      };
+    });
     const stub = stubCommitBucket(
       { [STAGING_A]: jpeg(1024), [STAGING_B]: jpeg(1024) },
       {
-        delayDelete: (key) => {
-          if (!key.startsWith('home-reel/')) return 0;
-          finalSeen += 1;
-          return finalSeen === 1 ? 5000 : 0;
+        holdDelete: async (key) => {
+          if (!key.startsWith('home-reel/') || heldKey) return;
+          heldKey = key;
+          heldAt = Date.now();
+          markHeldStarted?.();
+          await heldGate;
         },
       }
     );
@@ -1290,17 +1527,18 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
     const finalB = stub.putCalls[1]?.key ?? '';
     expect((await publicGet()).status).toBe(200);
     expect(store.keys()).toEqual(['/api/v1/home-reel']);
+    const auditsBefore = (await auditRows()).length;
+    const deletesBefore = stub.deleteCalls.length;
 
     const lines: string[] = [];
     const spy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
       lines.push(String(args[0]));
     });
-    let elapsedMs = 0;
     let status = 0;
     let cleanup: string | undefined;
+    let heldResolvedAtResponse = true;
     try {
-      const started = Date.now();
-      const res = await save(
+      const pending = save(
         token,
         {
           rotationEnabled: true,
@@ -1309,24 +1547,51 @@ describe('mixed Gallery + reel-only uploads (#382)', () => {
         },
         env
       );
-      elapsedMs = Date.now() - started;
+      await Promise.race([
+        heldStarted,
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('held delete never started')), 5000)
+        ),
+      ]);
+      // While the held delete is still unresolved, publication must already
+      // be visible: eviction requested, mutation logged, audit committed.
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        const mutated = lines.some((l) => l.includes('"admin_mutation"'));
+        if (store.keys().length === 0 && mutated) break;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(heldResolved).toBe(false);
+      expect(store.keys()).toEqual([]);
+      expect(lines.some((l) => l.includes('"admin_mutation"'))).toBe(true);
+      expect((await auditRows()).length).toBe(auditsBefore + 1);
+      const res = await pending;
+      heldResolvedAtResponse = heldResolved;
       status = res.status;
       cleanup = ((await res.json()) as { photoCleanup?: string }).photoCleanup;
     } finally {
       spy.mockRestore();
+      releaseHeld?.();
     }
-    // The never-in-time delete (5s) did not hold the response (bound 50ms):
-    // unconfirmed, but eviction was already requested before the wait.
     expect(status).toBe(200);
     expect(cleanup).toBe('unconfirmed');
-    expect(elapsedMs).toBeLessThan(2000);
-    expect(store.keys()).toEqual([]);
-    expect(await (await publicGet()).json()).toEqual({ rotationEnabled: true, frames: [] });
-    // Both departed keys were attempted; the fast one is gone.
-    const retirementCalls = stub.deleteCalls.filter((k) => k.startsWith('home-reel/'));
+    // The 50ms injectable bound fired while the delete was still held.
+    expect(heldResolvedAtResponse).toBe(false);
+    // Injected-vs-default proof: held-start to response is far under the
+    // 1000ms default bound (a default-bound wait would exceed 1000ms here).
+    expect(Date.now() - heldAt).toBeLessThan(500);
+    expect([finalA, finalB]).toContain(heldKey);
+    const otherKey = heldKey === finalA ? finalB : finalA;
+    // The other object was actually deleted (head), each key attempted once.
+    expect(await stub.bucket.head(otherKey)).toBeNull();
+    const retirementCalls = stub.deleteCalls
+      .slice(deletesBefore)
+      .filter((k) => k.startsWith('home-reel/'));
     expect([...retirementCalls].sort()).toEqual([finalA, finalB].sort());
-    const gone = retirementCalls.filter((k) => k !== retirementCalls[0]);
-    expect(gone).toHaveLength(1);
+    // Releasing the held delete must not provoke a retry or recheck.
+    await new Promise((r) => setTimeout(r, 25));
+    expect(stub.deleteCalls.filter((k) => k === heldKey)).toHaveLength(1);
+    expect(await (await publicGet()).json()).toEqual({ rotationEnabled: true, frames: [] });
     const parsed = lines.map((l) => JSON.parse(l) as Record<string, unknown>);
     const retire = parsed.filter((l) => l.evt === 'media_failure' && l.op === 'retire');
     expect(retire).toHaveLength(1);

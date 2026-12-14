@@ -12,10 +12,10 @@ import { asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { Env } from '../env.js';
 import { logMediaFailure } from '../observability/events.js';
 import type { RequestLogger } from '../observability/logger.js';
-import { type AdminDetail, type AdminWriteFailure, AdminSaveError } from './admin-shared.js';
+import { type AdminDetail, AdminSaveError, type AdminWriteFailure } from './admin-shared.js';
 import { type AuditActor, type AuditTx, writeAuditRow } from './audit.js';
 import { publicGalleryPhotoFilter } from './gallery.js';
-import { commitUpload, resolveMediaUrl, verifyStagingObject } from './media.js';
+import { fetchStagingObject, putFinalObject, resolveMediaUrl } from './media.js';
 
 // The homepage reel seam (#380/#381, reel-only uploads #382): its own
 // ordered collection mixing Gallery picks and reel-owned uploads, plus
@@ -283,9 +283,12 @@ async function retireDepartedKeys(
 /**
  * The #382 Save, ONE audited transaction preceded by bucket promotion:
  * known-invalid references reject before any promotion; new staging
- * uploads verify + promote through commitUpload outside the transaction
- * (bucket I/O never holds a tx open; a promoted-but-unbound object after
- * a later rollback is outside the DB rollback's scope). Inside the
+ * uploads are fetched+validated (the exact bytes promoted) and copied
+ * to final keys outside the transaction (bucket I/O never holds a tx
+ * open; staging survives until post-commit deletion, so any pre-commit
+ * rejection — stale omission, audit rollback — leaves every staged
+ * upload retryable; a promoted-but-unbound copy after a later rollback
+ * is outside the DB rollback's scope). Inside the
  * transaction the settings upsert serializes concurrent Saves as whole
  * payloads, the requested Gallery photos lock one row per statement in
  * canonical UUID order (the shared lock-order contract with the Gallery
@@ -340,58 +343,49 @@ export async function saveHomeReel(
     return invalidFailure(knownDetails);
   }
 
-  // (2) Preflight EVERY new upload non-destructively (#382 review
-  // Important 3): HEAD/size/type only — zero puts, zero deletes — so a
-  // later invalid row can never consume an earlier valid staging key.
-  // Staff can drop the offending row and retry the same staging keys.
+  // (2) Fetch + validate EVERY new upload in one read each (#382 wave 2):
+  // the fetched bytes are the exact bytes promoted below, and nothing is
+  // put or deleted until every upload has validated — a later row that
+  // vanished or fails caps can never consume an earlier valid staging
+  // key, and every staging key stays retryable after any rejection.
+  const fetchedUploads: { stagingKey: string; contentType: string; body: ArrayBuffer }[] = [];
   const preflightDetails: AdminDetail[] = [];
   for (const [index, frame] of input.frames.entries()) {
     if (frame.source !== 'reel-upload') continue;
-    const verified = await verifyStagingObject(env.MEDIA_BUCKET, {
+    const fetched = await fetchStagingObject(env.MEDIA_BUCKET, {
       stagingKey: frame.stagingKey,
       purpose: 'home-reel-photo',
     });
-    if (!verified.ok) {
+    if (!fetched.ok) {
       if (log) {
-        logMediaFailure(log, { op: 'commit', reason: verified.reason });
+        logMediaFailure(log, { op: 'commit', reason: fetched.reason });
       }
-      for (const detail of verified.details) {
+      for (const detail of fetched.details) {
         preflightDetails.push({
           path: ['frames', String(index), 'stagingKey'],
           message: detail.message,
         });
       }
+      continue;
     }
+    fetchedUploads.push(fetched);
   }
   if (preflightDetails.length > 0) {
     return invalidFailure(preflightDetails);
   }
 
-  // (2b) Verify + promote new staging uploads (the existing media gate).
+  // (2b) Promote (copy) each validated upload to its final key. Staging
+  // objects are PRESERVED here — deleted only after the transaction
+  // commits (step 4) — so a rejected stale Save or a rolled-back audit
+  // leaves the editor's own staged upload intact and retryable.
   const promoted = new Map<string, string>();
-  for (const [index, frame] of input.frames.entries()) {
-    if (frame.source !== 'reel-upload') continue;
-    const commit = await commitUpload(env.MEDIA_BUCKET, {
-      stagingKey: frame.stagingKey,
+  for (const fetched of fetchedUploads) {
+    const finalKey = await putFinalObject(env.MEDIA_BUCKET, {
       purpose: 'home-reel-photo',
+      contentType: fetched.contentType,
+      body: fetched.body,
     });
-    if (!commit.ok) {
-      if (log) {
-        logMediaFailure(log, { op: 'commit', reason: commit.reason });
-      }
-      return {
-        ok: false,
-        reason: 'invalid',
-        message: commit.message,
-        details: (commit.details ?? [{ path: ['key'], message: commit.message }]).map(
-          (detail): AdminDetail => ({
-            path: ['frames', String(index), 'stagingKey'],
-            message: detail.message,
-          })
-        ),
-      };
-    }
-    promoted.set(frame.stagingKey, commit.finalKey);
+    promoted.set(fetched.stagingKey, finalKey);
   }
 
   // (3) The audited transaction.
@@ -505,7 +499,44 @@ export async function saveHomeReel(
 
   // (4) Post-commit retirement starts at the commit boundary; the caller
   // (route) logs + evicts first, then awaits this bounded promise for the
-  // verdict it stamps onto the response.
-  const cleanup = retireDepartedKeys(env, committed.departedKeys, log);
+  // verdict it stamps onto the response. Staging keys are deleted only
+  // now that the Save has committed, each bounded by the same retire
+  // timeout (fixer blocker: the cleanup promise must never hang the
+  // 200); a staging-delete failure is logged but does not flip the
+  // verdict (leftover tmp/ objects expire under the bucket lifecycle;
+  // the approved unconfirmed semantics cover the departed reel-owned
+  // keys).
+  const stagingKeys = fetchedUploads.map((fetched) => fetched.stagingKey);
+  const cleanup = (async (): Promise<AdminHomeReelSaveResult['photoCleanup']> => {
+    const verdictPromise = retireDepartedKeys(env, committed.departedKeys, log);
+    const stagingTimeoutMs = retireTimeoutMs(env);
+    const stagingPromise = Promise.allSettled(
+      stagingKeys.map(async (key) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            env.MEDIA_BUCKET.delete(key),
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(
+                () => reject(new Error('staging delete timeout')),
+                stagingTimeoutMs
+              );
+            }),
+          ]);
+        } catch {
+          if (log) {
+            logMediaFailure(log, { op: 'retire', reason: 'delete_failed' });
+          }
+        } finally {
+          if (timer !== undefined) {
+            clearTimeout(timer);
+          }
+        }
+      })
+    );
+    const verdict = await verdictPromise;
+    await stagingPromise;
+    return verdict;
+  })();
   return { ok: true, row: committed.row, cleanup };
 }

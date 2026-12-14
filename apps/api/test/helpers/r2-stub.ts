@@ -13,6 +13,12 @@ export function stubCommitBucket(
     onDelete?: (key: string) => void | Promise<void>;
     /** Per-key artificial delete latency in ms (slow-retirement pin, #382 review). */
     delayDelete?: (key: string) => number;
+    /** Awaited inside put, before recording (mid-Save race hook, #382 wave 2). */
+    onPut?: (key: string) => void | Promise<void>;
+    /** Keys whose get returns null despite head succeeding (vanish race, #382 wave 2). */
+    vanishOnGet?: (key: string) => boolean;
+    /** Awaited inside delete, before marking deleted (held-delete pin, #382 wave 2). */
+    holdDelete?: (key: string) => void | Promise<void>;
   } = {}
 ) {
   const objects = new Map(
@@ -27,6 +33,7 @@ export function stubCommitBucket(
       return { key, size: obj.size, httpMetadata: { contentType: obj.contentType } };
     },
     async get(key: string) {
+      if (options.vanishOnGet?.(key)) return null;
       const obj = objects.get(key);
       if (!obj || obj.deleted) return null;
       return {
@@ -36,8 +43,9 @@ export function stubCommitBucket(
         body: 'staging-bytes',
       };
     },
-    async put(key: string, value: unknown, options: unknown) {
-      putCalls.push({ key, value, options });
+    async put(key: string, value: unknown, putOptions: unknown) {
+      await options.onPut?.(key);
+      putCalls.push({ key, value, options: putOptions });
       objects.set(key, { size: 1, contentType: 'image/jpeg' });
       return { key };
     },
@@ -49,6 +57,7 @@ export function stubCommitBucket(
         if (delayMs > 0) {
           await new Promise((resolve) => setTimeout(resolve, delayMs));
         }
+        await options.holdDelete?.(key);
         if (options.failDelete?.(key)) {
           // The key rides the message on purpose: the sanitized-log pin
           // asserts it never reaches a log line.

@@ -144,6 +144,10 @@ const state = {
   unexpectedWrites: [],
   unexpectedGets: [],
   externalRequests: [],
+  blockedRedirects: [],
+  unexpectedSocketOrigins: [],
+  redirectTargetHits: 0,
+  routeErrors: [],
   fixtureErrors: [],
   requestCounts: {},
   mintedFrameSeq: 0,
@@ -193,7 +197,6 @@ function publicReel() {
 }
 
 const fixture = createServer((req, res) => {
-  const url = new URL(req.url ?? '/', fixtureOrigin);
   const originHeader = req.headers.origin;
   const cors = {
     'access-control-allow-origin': originHeader ?? '*',
@@ -209,6 +212,9 @@ const fixture = createServer((req, res) => {
   req.on('data', (c) => chunks.push(c));
   req.on('end', () => {
     try {
+      // URL parsing inside the catch (wave 2 Minor 3): a parse failure
+      // lands in fixtureErrors + the normal 500 path, not an uncaught throw.
+      const url = new URL(req.url ?? '/', fixtureOrigin);
       const bodyBuf = Buffer.concat(chunks);
       const text = bodyBuf.toString('utf8');
       let parsed = null;
@@ -264,6 +270,25 @@ const fixture = createServer((req, res) => {
         const key = `tmp/${randomUUID()}.jpg`;
         return json(200, { key, uploadUrl: `${fixtureOrigin}/media-upload/${key}` });
       }
+      // Redirect fixture (wave 2 fixer): 302 to a DISALLOWED loopback
+      // origin (the recorder port below). Only the probe's own redirect
+      // case requests this; nothing follows it unless prevention fails.
+      if (path === '/probe-redirect' && req.method === 'GET') {
+        res.writeHead(302, {
+          ...cors,
+          location: `http://127.0.0.1:${fixturePort + 1}/never-hit`,
+        });
+        res.end();
+        return;
+      }
+      // Chain fixture (wave 2 final retry): relative 302 to
+      // /probe-redirect, itself 302ing to the recorder. Prevention must
+      // abort the FIRST hop; the second fixture hop must never be hit.
+      if (path === '/probe-redirect-chain' && req.method === 'GET') {
+        res.writeHead(302, { ...cors, location: '/probe-redirect' });
+        res.end();
+        return;
+      }
       if (path === '/api/v1/admin/home-reel' && req.method === 'GET') {
         recordStaffRead();
         return json(200, state.staffReel);
@@ -274,6 +299,31 @@ const fixture = createServer((req, res) => {
           return json(400, {
             error: 'Fixture forced pre-commit failure.',
             details: [{ path: ['frames', '0', 'stagingKey'] }],
+          });
+        }
+        // Stale-omission contract (wave 2 fixer): a PUT that omits a
+        // currently published reel-only frame without acknowledging it
+        // is rejected exactly like the real service, publishing nothing.
+        const currentReelOnlyIds = state.staffReel.frames
+          .filter((f) => f.source === 'reel-only')
+          .map((f) => f.id);
+        const retainedIds = (parsed.frames ?? [])
+          .filter((f) => f.source === 'reel-only')
+          .map((f) => f.frameId);
+        const acknowledgedIds = parsed.removedReelOnlyFrameIds ?? [];
+        const staleOmission = currentReelOnlyIds.some(
+          (id) => !retainedIds.includes(id) && !acknowledgedIds.includes(id)
+        );
+        if (staleOmission) {
+          state.saves.push({ body: parsed, hasAuth, responseBody: null, mode: 'stale' });
+          return json(400, {
+            error: 'A reel-only photo was added in another session. Refresh before saving.',
+            details: [
+              {
+                path: ['removedReelOnlyFrameIds'],
+                message: 'A reel-only photo was added in another session. Refresh before saving.',
+              },
+            ],
           });
         }
         publishFrames(parsed);
@@ -399,6 +449,7 @@ async function clickReelSave(page) {
 }
 
 let browser;
+let redirectRecorder;
 let exitCode = 0;
 async function shutdown() {
   try {
@@ -407,6 +458,10 @@ async function shutdown() {
   try {
     fixture.closeAllConnections?.();
     await new Promise((r) => fixture.close(() => r()));
+  } catch {}
+  try {
+    redirectRecorder?.closeAllConnections?.();
+    if (redirectRecorder) await new Promise((r) => redirectRecorder.close(() => r()));
   } catch {}
 }
 for (const signal of ['SIGINT', 'SIGTERM']) {
@@ -427,35 +482,93 @@ try {
   fixture.on('error', (err) => {
     state.fixtureErrors.push(err instanceof Error ? err.message : String(err));
   });
+  // Redirect-target recorder (wave 2 fixer): a disallowed LOOPBACK origin
+  // that must never be hit. Loopback-only, owned by this probe.
+  redirectRecorder = createServer((_req, res) => {
+    state.redirectTargetHits += 1;
+    res.writeHead(200, { 'access-control-allow-origin': '*' });
+    res.end('redirect recorder');
+  });
+  await new Promise((resolveListen, rejectListen) => {
+    redirectRecorder.once('error', rejectListen);
+    redirectRecorder.listen(fixturePort + 1, '127.0.0.1', () => {
+      redirectRecorder.removeListener('error', rejectListen);
+      resolveListen();
+    });
+  });
 
   const galleryBefore = await gallerySnapshot();
   const publicBefore = await fixtureJson('/api/v1/home-reel');
 
   browser = await chromium.launch();
-  const context = await browser.newContext();
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  const allowedOrigins = new Set([base, fixtureOrigin]);
+  // WebSocket upgrades are separate from HTTP routing: mock every
+  // socket locally (never connect upstream; HMR becomes a no-op) and
+  // record any socket whose origin is off-allowlist (final gate).
+  const allowedHosts = new Set([...allowedOrigins].map((origin) => new URL(origin).host));
+  await context.routeWebSocket(/.*/, (ws) => {
+    try {
+      const socketUrl = new URL(ws.url());
+      // ws:// origins never string-equal the http(s) allowlist; compare hosts.
+      if (!allowedHosts.has(socketUrl.host)) {
+        state.unexpectedSocketOrigins.push(`WS ${socketUrl.origin}${socketUrl.pathname}`);
+      }
+    } catch {
+      state.unexpectedSocketOrigins.push('WS unparseable');
+    }
+  });
   const page = await context.newPage();
   page.on('console', (m) => {
     if (m.type() === 'error') console.log(`  [console.error] ${m.text().slice(0, 200)}`);
   });
-  const allowedOrigins = new Set([base, fixtureOrigin]);
-  await page.route('**/*', async (route) => {
-    const requestUrl = route.request().url();
-    let parsed;
+  // Context-wide interception (wave 2 Important 5 + final retry RCA):
+  // covers every page in the context. Playwright does NOT re-invoke
+  // this handler for later redirect hops, and returning an allowed
+  // 3xx response lets Chromium follow the chain unfetched, so every
+  // HTTP(S) request is fetched upstream with maxRedirects: 0 and ANY
+  // redirect response is recorded and aborted at the first hop, never
+  // fulfilled. The one local exception is the optional devtools
+  // console pipe, fulfilled locally with 204 (route.fetch would
+  // buffer that stream until EOF). Service workers are blocked at
+  // context creation; WebSockets are mocked above.
+  await context.route('**/*', async (route) => {
     try {
-      parsed = new URL(requestUrl);
-    } catch {
-      return route.continue();
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return route.continue();
-    }
-    if (!allowedOrigins.has(parsed.origin)) {
-      state.externalRequests.push(`${route.request().method()} ${parsed.origin}${parsed.pathname}`);
+      const request = route.request();
+      const parsed = new URL(request.url());
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return route.continue();
+      }
+      if (!allowedOrigins.has(parsed.origin)) {
+        state.externalRequests.push(`${request.method()} ${parsed.origin}${parsed.pathname}`);
+        return route.abort();
+      }
+      if (
+        parsed.origin === base &&
+        parsed.pathname === '/__tsd/console-pipe/sse' &&
+        request.method() === 'GET'
+      ) {
+        return route.fulfill({ status: 204, body: '' });
+      }
+      const response = await route.fetch({ maxRedirects: 0 });
+      const status = response.status();
+      if ([301, 302, 303, 307, 308].includes(status)) {
+        const location = response.headers()['location'];
+        const destination = location ? new URL(location, parsed) : null;
+        state.blockedRedirects.push(
+          `${request.method()} ${parsed.origin}${parsed.pathname} -> ${
+            destination ? `${destination.origin}${destination.pathname}` : '(no location)'
+          }`
+        );
+        return route.abort();
+      }
+      return route.fulfill({ response });
+    } catch (err) {
+      state.routeErrors.push((err instanceof Error ? err.message : String(err)).split('\n')[0]);
       return route.abort();
     }
-    return route.continue();
   });
-  page.on('request', (r) => {
+  context.on('request', (r) => {
     try {
       const u = new URL(r.url());
       if (u.protocol === 'http:' || u.protocol === 'https:') {
@@ -468,10 +581,14 @@ try {
       }
     } catch {}
   });
-  page.on('response', (r) => {
-    if (r.status() >= 400) {
-      const u = new URL(r.url());
-      console.log(`  [http ${r.status()}] ${r.request().method()} ${u.pathname}`);
+  context.on('response', (r) => {
+    try {
+      if (r.status() >= 400) {
+        const u = new URL(r.url());
+        console.log(`  [http ${r.status()}] ${r.request().method()} ${u.pathname}`);
+      }
+    } catch (err) {
+      state.routeErrors.push((err instanceof Error ? err.message : String(err)).split('\n')[0]);
     }
   });
 
@@ -594,6 +711,7 @@ try {
   const savedToast = saved1 && (await waitForBodyText(page, 'Saved.'));
   const save1 = state.saves[0];
   const resp1 = save1?.responseBody;
+  const publishedFrameId = resp1?.frames?.[0]?.id ?? null;
   const bodyOk =
     saved1 &&
     deepEq(save1.body, {
@@ -666,10 +784,20 @@ try {
   const publicAfterFail = await fixtureJson('/api/v1/home-reel');
   const draftIntact =
     (await page.getByText(REMOVAL_WARNING).count()) > 0 && (await removeButton.count()) === 0;
+  // Wave 2 New Important: the removal Save must carry the EXACT published
+  // frame id in removedReelOnlyFrameIds — an editor always sending []
+  // must fail here (the fixture would otherwise publish the empty list).
+  const ackFailOk = deepEq(state.saves[1]?.body?.removedReelOnlyFrameIds, [publishedFrameId]);
   check(
     'removal-failure',
-    Boolean(warningSeen2 && errorSeen && deepEq(publicAfterFail, publicAfterSave) && draftIntact),
-    `errorToast=${errorSeen} publicUnchanged=${deepEq(publicAfterFail, publicAfterSave)} draftIntact=${draftIntact}`
+    Boolean(
+      warningSeen2 &&
+        errorSeen &&
+        deepEq(publicAfterFail, publicAfterSave) &&
+        draftIntact &&
+        ackFailOk
+    ),
+    `errorToast=${errorSeen} publicUnchanged=${deepEq(publicAfterFail, publicAfterSave)} draftIntact=${draftIntact} ackFrameId=${ackFailOk}`
   );
 
   // Case: unconfirmed cleanup after commit. The SAME removal now saves
@@ -705,7 +833,7 @@ try {
   const toastTexts = await toastTextsNow();
   const savedAfter = toastTexts.filter((t) => t.includes('Saved.')).length;
   const noSavedToast = savedAfter === 0 && savedBefore === 0;
-  const exactlyCleanupToast = toastTexts.length === 1 && toastTexts[0].includes('photo cleanup');
+  const exactlyCleanupToast = toastTexts.length === 1 && toastTexts[0].trim() === CLEANUP_WARNING;
   const publicAfterUnconfirmed = await fixtureJson('/api/v1/home-reel');
   const editorReseeded =
     (await page.getByText(REMOVAL_WARNING).count()) === 0 && (await removeButton.count()) === 0;
@@ -713,7 +841,8 @@ try {
     'removal-unconfirmed',
     Boolean(
       cleanupSeen &&
-        toastTexts.some((t) => t.includes('photo cleanup')) &&
+        toastTexts.some((t) => t.trim() === CLEANUP_WARNING) &&
+        deepEq(state.saves[2]?.body?.removedReelOnlyFrameIds, [publishedFrameId]) &&
         noSavedToast &&
         exactlyCleanupToast &&
         deepEq(publicAfterUnconfirmed, { rotationEnabled: false, frames: [] }) &&
@@ -721,7 +850,155 @@ try {
         state.mediaPuts.length === 1 &&
         state.saves[2]?.responseBody?.photoCleanup === 'unconfirmed'
     ),
-    `cleanupWarning=${cleanupSeen} noSavedToast=${noSavedToast} exactlyCleanupToast=${exactlyCleanupToast} (savedToasts ${savedBefore}->${savedAfter}, toasts=${toastTexts.length}) publicEmptied=${deepEq(publicAfterUnconfirmed, { rotationEnabled: false, frames: [] })} reseeded=${editorReseeded} mediaPuts=${state.mediaPuts.length} saves=${state.saves.length}`
+    `cleanupWarning=${cleanupSeen} noSavedToast=${noSavedToast} exactlyCleanupToast=${exactlyCleanupToast} ackFrameId=${deepEq(state.saves[2]?.body?.removedReelOnlyFrameIds, [publishedFrameId])} (savedToasts ${savedBefore}->${savedAfter}, toasts=${toastTexts.length}) publicEmptied=${deepEq(publicAfterUnconfirmed, { rotationEnabled: false, frames: [] })} reseeded=${editorReseeded} mediaPuts=${state.mediaPuts.length} saves=${state.saves.length}`
+  );
+
+  // Case: stale upload preserved (wave 2 fixer). Tab B publishes a
+  // reel-only frame directly in the fixture; this editor (which never
+  // saw it) uploads a new photo and Saves its stale draft. The fixture
+  // answers the real stale-omission 400; the staged row, its alt, and
+  // the published fixture must all survive untouched.
+  const TAB_B_FRAME_ID = '00000000-0000-4000-8000-00000000bb01';
+  state.staffReel = {
+    rotationEnabled: false,
+    frames: [
+      {
+        id: TAB_B_FRAME_ID,
+        photoUrl: `${fixtureOrigin}/images/reel-second-tab.jpg`,
+        title: 'Second tab photo',
+        isPublic: true,
+        source: 'reel-only',
+      },
+    ],
+  };
+  state.saveMode = 'complete';
+  await page.locator('#reelUploadAlt').fill('Second portrait');
+  await page
+    .locator('input[type="file"][aria-label="Choose a photo to upload to the reel"]')
+    .setInputFiles({ name: 'second-portrait.jpg', mimeType: 'image/jpeg', buffer: JPEG });
+  const stagedRow2Seen = await waitForBodyText(page, 'New upload — not published until Save');
+  const clickedStale = await clickReelSave(page);
+  const savedStale = clickedStale && (await waitForSavedCount(4));
+  const staleMsgSeen =
+    savedStale &&
+    (await waitForBodyText(
+      page,
+      'A reel-only photo was added in another session. Refresh before saving.'
+    ));
+  const publicAfterStale = await fixtureJson('/api/v1/home-reel');
+  const stagedAltStill = await page
+    .locator('#reelAlt-0')
+    .inputValue()
+    .catch(() => null);
+  check(
+    'stale-upload-preserved',
+    Boolean(
+      stagedRow2Seen &&
+        staleMsgSeen &&
+        stagedAltStill === 'Second portrait' &&
+        deepEq(publicAfterStale, {
+          rotationEnabled: false,
+          frames: [
+            {
+              id: TAB_B_FRAME_ID,
+              photoUrl: `${fixtureOrigin}/images/reel-second-tab.jpg`,
+              title: 'Second tab photo',
+            },
+          ],
+        }) &&
+        state.saves[3]?.mode === 'stale' &&
+        state.mediaPuts.length === 2
+    ),
+    `stagedRow=${stagedRow2Seen} staleError=${staleMsgSeen} stagedAltKept="${stagedAltStill}" publicUnchanged=${deepEq(publicAfterStale, { rotationEnabled: false, frames: [{ id: TAB_B_FRAME_ID, photoUrl: `${fixtureOrigin}/images/reel-second-tab.jpg`, title: 'Second tab photo' }] })} saves=${state.saves.length} mediaPuts=${state.mediaPuts.length}`
+  );
+
+  // Case: removal acknowledgement, named (wave 2 fixer). The initial
+  // upload Save carries []; BOTH removal Saves carry exactly the
+  // published frame id. An editor always sending [] fails here.
+  check(
+    'removal-acknowledgement',
+    deepEq(state.saves[0]?.body?.removedReelOnlyFrameIds, []) &&
+      deepEq(state.saves[1]?.body?.removedReelOnlyFrameIds, [publishedFrameId]) &&
+      deepEq(state.saves[2]?.body?.removedReelOnlyFrameIds, [publishedFrameId]),
+    `initialUpload=[] removalFailure=${deepEq(state.saves[1]?.body?.removedReelOnlyFrameIds, [publishedFrameId])} removalUnconfirmed=${deepEq(state.saves[2]?.body?.removedReelOnlyFrameIds, [publishedFrameId])} frameId=${publishedFrameId}`
+  );
+
+  // Case: redirects prevented on every hop/type (wave 2 final retry).
+  // Direct off-origin, allowed-to-allowed-to-off-origin chain, and an
+  // SSE-spoofed Accept header must EACH abort at the first response:
+  // browser fetch rejects (evaluation itself succeeds), the recorder
+  // is never hit, and the chained second fixture hop is never fetched
+  // upstream (fixture count for /probe-redirect stays at direct+SSE).
+  const fetchFollowingRedirect = (url, headers) =>
+    page
+      .evaluate(
+        async ({ url: u, headers: h }) => {
+          try {
+            const r = await fetch(u, { redirect: 'follow', headers: h });
+            return { rejected: false, status: r.status };
+          } catch {
+            return { rejected: true };
+          }
+        },
+        { url, headers }
+      )
+      .catch(() => ({ rejected: true, evalFailed: true }));
+  const directRedirect = await fetchFollowingRedirect(`${fixtureOrigin}/probe-redirect`, {});
+  const chainedRedirect = await fetchFollowingRedirect(`${fixtureOrigin}/probe-redirect-chain`, {});
+  const sseRedirect = await fetchFollowingRedirect(`${fixtureOrigin}/probe-redirect`, {
+    accept: 'text/event-stream',
+  });
+  await page.waitForTimeout(500);
+  const probeRedirectHits = state.requestCounts['GET /probe-redirect'] ?? 0;
+  const probeChainHits = state.requestCounts['GET /probe-redirect-chain'] ?? 0;
+  check(
+    'redirect-blocked',
+    directRedirect.rejected === true &&
+      chainedRedirect.rejected === true &&
+      sseRedirect.rejected === true &&
+      !directRedirect.evalFailed &&
+      !chainedRedirect.evalFailed &&
+      !sseRedirect.evalFailed &&
+      state.redirectTargetHits === 0 &&
+      probeRedirectHits === 2 &&
+      probeChainHits === 1 &&
+      state.blockedRedirects.length === 3 &&
+      state.routeErrors.length === 0,
+    `directRejected=${directRedirect.rejected} chainRejected=${chainedRedirect.rejected} sseRejected=${sseRedirect.rejected} targetHits=${state.redirectTargetHits} probeRedirectHits=${probeRedirectHits} chainHits=${probeChainHits} routeErrors=${state.routeErrors.length} blocked=[${state.blockedRedirects.join('; ')}]`
+  );
+
+  // Case: websocket upgrade mocked, never connected upstream (wave 2
+  // final retry). The socket to the disallowed loopback recorder must
+  // open against the mock, record its origin as unexpected, and never
+  // reach the recorder.
+  const socketResult = await page
+    .evaluate(
+      async (url) => {
+        return await new Promise((resolve) => {
+          const socket = new WebSocket(url);
+          const timer = setTimeout(() => resolve({ open: false, timeout: true }), 3000);
+          socket.onopen = () => {
+            clearTimeout(timer);
+            socket.close();
+            resolve({ open: true });
+          };
+          socket.onerror = () => {
+            clearTimeout(timer);
+            resolve({ open: false, error: true });
+          };
+        });
+      },
+      `ws://127.0.0.1:${fixturePort + 1}/ws`
+    )
+    .catch(() => ({ open: false, evalFailed: true }));
+  await page.waitForTimeout(300);
+  check(
+    'websocket-mocked',
+    socketResult.open === true &&
+      state.redirectTargetHits === 0 &&
+      state.unexpectedSocketOrigins.length === 1 &&
+      state.unexpectedSocketOrigins[0].includes(String(fixturePort + 1)),
+    `socketOpen=${socketResult.open} targetHits=${state.redirectTargetHits} unexpectedSockets=[${state.unexpectedSocketOrigins.join('; ')}]`
   );
 
   await context.close();
@@ -752,11 +1029,15 @@ try {
     state.unexpectedWrites.length === 0 &&
       state.galleryWrites === 0 &&
       state.externalRequests.length === 0 &&
+      state.routeErrors.length === 0 &&
       state.unexpectedGets.length === 0 &&
       state.fixtureErrors.length === 0 &&
-      state.saves.length === 3 &&
+      state.saves.length === 4 &&
+      state.redirectTargetHits === 0 &&
+      state.blockedRedirects.length === 3 &&
+      state.unexpectedSocketOrigins.length === 1 &&
       staffAuthOk,
-    `unexpectedWrites=[${state.unexpectedWrites.join('; ')}] galleryWrites=${state.galleryWrites} externalRequests=[${state.externalRequests.join('; ')}] unexpectedGets=[${state.unexpectedGets.join('; ')}] fixtureErrors=[${state.fixtureErrors.join('; ')}] saves=${state.saves.length} authForwarded=${staffAuthOk} (staffReads=${state.staffReadAuth.length}, snapshotReads=${state.snapshotReads}, presignAuth=${state.presigns.every((p) => p.hasAuth)})`
+    `unexpectedWrites=[${state.unexpectedWrites.join('; ')}] galleryWrites=${state.galleryWrites} externalRequests=[${state.externalRequests.join('; ')}] routeErrors=[${state.routeErrors.join('; ')}] unexpectedGets=[${state.unexpectedGets.join('; ')}] fixtureErrors=[${state.fixtureErrors.join('; ')}] saves=${state.saves.length} authForwarded=${staffAuthOk} (staffReads=${state.staffReadAuth.length}, snapshotReads=${state.snapshotReads}, presignAuth=${state.presigns.every((p) => p.hasAuth)})`
   );
 } catch (err) {
   console.error('probe error:', err instanceof Error ? err.message : err);
@@ -783,6 +1064,10 @@ console.log(
       staffReads: state.staffReadAuth.length,
       staffAuthEvery: state.staffReadAuth.length > 0 && state.staffReadAuth.every(Boolean),
       externalRequests: state.externalRequests,
+      blockedRedirects: state.blockedRedirects,
+      unexpectedSocketOrigins: state.unexpectedSocketOrigins,
+      redirectTargetHits: state.redirectTargetHits,
+      routeErrors: state.routeErrors,
       fixtureErrors: state.fixtureErrors,
       snapshotReads: state.snapshotReads,
     },

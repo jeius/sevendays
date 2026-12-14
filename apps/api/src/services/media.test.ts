@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   commitUpload,
+  fetchStagingObject,
   MAX_UPLOAD_BYTES,
   MEDIA_BUCKET_NAME,
   MissingR2CredentialsError,
   presignUpload,
+  putFinalObject,
   resolveMediaUrl,
 } from './media.js';
 
@@ -447,6 +449,57 @@ describe('commitUpload', () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe('not_found');
+  });
+});
+
+describe('fetchStagingObject / putFinalObject (#382 wave 2)', () => {
+  const KEY = 'tmp/00000000-0000-4000-8000-000000000000.jpg';
+
+  it('fetches and validates the exact bytes to promote without deleting staging', async () => {
+    const stub = stubBucket({ [KEY]: { size: 1024, contentType: 'image/jpeg' } });
+    const fetched = await fetchStagingObject(stub.bucket, {
+      stagingKey: KEY,
+      purpose: 'home-reel-photo',
+    });
+    if (!fetched.ok) throw new Error(`expected ok, got ${fetched.reason}`);
+    expect(fetched.contentType).toBe('image/jpeg');
+    expect(new TextDecoder().decode(fetched.body)).toBe('staging-bytes');
+    expect(stub.deleteCalls).toEqual([]);
+    expect(stub.putCalls).toEqual([]);
+  });
+
+  it('refuses missing and over-cap objects without deleting them', async () => {
+    const missing = stubBucket();
+    expect(
+      await fetchStagingObject(missing.bucket, { stagingKey: KEY, purpose: 'home-reel-photo' })
+    ).toMatchObject({ ok: false, reason: 'not_found' });
+    expect(missing.deleteCalls).toEqual([]);
+
+    const over = stubBucket({ [KEY]: { size: 10485761, contentType: 'image/jpeg' } });
+    expect(
+      await fetchStagingObject(over.bucket, { stagingKey: KEY, purpose: 'home-reel-photo' })
+    ).toMatchObject({ ok: false, reason: 'cap_violation' });
+    expect(over.deleteCalls).toEqual([]);
+    expect(over.putCalls).toEqual([]);
+  });
+
+  it('puts fetched bytes at an immutable final key and leaves staging untouched', async () => {
+    const stub = stubBucket({ [KEY]: { size: 1024, contentType: 'image/jpeg' } });
+    const fetched = await fetchStagingObject(stub.bucket, {
+      stagingKey: KEY,
+      purpose: 'home-reel-photo',
+    });
+    if (!fetched.ok) throw new Error(`expected ok, got ${fetched.reason}`);
+    const finalKey = await putFinalObject(stub.bucket, {
+      purpose: 'home-reel-photo',
+      contentType: fetched.contentType,
+      body: fetched.body,
+    });
+    expect(finalKey).toMatch(/^home-reel\/[0-9a-f-]+\.jpg$/);
+    expect(stub.putCalls).toHaveLength(1);
+    expect(stub.putCalls[0]?.key).toBe(finalKey);
+    expect(stub.deleteCalls).toEqual([]);
+    expect(await stub.bucket.head(KEY)).not.toBeNull();
   });
 });
 

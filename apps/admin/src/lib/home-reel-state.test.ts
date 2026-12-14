@@ -285,3 +285,212 @@ describe('firstEligibleReelPick', () => {
     expect(seam.firstEligibleReelPick(fresh, [publicA])).toBe(`reel-upload:${STAGING}`);
   });
 });
+
+describe('wave 2: bind / undo capture / deferred reseed decisions', () => {
+  const reelOnly = (id: string, alt: string): seam.HomeReelDraft['frames'][number] => ({
+    source: 'reel-only',
+    frameId: id,
+    alt,
+  });
+  const upload = (
+    stagingKey: string,
+    alt: string
+  ): Extract<seam.HomeReelDraft['frames'][number], { source: 'reel-upload' }> => ({
+    source: 'reel-upload',
+    stagingKey,
+    alt,
+  });
+  const frameIds = (d: seam.HomeReelDraft) =>
+    d.frames.map((f) =>
+      f.source === 'gallery'
+        ? f.galleryPhotoId
+        : f.source === 'reel-only'
+          ? f.frameId
+          : f.stagingKey
+    );
+
+  it('appendReelUploadFrame appends under cap and returns null at cap (never silently drops)', () => {
+    const four: seam.HomeReelDraft = {
+      rotationEnabled: false,
+      removedReelOnlyFrameIds: [uuid(77)],
+      frames: [galFrame(idA), galFrame(idB), galFrame(idC), galFrame(uuid(4))],
+    };
+    const bound = seam.appendReelUploadFrame(four, upload(STAGING, 'New'));
+    expect(bound).not.toBeNull();
+    expect(frameIds(bound as seam.HomeReelDraft)).toEqual([idA, idB, idC, uuid(4), STAGING]);
+    expect((bound as seam.HomeReelDraft).removedReelOnlyFrameIds).toEqual([uuid(77)]);
+    const five: seam.HomeReelDraft = {
+      ...four,
+      frames: [...four.frames, galFrame(uuid(5))],
+    };
+    expect(seam.appendReelUploadFrame(five, upload(STAGING, 'New'))).toBeNull();
+    // Input untouched by either call.
+    expect(four.frames).toHaveLength(4);
+    expect(five.frames).toHaveLength(5);
+  });
+
+  it('reordered [B,C,A]: remove A then C, undo A then C restores [B,C,A] with edited alt (wave 2 Important 2)', () => {
+    const saved: seam.HomeReelDraft = {
+      rotationEnabled: false,
+      removedReelOnlyFrameIds: [],
+      frames: [
+        reelOnly(uuid(21), 'Alpha'),
+        reelOnly(uuid(22), 'Beta'),
+        reelOnly(uuid(23), 'Gamma'),
+      ],
+    };
+    // Reorder to [B, C, A] and edit A's alt before removal.
+    let draft = seam.reorderHomeReelDraft(saved, `reel-only:${uuid(21)}`, `reel-only:${uuid(22)}`);
+    draft = seam.reorderHomeReelDraft(draft, `reel-only:${uuid(21)}`, `reel-only:${uuid(23)}`);
+    draft = {
+      ...draft,
+      frames: draft.frames.map((f) =>
+        f.source === 'reel-only' && f.frameId === uuid(21) ? { ...f, alt: 'Alpha edited' } : f
+      ),
+    };
+    expect(frameIds(draft)).toEqual([uuid(22), uuid(23), uuid(21)]);
+
+    const remA = seam.captureReelOnlyRemoval(draft, uuid(21));
+    expect(remA).not.toBeNull();
+    if (!remA) throw new Error('capture A failed');
+    expect(frameIds(remA.draft)).toEqual([uuid(22), uuid(23)]);
+    expect(remA.removed.draftIndex).toBe(2);
+    expect(remA.removed.prevRowId).toBe(`reel-only:${uuid(23)}`);
+    expect(remA.removed.nextRowId).toBeNull();
+    expect(remA.draft.removedReelOnlyFrameIds).toEqual([uuid(21)]);
+
+    const remC = seam.captureReelOnlyRemoval(remA.draft, uuid(23));
+    if (!remC) throw new Error('capture C failed');
+    expect(frameIds(remC.draft)).toEqual([uuid(22)]);
+    expect(remC.removed.draftIndex).toBe(1);
+    expect(remC.draft.removedReelOnlyFrameIds).toEqual([uuid(21), uuid(23)]);
+
+    const undoA = seam.reinstateRemovedReelFrame(remC.draft, remA.removed);
+    if (!undoA) throw new Error('undo A failed');
+    expect(frameIds(undoA)).toEqual([uuid(22), uuid(21)]);
+    expect(undoA.removedReelOnlyFrameIds).toEqual([uuid(23)]);
+
+    const undoC = seam.reinstateRemovedReelFrame(undoA, remC.removed);
+    if (!undoC) throw new Error('undo C failed');
+    expect(frameIds(undoC)).toEqual([uuid(22), uuid(23), uuid(21)]);
+    expect(undoC.removedReelOnlyFrameIds).toEqual([]);
+    expect(undoC.frames[2]).toEqual({
+      source: 'reel-only',
+      frameId: uuid(21),
+      alt: 'Alpha edited',
+    });
+  });
+
+  it('reinstate returns null at cap instead of crossing it', () => {
+    const full: seam.HomeReelDraft = {
+      rotationEnabled: false,
+      removedReelOnlyFrameIds: [uuid(21)],
+      frames: [galFrame(idA), galFrame(idB), galFrame(idC), galFrame(uuid(4)), galFrame(uuid(5))],
+    };
+    expect(
+      seam.reinstateRemovedReelFrame(full, {
+        frame: reelOnly(uuid(21), 'Alpha') as Extract<
+          seam.HomeReelDraft['frames'][number],
+          { source: 'reel-only' }
+        >,
+        prevRowId: null,
+        nextRowId: null,
+        draftIndex: 0,
+      })
+    ).toBeNull();
+  });
+
+  it('planHomeReelReseed defers while pending and takeDeferredReseed replays on abandon (wave 2 New Important)', () => {
+    const savedA: seam.HomeReelDraft = {
+      rotationEnabled: false,
+      removedReelOnlyFrameIds: [],
+      frames: [galFrame(idA)],
+    };
+    const savedB: seam.HomeReelDraft = {
+      rotationEnabled: true,
+      removedReelOnlyFrameIds: [],
+      frames: [galFrame(idB), galFrame(idA)],
+    };
+    // Refetch B lands while an upload is pending and the draft is clean:
+    // defer (baseline must NOT advance yet).
+    expect(
+      seam.planHomeReelReseed({ saved: savedB, prevSaved: savedA, draft: savedA, pendingCount: 1 })
+    ).toBe('defer');
+    // Same refetch with no pending and a clean draft: reseed now.
+    expect(
+      seam.planHomeReelReseed({ saved: savedB, prevSaved: savedA, draft: savedA, pendingCount: 0 })
+    ).toBe('reseed');
+    // A dirty draft is never reseeded over.
+    const dirtyDraft: seam.HomeReelDraft = { ...savedA, rotationEnabled: true };
+    expect(
+      seam.planHomeReelReseed({
+        saved: savedB,
+        prevSaved: savedA,
+        draft: dirtyDraft,
+        pendingCount: 0,
+      })
+    ).toBe('defer');
+    // No change vs baseline: nothing to do.
+    expect(
+      seam.planHomeReelReseed({ saved: savedA, prevSaved: savedA, draft: savedA, pendingCount: 0 })
+    ).toBe('none');
+
+    // Abandon replay: pending ended, draft still clean vs the OLD baseline.
+    expect(
+      seam.takeDeferredReseed({
+        draft: savedA,
+        prevSaved: savedA,
+        deferred: savedB,
+        pendingCount: 0,
+      })
+    ).toEqual(savedB);
+    // Still pending: no replay. Dirty draft: no replay. Nothing deferred: null.
+    expect(
+      seam.takeDeferredReseed({
+        draft: savedA,
+        prevSaved: savedA,
+        deferred: savedB,
+        pendingCount: 1,
+      })
+    ).toBeNull();
+    expect(
+      seam.takeDeferredReseed({
+        draft: dirtyDraft,
+        prevSaved: savedA,
+        deferred: savedB,
+        pendingCount: 0,
+      })
+    ).toBeNull();
+    expect(
+      seam.takeDeferredReseed({ draft: savedA, prevSaved: savedA, deferred: null, pendingCount: 0 })
+    ).toBeNull();
+    // Bound-then-removed (fixer Minor): pending already ended when the
+    // upload bound, leaving the draft dirty vs baseline; removing the
+    // bound row restores cleanliness, and the deferred replay must then
+    // fire (the card effect keys on draft+pending, gated by this law).
+    const boundDraft: seam.HomeReelDraft = {
+      ...savedA,
+      frames: [...savedA.frames, upload(STAGING, 'Bound upload')],
+    };
+    expect(
+      seam.takeDeferredReseed({
+        draft: boundDraft,
+        prevSaved: savedA,
+        deferred: savedB,
+        pendingCount: 0,
+      })
+    ).toBeNull();
+    const unboundDraft: seam.HomeReelDraft = {
+      ...boundDraft,
+      frames: boundDraft.frames.slice(0, 1),
+    };
+    expect(
+      seam.takeDeferredReseed({
+        draft: unboundDraft,
+        prevSaved: savedA,
+        deferred: savedB,
+        pendingCount: 0,
+      })
+    ).toEqual(savedB);
+  });
+});

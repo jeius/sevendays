@@ -127,3 +127,157 @@ export function firstEligibleReelPick(
   }
   return null;
 }
+
+/** The shared five-slot cap (the card's MAX_FRAMES law, at the state seam). */
+export const HOME_REEL_MAX_FRAMES = 5;
+
+/**
+ * Wave 2 Important 1: bind a completed upload into the draft as ONE
+ * transition. Returns the next draft with the frame appended, or null
+ * when the draft is already at cap — the caller keeps the pending row
+ * visible as a recoverable overflow instead of ever silently dropping
+ * a successful upload. Pure: the input draft is never mutated.
+ */
+export function appendReelUploadFrame(
+  draft: HomeReelDraft,
+  frame: Extract<HomeReelSaveFrame, { source: 'reel-upload' }>
+): HomeReelDraft | null {
+  if (draft.frames.length >= HOME_REEL_MAX_FRAMES) {
+    return null;
+  }
+  return { ...draft, frames: [...draft.frames, frame] };
+}
+
+/** What Undo needs to restore a removed published reel-only row exactly:
+ * the full draft frame (edited alt included), its draft neighbours, and
+ * its index IN THE DRAFT at removal time (wave 2 Important 2). */
+export type RemovedReelFrameInfo = {
+  frame: Extract<HomeReelSaveFrame, { source: 'reel-only' }>;
+  prevRowId: string | null;
+  nextRowId: string | null;
+  draftIndex: number;
+};
+
+/**
+ * Capture + remove one published reel-only frame from the draft in one
+ * transition: returns the draft without the frame and with its id
+ * acknowledged in `removedReelOnlyFrameIds`, plus the Undo record.
+ * Null when the id is not a retained reel-only frame in this draft.
+ */
+export function captureReelOnlyRemoval(
+  draft: HomeReelDraft,
+  frameId: string
+): { draft: HomeReelDraft; removed: RemovedReelFrameInfo } | null {
+  const index = draft.frames.findIndex(
+    (frame) => frame.source === 'reel-only' && frame.frameId === frameId
+  );
+  if (index < 0) {
+    return null;
+  }
+  const frame = draft.frames[index] as Extract<HomeReelSaveFrame, { source: 'reel-only' }>;
+  const rowIds = draft.frames.map(homeReelFrameRowId);
+  const removed: RemovedReelFrameInfo = {
+    frame,
+    prevRowId: index > 0 ? (rowIds[index - 1] ?? null) : null,
+    nextRowId: rowIds[index + 1] ?? null,
+    draftIndex: index,
+  };
+  return {
+    removed,
+    draft: {
+      ...draft,
+      frames: draft.frames.filter((_, i) => i !== index),
+      removedReelOnlyFrameIds: draft.removedReelOnlyFrameIds.includes(frameId)
+        ? draft.removedReelOnlyFrameIds
+        : [...draft.removedReelOnlyFrameIds, frameId],
+    },
+  };
+}
+
+/**
+ * Undo one captured removal: reinserts the frame before its draft next
+ * neighbour, else after its draft previous neighbour, else at the
+ * clamped DRAFT index captured at removal, and clears the removal
+ * acknowledgement. Null at cap (never crosses it) or when the frame is
+ * already back in the draft.
+ */
+export function reinstateRemovedReelFrame(
+  draft: HomeReelDraft,
+  removed: RemovedReelFrameInfo
+): HomeReelDraft | null {
+  if (draft.frames.length >= HOME_REEL_MAX_FRAMES) {
+    return null;
+  }
+  if (
+    draft.frames.some(
+      (frame) => frame.source === 'reel-only' && frame.frameId === removed.frame.frameId
+    )
+  ) {
+    return null;
+  }
+  const frames = [...draft.frames];
+  const byRowId = (rowId: string) => frames.findIndex((f) => homeReelFrameRowId(f) === rowId);
+  const nextIndex = removed.nextRowId ? byRowId(removed.nextRowId) : -1;
+  const prevIndex = removed.prevRowId ? byRowId(removed.prevRowId) : -1;
+  const at =
+    nextIndex >= 0
+      ? nextIndex
+      : prevIndex >= 0
+        ? prevIndex + 1
+        : Math.min(Math.max(removed.draftIndex, 0), frames.length);
+  frames.splice(at, 0, removed.frame);
+  return {
+    ...draft,
+    frames,
+    removedReelOnlyFrameIds: draft.removedReelOnlyFrameIds.filter(
+      (id) => id !== removed.frame.frameId
+    ),
+  };
+}
+
+/**
+ * Wave 2 New Important: decide a background-refetch reseed. The saved
+ * baseline (`prevSaved`) advances ONLY together with a reseed — while
+ * an upload is pending (or the draft is dirty) the refetch is reported
+ * as 'defer' and the caller remembers it instead of advancing the
+ * baseline past a clean draft that has not been reseeded.
+ */
+export function planHomeReelReseed(input: {
+  saved: HomeReelDraft;
+  prevSaved: HomeReelDraft;
+  draft: HomeReelDraft;
+  pendingCount: number;
+}): 'reseed' | 'defer' | 'none' {
+  if (!isHomeReelDraftDirty(input.prevSaved, input.saved)) {
+    return 'none';
+  }
+  if (input.pendingCount === 0 && !isHomeReelDraftDirty(input.draft, input.prevSaved)) {
+    return 'reseed';
+  }
+  return 'defer';
+}
+
+/**
+ * Replay a deferred refetch once pending uploads end: returns the
+ * deferred snapshot when the draft is still clean against the (not yet
+ * advanced) baseline, else null. Abandoning the last pending upload
+ * therefore reseeds instead of leaving a stale clean draft that could
+ * overwrite another session's Save.
+ */
+export function takeDeferredReseed(input: {
+  draft: HomeReelDraft;
+  prevSaved: HomeReelDraft | null;
+  deferred: HomeReelDraft | null;
+  pendingCount: number;
+}): HomeReelDraft | null {
+  if (!input.deferred || !input.prevSaved || input.pendingCount > 0) {
+    return null;
+  }
+  if (!isHomeReelDraftDirty(input.prevSaved, input.deferred)) {
+    return null;
+  }
+  if (isHomeReelDraftDirty(input.draft, input.prevSaved)) {
+    return null;
+  }
+  return input.deferred;
+}

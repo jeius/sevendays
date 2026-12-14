@@ -51,12 +51,18 @@ import { adminGalleryQueries, adminHomeReelQuery } from '#/lib/cms-queries';
 import { type CoverUploadStatus, uploadCover } from '#/lib/cover-upload';
 import { thumbUrl } from '#/lib/gallery-thumbs';
 import {
+  appendReelUploadFrame,
+  captureReelOnlyRemoval,
   draftFromReel,
   firstEligibleReelPick,
-  homeReelFrameRowId,
+  HOME_REEL_MAX_FRAMES,
   type HomeReelDraft,
+  homeReelFrameRowId,
   isHomeReelDraftDirty,
+  planHomeReelReseed,
+  reinstateRemovedReelFrame,
   reorderHomeReelDraft,
+  takeDeferredReseed,
 } from '#/lib/home-reel-state';
 import { SAVING_LABEL } from '#/lib/save-contract';
 import {
@@ -84,10 +90,11 @@ type RemovedReelRow = {
   previewUrl: string | null;
   prevRowId: string | null;
   nextRowId: string | null;
-  savedIndex: number;
+  /** Index in the DRAFT at removal time (wave 2 Important 2 fallback). */
+  draftIndex: number;
 };
 const BUILT_IN_CATEGORY = "The studio's own photo";
-const MAX_FRAMES = 5;
+const MAX_FRAMES = HOME_REEL_MAX_FRAMES;
 
 function photoLabel(photo: GalleryPhoto): string {
   return photo.title ?? photo.caption ?? 'Untitled photo';
@@ -222,18 +229,48 @@ export function HomeReelCard() {
   });
   const [isSeeded, setIsSeeded] = useState(false);
   const [prevSaved, setPrevSaved] = useState<HomeReelDraft | null>(null);
+  // Wave 2: ref mirrors updated SYNCHRONOUSLY at every mutation site
+  // (applyDraft/applyPending below), so render-phase reseeding and async
+  // upload callbacks always read CURRENT pending/draft state — never a
+  // ref that only catches up in a post-render effect.
+  const draftRef = useRef(draft);
+  const prevSavedRef = useRef<HomeReelDraft | null>(null);
+  const deferredSavedRef = useRef<HomeReelDraft | null>(null);
+  const applyDraft = (next: HomeReelDraft) => {
+    draftRef.current = next;
+    setDraft(next);
+  };
+  const applyPending = (next: PendingUpload[]) => {
+    pendingUploadsRef.current = next;
+    setPendingUploads(next);
+  };
+  const advanceBaseline = (next: HomeReelDraft) => {
+    prevSavedRef.current = next;
+    setPrevSaved(next);
+  };
   if (savedDraft) {
     if (!isSeeded) {
-      setDraft(savedDraft);
+      applyDraft(savedDraft);
       setIsSeeded(true);
-      setPrevSaved(savedDraft);
-    } else if (prevSaved && isHomeReelDraftDirty(prevSaved, savedDraft)) {
-      setPrevSaved(savedDraft);
-      // Never auto-reseed while an upload is pending (#382 review
-      // Important 1): the refetch would consume the slot the pending row
-      // reserved and strand the upload.
-      if (!isHomeReelDraftDirty(draft, prevSaved) && pendingUploadsRef.current.length === 0) {
-        setDraft(savedDraft);
+      advanceBaseline(savedDraft);
+    } else if (prevSaved) {
+      // The baseline advances ONLY together with a reseed (wave 2 New
+      // Important): while an upload is pending the refetch is deferred
+      // (remembered, baseline untouched) and replayed when pending ends
+      // and the draft is still clean — abandoning an upload can never
+      // leave a stale clean draft behind the baseline.
+      const plan = planHomeReelReseed({
+        saved: savedDraft,
+        prevSaved,
+        draft,
+        pendingCount: pendingUploadsRef.current.length,
+      });
+      if (plan === 'reseed') {
+        applyDraft(savedDraft);
+        advanceBaseline(savedDraft);
+        deferredSavedRef.current = null;
+      } else if (plan === 'defer') {
+        deferredSavedRef.current = savedDraft;
       }
     }
   }
@@ -274,15 +311,35 @@ export function HomeReelCard() {
       }
     };
   }, []);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: ref mirrors for async upload callbacks
   useEffect(() => {
     pendingUploadsRef.current = pendingUploads;
   }, [pendingUploads]);
-  const draftRef = useRef(draft);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: ref mirror for async upload callbacks
+  // Ref mirror for async upload callbacks (backup for render-phase adjustments; event paths update synchronously via applyDraft).
   useEffect(() => {
     draftRef.current = draft;
   }, [draft]);
+  // Replay a deferred refetch when the last pending upload ends (abandon
+  // or bound-then-removed) and the draft is still clean vs the baseline
+  // that was deliberately NOT advanced while pending (wave 2). Keyed to
+  // draft + pending commits: bound-then-removed restores cleanliness
+  // after pending already ended, which must replay too (fixer Minor).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed to the pending-list commit; state is read through the synchronous refs
+  useEffect(() => {
+    if (pendingUploads.length > 0) {
+      return;
+    }
+    const deferred = takeDeferredReseed({
+      draft: draftRef.current,
+      prevSaved: prevSavedRef.current,
+      deferred: deferredSavedRef.current,
+      pendingCount: pendingUploadsRef.current.length,
+    });
+    if (deferred) {
+      deferredSavedRef.current = null;
+      applyDraft(deferred);
+      advanceBaseline(deferred);
+    }
+  }, [pendingUploads, draft]);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
@@ -342,11 +399,12 @@ export function HomeReelCard() {
         // Reseed the draft from the refreshed read; the committed snapshot
         // moves only here, on success.
         const next = draftFromReel(reelData);
-        setDraft(next);
-        setPrevSaved(next);
+        applyDraft(next);
+        advanceBaseline(next);
+        deferredSavedRef.current = null;
         setIsSeeded(true);
         setFieldErrors({});
-        setPendingUploads([]);
+        applyPending([]);
         setRemovedRows([]);
         setUploadAlt('');
         revokeAllBoundPreviews();
@@ -493,7 +551,7 @@ export function HomeReelCard() {
         : 'On with two or more eligible frames, the reel rotates in staff order.';
 
   const updateDraft = (next: HomeReelDraft) => {
-    setDraft(next);
+    applyDraft(next);
     setFieldErrors({});
     setCleanupWarning(false);
     setStagingError(null);
@@ -534,30 +592,27 @@ export function HomeReelCard() {
       ? { rowId: homeReelFrameRowId(target), target: 'grip' }
       : { heading: true };
     if (removed?.source === 'reel-only') {
-      // Capture the FULL row (edited alt, preview, draft neighbours) for
-      // Undo, and acknowledge the removal explicitly so the Save payload
-      // names every published reel-only frame it drops (#382 review
-      // Critical + Important 2). Undo reverses both halves.
-      const rowIds = draft.frames.map(homeReelFrameRowId);
-      const at = rowIds.indexOf(id);
-      const entry: RemovedReelRow = {
-        frame: removed,
-        previewUrl: savedReelOnlyById.get(removed.frameId)?.photoUrl ?? null,
-        prevRowId: at > 0 ? (rowIds[at - 1] ?? null) : null,
-        nextRowId: rowIds[at + 1] ?? null,
-        savedIndex: savedDraft.frames.findIndex(
-          (f) => f.source === 'reel-only' && f.frameId === removed.frameId
-        ),
-      };
-      setRemovedRows((prev) => [...prev.filter((e) => e.frame.frameId !== removed.frameId), entry]);
-      updateDraft({
-        ...draft,
-        frames: remaining,
-        removedReelOnlyFrameIds: draft.removedReelOnlyFrameIds.includes(removed.frameId)
-          ? draft.removedReelOnlyFrameIds
-          : [...draft.removedReelOnlyFrameIds, removed.frameId],
-      });
-      return;
+      // Capture the FULL row (edited alt, preview, draft neighbours AND
+      // draft index) for Undo, and acknowledge the removal explicitly so
+      // the Save payload names every published reel-only frame it drops
+      // (#382 review Critical + wave 2 Important 2). One transition on
+      // the current (ref) draft; Undo reverses both halves.
+      const captured = captureReelOnlyRemoval(draftRef.current, removed.frameId);
+      if (captured) {
+        const entry: RemovedReelRow = {
+          frame: captured.removed.frame,
+          previewUrl: savedReelOnlyById.get(removed.frameId)?.photoUrl ?? null,
+          prevRowId: captured.removed.prevRowId,
+          nextRowId: captured.removed.nextRowId,
+          draftIndex: captured.removed.draftIndex,
+        };
+        setRemovedRows((prev) => [
+          ...prev.filter((e) => e.frame.frameId !== removed.frameId),
+          entry,
+        ]);
+        updateDraft(captured.draft);
+        return;
+      }
     }
     updateDraft({ ...draft, frames: remaining });
   };
@@ -573,37 +628,27 @@ export function HomeReelCard() {
 
   // Undo a draft-only removal of a published reel-only frame: reinserts
   // the captured row (with its edited alt) before its old next neighbour,
-  // else after its old previous neighbour, else at the clamped saved
-  // index — so undoing removals in any order restores the exact order.
+  // else after its old previous neighbour, else at the clamped draft
+  // removal index — so undoing removals in any order restores the exact order.
   // The acknowledgement entry leaves with it, and the cap is never crossed.
   const undoRemovedRow = (entry: RemovedReelRow) => {
-    if (slotsUsed >= MAX_FRAMES) {
+    // One transition on the current (ref) draft; the fallback index is
+    // the DRAFT index at removal (wave 2 Important 2). At cap the entry
+    // is kept so Undo remains available once a slot frees.
+    if (draftRef.current.frames.length + pendingUploadsRef.current.length >= MAX_FRAMES) {
+      return;
+    }
+    const next = reinstateRemovedReelFrame(draftRef.current, {
+      frame: entry.frame,
+      prevRowId: entry.prevRowId,
+      nextRowId: entry.nextRowId,
+      draftIndex: entry.draftIndex,
+    });
+    if (!next) {
       return;
     }
     setRemovedRows((prev) => prev.filter((e) => e.frame.frameId !== entry.frame.frameId));
-    setDraft((prev) => {
-      if (prev.frames.length >= MAX_FRAMES) {
-        return prev;
-      }
-      const frames = [...prev.frames];
-      const byRowId = (rowId: string) => frames.findIndex((f) => homeReelFrameRowId(f) === rowId);
-      const nextIndex = entry.nextRowId ? byRowId(entry.nextRowId) : -1;
-      const prevIndex = entry.prevRowId ? byRowId(entry.prevRowId) : -1;
-      const at =
-        nextIndex >= 0
-          ? nextIndex
-          : prevIndex >= 0
-            ? prevIndex + 1
-            : Math.min(Math.max(entry.savedIndex, 0), frames.length);
-      frames.splice(at, 0, entry.frame);
-      return {
-        ...prev,
-        frames,
-        removedReelOnlyFrameIds: prev.removedReelOnlyFrameIds.filter(
-          (id) => id !== entry.frame.frameId
-        ),
-      };
-    });
+    applyDraft(next);
     setFieldErrors({});
     setCleanupWarning(false);
   };
@@ -639,12 +684,21 @@ export function HomeReelCard() {
     if (next.phase === 'bound') {
       uploadGenerationsRef.current.delete(id);
       uploadControllersRef.current.delete(id);
-      if (draftRef.current.frames.length >= MAX_FRAMES) {
-        // Defensive overflow (the reservation should have prevented it):
-        // keep the row visible and recoverable instead of dropping a
-        // completed upload on the floor.
-        setPendingUploads((prev) =>
-          prev.map((pending) =>
+      // Wave 2 Important 1: binding is ONE transition decided from the
+      // current (synchronously maintained) draft. Either the frame is
+      // appended AND the pending row/preview move with it, or the draft
+      // is at cap and the completed upload stays as a recoverable
+      // overflow row with its preview — never removed-then-dropped.
+      const frame: HomeReelSaveFrame = {
+        source: 'reel-upload',
+        stagingKey: next.stagingKey,
+        alt: alt.trim(),
+      };
+      const boundDraft =
+        frame.source === 'reel-upload' ? appendReelUploadFrame(draftRef.current, frame) : null;
+      if (!boundDraft) {
+        applyPending(
+          pendingUploadsRef.current.map((pending) =>
             pending.id === id
               ? {
                   ...pending,
@@ -664,18 +718,8 @@ export function HomeReelCard() {
         [next.stagingKey]: next.previewUrl,
       };
       setBoundPreviews(boundPreviewsRef.current);
-      setPendingUploads((prev) => prev.filter((pending) => pending.id !== id));
-      setDraft((prev) => {
-        if (prev.frames.length >= MAX_FRAMES) {
-          return prev;
-        }
-        const frame: HomeReelSaveFrame = {
-          source: 'reel-upload',
-          stagingKey: next.stagingKey,
-          alt: alt.trim(),
-        };
-        return { ...prev, frames: [...prev.frames, frame] };
-      });
+      applyDraft(boundDraft);
+      applyPending(pendingUploadsRef.current.filter((pending) => pending.id !== id));
       setFieldErrors({});
       return;
     }
@@ -683,8 +727,10 @@ export function HomeReelCard() {
       uploadGenerationsRef.current.delete(id);
       uploadControllersRef.current.delete(id);
     }
-    setPendingUploads((prev) =>
-      prev.map((pending) => (pending.id === id ? { ...pending, status: next } : pending))
+    applyPending(
+      pendingUploadsRef.current.map((pending) =>
+        pending.id === id ? { ...pending, status: next } : pending
+      )
     );
   };
 
@@ -698,7 +744,7 @@ export function HomeReelCard() {
     const controller = new AbortController();
     uploadGenerationsRef.current.set(id, generation);
     uploadControllersRef.current.set(id, controller);
-    setPendingUploads((prev) => [...prev, { id, alt, status: { phase: 'presigning' } }]);
+    applyPending([...pendingUploadsRef.current, { id, alt, status: { phase: 'presigning' } }]);
     setUploadAlt('');
     try {
       await uploadCover(
@@ -725,7 +771,7 @@ export function HomeReelCard() {
     if (pending?.previewUrl) {
       URL.revokeObjectURL(pending.previewUrl);
     }
-    setPendingUploads((prev) => prev.filter((p) => p.id !== id));
+    applyPending(pendingUploadsRef.current.filter((p) => p.id !== id));
   };
 
   const onDragEnd = (event: DragEndEvent) => {
