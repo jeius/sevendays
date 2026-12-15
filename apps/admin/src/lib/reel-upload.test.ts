@@ -1,5 +1,7 @@
 import { MEDIA_UPLOAD_CAP_BYTES } from '@sevendays/types';
 import { describe, expect, it } from 'vitest';
+// biome-ignore lint/performance/noNamespaceImport: RED/GREEN seam for the JPEG-signature helper
+import * as reelUploadSeam from './reel-upload';
 import { type ReelUploadPhase, reelFileError, reelUploadControls } from './reel-upload';
 
 const jpg = { type: 'image/jpeg', size: 10_485_760 };
@@ -34,6 +36,61 @@ describe('reelFileError: one JPG up to the inclusive limit', () => {
     expect(reelFileError(firstIsValid)).not.toBeNull();
     const secondIsValid = [{ type: 'image/png', size: 1 }, jpg];
     expect(reelFileError(secondIsValid)).not.toBeNull();
+  });
+});
+
+describe('reelFileSelectionError: picker-only JPEG signature before preview', () => {
+  const jpegBytes = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+  const pngBytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const pngJpegFile = () => new File([pngBytes], 'decodable-but-a-png.jpg', { type: 'image/jpeg' });
+
+  it('rejects decodable PNG bytes mislabeled image/jpeg with plain feedback', async () => {
+    expect(reelUploadSeam.isJpegSignature(pngBytes)).toBe(false);
+    await expect(reelUploadSeam.reelFileSelectionError([pngJpegFile()])).resolves.toBe(
+      'This file isn’t a valid JPG. Choose a JPG photo.'
+    );
+  });
+
+  it('accepts a JPEG signature and still leaves decoding to the preview gate', async () => {
+    const jpegFile = new File([jpegBytes], 'photo.jpg', { type: 'image/jpeg' });
+    expect(reelUploadSeam.isJpegSignature(jpegBytes)).toBe(true);
+    await expect(reelUploadSeam.reelFileSelectionError([jpegFile])).resolves.toBeNull();
+    expect(reelUploadSeam.isJpegSignature(Uint8Array.from([0xff, 0xd8]))).toBe(false);
+    expect(reelUploadSeam.isJpegSignature(Uint8Array.from([0xff, 0xd8, 0x00]))).toBe(false);
+  });
+
+  it('retains empty, multiple, MIME and inclusive size checks before reading bytes', async () => {
+    const unreadable = (type: string, size: number) => ({
+      type,
+      size,
+      slice: () => {
+        throw new Error('signature must not be read for a rejected selection');
+      },
+    });
+    await expect(reelUploadSeam.reelFileSelectionError([])).resolves.toBeNull();
+    await expect(
+      reelUploadSeam.reelFileSelectionError([
+        new File([jpegBytes], 'one.jpg', { type: 'image/jpeg' }),
+        new File([jpegBytes], 'two.jpg', { type: 'image/jpeg' }),
+      ])
+    ).resolves.toBe('Choose just one JPG at a time.');
+    await expect(
+      reelUploadSeam.reelFileSelectionError([
+        new File([pngBytes], 'photo.png', { type: 'image/png' }),
+      ])
+    ).resolves.toBe('Choose a JPG file.');
+    await expect(
+      reelUploadSeam.reelFileSelectionError([new File([], 'empty.jpg', { type: 'image/jpeg' })])
+    ).resolves.toBe('This file is empty. Choose a JPG photo.');
+    await expect(
+      reelUploadSeam.reelFileSelectionError([unreadable('image/jpeg', 10_485_761)])
+    ).resolves.toBe('This file is too large. Choose a JPG up to 10 MiB.');
+    const exactCap = new File(
+      [jpegBytes, new Uint8Array(MEDIA_UPLOAD_CAP_BYTES - jpegBytes.length)],
+      'at-cap.jpg',
+      { type: 'image/jpeg' }
+    );
+    await expect(reelUploadSeam.reelFileSelectionError([exactCap])).resolves.toBeNull();
   });
 });
 

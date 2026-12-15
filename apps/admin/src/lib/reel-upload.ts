@@ -35,6 +35,47 @@ export function reelFileError(files: readonly Pick<File, 'type' | 'size'>[]): st
   return null;
 }
 
+export const JPEG_SIGNATURE_PREFIX = [0xff, 0xd8, 0xff] as const;
+export const REEL_JPEG_SIGNATURE_ERROR = 'This file isn’t a valid JPG. Choose a JPG photo.';
+
+/** The picker-only first-bytes check: a JPEG starts SOI (FF D8) followed by
+ * a marker byte (FF). The browser preview must still decode before Add; the
+ * server's media validation remains authoritative. */
+export function isJpegSignature(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= JPEG_SIGNATURE_PREFIX.length &&
+    JPEG_SIGNATURE_PREFIX.every((byte, index) => bytes[index] === byte)
+  );
+}
+
+export type ReelFileSelection = Pick<File, 'type' | 'size'> & {
+  slice(start?: number, end?: number): { arrayBuffer(): Promise<ArrayBuffer> };
+};
+
+export async function reelFileSignatureError(
+  file: Pick<ReelFileSelection, 'slice'>
+): Promise<string | null> {
+  try {
+    const head = new Uint8Array(await file.slice(0, JPEG_SIGNATURE_PREFIX.length).arrayBuffer());
+    return isJpegSignature(head) ? null : REEL_JPEG_SIGNATURE_ERROR;
+  } catch {
+    return REEL_JPEG_SIGNATURE_ERROR;
+  }
+}
+
+/** Validate one chooser/drop selection completely before preview/Add: the
+ * sync MIME/empty/cap checks run first (without reading bytes), then the
+ * JPEG signature rejects decodable non-JPEG bytes mislabeled image/jpeg. */
+export async function reelFileSelectionError(
+  files: readonly ReelFileSelection[]
+): Promise<string | null> {
+  const basic = reelFileError(files);
+  if (basic !== null || files.length === 0) {
+    return basic;
+  }
+  return reelFileSignatureError(files[0] as ReelFileSelection);
+}
+
 export type ReelUploadControls = {
   slotsUsed: number;
   canAdd: boolean;

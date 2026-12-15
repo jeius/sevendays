@@ -3426,8 +3426,7 @@ try {
   };
   const reelPutsBeforeTask3 = state.reelPuts;
   const sitePutsBeforeTask3 = state.siteSettingsPuts.length;
-  // The dialog paging/scroll cases need the 24-photo grid to overflow the
-  // scroll viewport deterministically while page 1 (12 photos) fits.
+  // Roomy tiles make both the 12- and 24-photo grids scroll at this size.
   await page.setViewportSize({ width: 1280, height: 600 });
 
   // Case: 0/6/7 collections render min(6,total) inline and See more only
@@ -3703,6 +3702,10 @@ try {
     // so photo 13 moves off the loaded pages while staying public by ID).
     reset394Fixture();
     state.galleryPhotos = makeGallerySet(25);
+    // Keep the initial dialog to exactly page 1 and page 2 (24 tiles): a
+    // third-page auto-load would put selected photo 13 back into the loaded
+    // pages after the positive-position fixture shifts it beyond row 24.
+    state.galleryPageFailOnce.add(3);
     await reloadSettings(page);
     await waitUntil(async () => (await galleryInlineTiles().count()) === 6, 8000);
     const gate = mediaPutGate();
@@ -3719,17 +3722,36 @@ try {
     const titleBefore = (
       (await row13.textContent({ timeout: 800 }).catch(() => '')) ?? ''
     ).includes('Gallery photo 13');
+    // Pin a non-default crop before eviction so the retained framing is
+    // provable, not merely the row metadata.
+    await openFraming(page, 'Gallery photo 13');
+    await dragCropper(page, 30, 20);
+    await setZoom(page, 1.5);
+    const appliedCanonical = await readCanonical(page);
+    await page.getByRole('button', { name: 'Apply framing' }).click();
+    await page.getByTestId('reel-framing-dialog').waitFor({ state: 'detached', timeout: 10_000 });
+    const customFramingBefore = ((await row13.textContent({ timeout: 800 }).catch(() => '')) ?? '')
+      .replace(/\s+/g, ' ')
+      .includes('Custom framing');
     const saveBefore = await saveEnabled();
     const blockerBefore = await blockerAlertCount();
-    // Insert 12 photos with positions before every original row so selected
-    // photo 13 moves to page three, genuinely outside both loaded pages.
+    // Insert 12 photos ahead of every original row and shift the originals
+    // by 12 so every fixture position stays a valid positive integer while
+    // selected photo 13 (position 25) sorts to index 24, beyond both loaded
+    // 12-row pages.
     state.galleryPhotos = [
       ...makeGallerySet(12, 100).map((photo, index) => ({
         ...photo,
-        position: index - 12,
+        position: index + 1,
       })),
-      ...makeGallerySet(25),
+      ...makeGallerySet(25).map((photo) => ({
+        ...photo,
+        position: photo.position + 12,
+      })),
     ];
+    const fixturePositionsValid = state.galleryPhotos.every(
+      (photo) => Number.isInteger(photo.position) && photo.position >= 1
+    );
     const sortedEligible = state.galleryPhotos
       .filter((photo) => photo.isActive && photo.categoryId !== null)
       .slice()
@@ -3738,24 +3760,75 @@ try {
     const beyondPreviouslyLoadedBatches = selectedIndexAfterInsert >= 24;
     const pagesBeforeEvict = state.galleryPageLog.length;
     await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
-    const evicted = await waitUntil(() => {
-      const refreshed = state.galleryPageLog
-        .slice(pagesBeforeEvict)
-        .filter((entry) => Array.isArray(entry.itemIds) && entry.total === 37);
-      return refreshed.length > 0 && refreshed.every((entry) => !entry.itemIds.includes(id13));
+    const bothRefreshedPagesSeen = await waitUntil(() => {
+      const refreshed = state.galleryPageLog.slice(pagesBeforeEvict);
+      const page1 = [...refreshed]
+        .reverse()
+        .find((entry) => entry.page === 1 && Array.isArray(entry.itemIds));
+      const page2 = [...refreshed]
+        .reverse()
+        .find((entry) => entry.page === 2 && Array.isArray(entry.itemIds));
+      return (
+        page1?.total === 37 &&
+        page1.itemIds.length === 12 &&
+        page2?.total === 37 &&
+        page2.itemIds.length === 12
+      );
     }, 10000);
     await page.waitForTimeout(700);
     const refreshedLog = state.galleryPageLog.slice(pagesBeforeEvict);
-    const refreshedPageIds = refreshedLog
-      .filter((entry) => Array.isArray(entry.itemIds) && entry.total === 37)
-      .flatMap((entry) => entry.itemIds);
-    const selectedAbsentFromRefreshed =
-      refreshedPageIds.length >= 12 && !refreshedPageIds.includes(id13);
+    const latestPageEntry = (pageNumber) =>
+      [...refreshedLog]
+        .reverse()
+        .find((entry) => entry.page === pageNumber && Array.isArray(entry.itemIds)) ?? null;
+    const page1Entry = latestPageEntry(1);
+    const page2Entry = latestPageEntry(2);
+    const page1BatchOk =
+      page1Entry?.total === 37 &&
+      page1Entry.itemIds.length === 12 &&
+      !page1Entry.itemIds.includes(id13);
+    const page2BatchOk =
+      page2Entry?.total === 37 &&
+      page2Entry.itemIds.length === 12 &&
+      !page2Entry.itemIds.includes(id13);
+    const selectedAbsentFromRefreshed = Boolean(page1BatchOk && page2BatchOk);
+    const evicted = bothRefreshedPagesSeen && selectedAbsentFromRefreshed;
+    // Prove the CLIENT accepted and displays both refreshed batches, not
+    // just that the fixture served them: block page 3 so photo 13 cannot
+    // appear, reopen the dialog and require its 24 tiles to be the exact two
+    // refreshed batches.
+    state.galleryPageFailOnce.add(3);
+    const evictionDialogOpen = await openGalleryDialog();
+    const accepted24Shown = await waitUntil(async () => {
+      const progress = await galleryProgress();
+      return progress === '24 of 37 photos loaded' && (await galleryDialogTiles().count()) === 24;
+    }, 8000);
+    const acceptedTileIds = await galleryDialogTiles().evaluateAll((els) =>
+      els.map((el) => el.getAttribute('data-gallery-photo-id')).filter(Boolean)
+    );
+    const acceptedTileSet = new Set(acceptedTileIds);
+    const clientShowsBothBatches = Boolean(
+      accepted24Shown &&
+        page1BatchOk &&
+        page2BatchOk &&
+        acceptedTileIds.length === 24 &&
+        page1Entry.itemIds.every((id) => acceptedTileSet.has(id)) &&
+        page2Entry.itemIds.every((id) => acceptedTileSet.has(id))
+    );
+    const selectedAbsentFromClient = !acceptedTileSet.has(id13);
+    const evictionDialogClosed = await closeGalleryDialog();
     const renderedAfterEvict = (await row13.count()) === 1;
     const imageAfterEvict = await selectedImageLoaded();
-    const titleAfterEvict = (
+    const rowTextAfterEvict = (
       (await row13.textContent({ timeout: 800 }).catch(() => '')) ?? ''
-    ).includes('Gallery photo 13');
+    ).replace(/\s+/g, ' ');
+    const titleAfterEvict = rowTextAfterEvict.includes('Gallery photo 13');
+    const framingTextAfterEvict = rowTextAfterEvict.includes('Custom framing');
+    await openFraming(page, 'Gallery photo 13');
+    const retainedCanonical = await readCanonical(page);
+    const framingRetained = sameCanonical(retainedCanonical, appliedCanonical);
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await page.getByTestId('reel-framing-dialog').waitFor({ state: 'detached', timeout: 10_000 });
     const saveAfterEvict = await saveEnabled();
     const blockerAfterEvict = await blockerAlertCount();
     const pendingResponseHeld = !state.galleryByIdResponses.some(
@@ -3836,14 +3909,25 @@ try {
       renderedBefore &&
       imageBefore &&
       titleBefore &&
+      customFramingBefore &&
       saveBefore &&
       blockerBefore === 0 &&
+      fixturePositionsValid &&
       beyondPreviouslyLoadedBatches &&
+      bothRefreshedPagesSeen &&
+      page1BatchOk &&
+      page2BatchOk &&
       evicted &&
       selectedAbsentFromRefreshed &&
+      evictionDialogOpen &&
+      clientShowsBothBatches &&
+      selectedAbsentFromClient &&
+      evictionDialogClosed &&
       renderedAfterEvict &&
       imageAfterEvict &&
       titleAfterEvict &&
+      framingTextAfterEvict &&
+      framingRetained &&
       saveAfterEvict &&
       blockerAfterEvict === 0 &&
       pendingResponseHeld &&
@@ -3866,7 +3950,7 @@ try {
       missingTitle;
     return {
       ok,
-      detail: `firstPick=${JSON.stringify(firstPick)} rendered=${renderedBefore}/${renderedAfterEvict} image=${imageBefore}/${imageAfterEvict} title=${titleBefore}/${titleAfterEvict} save=${saveBefore}/${saveAfterEvict}/${saveAfterConfirm} blockers=${blockerBefore}/${blockerAfterEvict}/${blockerAfterConfirm} beyond=${beyondPreviouslyLoadedBatches}/${selectedIndexAfterInsert} evicted=${evicted} absent=${selectedAbsentFromRefreshed} refreshedIds=${refreshedPageIds.length} log=${JSON.stringify(refreshedLog.map((entry) => ({ p: entry.page, t: entry.total ?? null, n: entry.itemIds?.length ?? null })))} held=${pendingResponseHeld} resolved=${byIdResolved} inactive=${inactivePick.clicked}/${inactivePick.byIdStarted}/${inactiveConfirmed}/${inactiveBlocked}/${inactiveAlert}/${inactiveImage}/${inactiveTitle} missing=${missingPick.clicked}/${missingPick.byIdStarted}/${missingConfirmed}/${missingBlocked}/${missingAlert}/${missingImage}/${missingTitle}`,
+      detail: `firstPick=${JSON.stringify(firstPick)} rendered=${renderedBefore}/${renderedAfterEvict} image=${imageBefore}/${imageAfterEvict} title=${titleBefore}/${titleAfterEvict} framing=${customFramingBefore}/${framingTextAfterEvict}/${framingRetained} save=${saveBefore}/${saveAfterEvict}/${saveAfterConfirm} blockers=${blockerBefore}/${blockerAfterEvict}/${blockerAfterConfirm} positionsValid=${fixturePositionsValid} beyond=${beyondPreviouslyLoadedBatches}/${selectedIndexAfterInsert} evicted=${evicted} pages=${bothRefreshedPagesSeen}/${page1BatchOk}/${page2BatchOk} client=${evictionDialogOpen}/${clientShowsBothBatches}/${selectedAbsentFromClient}/${evictionDialogClosed} absent=${selectedAbsentFromRefreshed} log=${JSON.stringify(refreshedLog.map((entry) => ({ p: entry.page, t: entry.total ?? null, n: entry.itemIds?.length ?? null })))} acceptedTiles=${acceptedTileIds.length} held=${pendingResponseHeld} resolved=${byIdResolved} inactive=${inactivePick.clicked}/${inactivePick.byIdStarted}/${inactiveConfirmed}/${inactiveBlocked}/${inactiveAlert}/${inactiveImage}/${inactiveTitle} missing=${missingPick.clicked}/${missingPick.byIdStarted}/${missingConfirmed}/${missingBlocked}/${missingAlert}/${missingImage}/${missingTitle}`,
     };
   });
 
@@ -4504,129 +4588,306 @@ try {
     };
   });
 
-  // Case (#394 final review I3): Discard clears draft-only retained Gallery
-  // metadata, so a newer saved hidden frame falls back to its saved isPublic
-  // bit even while its by-ID read is failing.
+  // Case (#394 final review I3): a newer saved hidden/missing Gallery frame
+  // keeps its slot, crop and hidden display over stale cached public by-ID
+  // data after Discard, in BOTH failure orderings (refresh fails before or
+  // after Discard); only a fresh public confirmation returns it to normal.
   await runGalleryCase('gallery-discard-clears-retained-metadata', async () => {
     const id13 = makeGalleryPhoto(13).id;
-    const row13 = page.locator(`[data-reel-row="gallery:${id13}"]`);
-    reset394Fixture();
-    state.galleryPhotos = makeGallerySet(25);
-    await reloadSettings(page);
-    await waitUntil(async () => (await galleryInlineTiles().count()) === 6, 8000);
-    const opened = await openGalleryDialog();
-    const loaded = await loadGalleryPagesUntil(24);
-    const tile = galleryDialog().locator(`[data-gallery-photo-id="${id13}"]`);
-    const tileFound = (await tile.count()) === 1;
-    if (tileFound) {
-      await tile.scrollIntoViewIfNeeded().catch(() => undefined);
-      await tile.click();
-    }
-    const byIdConfirmed = await waitUntil(
-      () =>
-        state.galleryByIdResponses.some(
-          (response) => response.id === id13 && response.status === 200
-        ),
-      6000
-    );
-    await closeGalleryDialog();
-    const retainedShown = await waitUntil(async () => (await row13.count()) === 1, 5000);
-    const retainedImage = await row13
-      .locator('img')
-      .first()
-      .evaluate((img) => img.complete && img.naturalWidth > 0)
-      .catch(() => false);
-    // Keep the draft dirty vs the newer saved snapshot so it is deferred
-    // until confirmed Discard instead of auto-reseeding.
-    await page.locator('label[for="homeReelRotation-input"]').click();
-    const dirtyBeforeSaved = await waitUntil(
-      async () => (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes',
-      3000
-    );
-    const reelPutsBefore = state.reelPuts;
-    const sitePutsBefore = state.siteSettingsPuts.length;
-    const galleryWritesBefore = state.galleryWrites;
-    // Newer saved read: the same photo is now a saved hidden Gallery frame.
-    state.staffReel = {
-      rotationEnabled: false,
-      frames: [
-        {
-          id: id13,
-          photoUrl: makeGalleryPhoto(13).photoUrl,
-          title: 'Gallery photo 13',
-          galleryPhotoId: id13,
-          isPublic: false,
-          source: 'gallery',
-        },
-      ],
-    };
-    state.galleryPhotos = state.galleryPhotos.map((photo) =>
-      photo.id === id13 ? { ...photo, isActive: false } : photo
-    );
-    state.galleryByIdFailIds.add(id13);
-    const reelReadsBefore = state.reelReads;
-    await page.evaluate(() => {
-      window.dispatchEvent(new Event('visibilitychange'));
-    });
-    const newerReadArrived = await waitUntil(() => state.reelReads > reelReadsBefore, 8000);
-    const failedRefreshSeen = await waitUntil(
-      () =>
-        state.galleryByIdResponses.some(
+    const id14 = makeGalleryPhoto(14).id;
+    const savedFraming = { x: 0.25, y: 0.5, zoom: 1.6 };
+    const outcomes = [];
+    for (const ordering of ['fail-before', 'fail-after']) {
+      for (const kind of ['hidden', 'missing']) {
+        const row13 = page.locator(`[data-reel-row="gallery:${id13}"]`);
+        const row14 = page.locator(`[data-reel-row="gallery:${id14}"]`);
+        reset394Fixture();
+        state.galleryPhotos = makeGallerySet(25);
+        await reloadSettings(page);
+        await waitUntil(async () => (await galleryInlineTiles().count()) === 6, 8000);
+        const reelPutsBefore = state.reelPuts;
+        const sitePutsBefore = state.siteSettingsPuts.length;
+        const galleryWritesBefore = state.galleryWrites;
+        const savesBefore = state.saves.length;
+        const opened = await openGalleryDialog();
+        const loaded = await loadGalleryPagesUntil(24);
+        const tile = galleryDialog().locator(`[data-gallery-photo-id="${id13}"]`);
+        const tileFound = (await tile.count()) === 1;
+        if (tileFound) {
+          await tile.scrollIntoViewIfNeeded().catch(() => undefined);
+          await tile.click();
+        }
+        const initialByIdConfirmed = await waitUntil(
+          () =>
+            state.galleryByIdResponses.some(
+              (response) => response.id === id13 && response.status === 200
+            ),
+          6000
+        );
+        const closedPick = await closeGalleryDialog();
+        const rowShown = await waitUntil(async () => (await row13.count()) === 1, 5000);
+        const initialImage = await waitUntil(
+          () =>
+            row13
+              .locator('img')
+              .first()
+              .evaluate((img) => img.complete && img.naturalWidth > 0)
+              .catch(() => false),
+          5000
+        );
+        // Keep the draft dirty vs the newer saved snapshot so it is deferred
+        // until confirmed Discard instead of auto-reseeding.
+        await page.locator('label[for="homeReelRotation-input"]').click();
+        const dirtyBeforeSaved = await waitUntil(
+          async () => (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes',
+          3000
+        );
+        // Newer saved read: photo 13 is a saved hidden Gallery frame with a
+        // crop, followed by a public saved frame that proves the saved slot.
+        const photo13 = makeGalleryPhoto(13);
+        const photo14 = makeGalleryPhoto(14);
+        state.staffReel = {
+          rotationEnabled: false,
+          frames: [
+            {
+              id: id13,
+              photoUrl: photo13.photoUrl,
+              title: photo13.title,
+              galleryPhotoId: id13,
+              isPublic: false,
+              source: 'gallery',
+              framing: { ...savedFraming },
+            },
+            {
+              id: id14,
+              photoUrl: photo14.photoUrl,
+              title: photo14.title,
+              galleryPhotoId: id14,
+              isPublic: true,
+              source: 'gallery',
+            },
+          ],
+        };
+        state.galleryPhotos =
+          kind === 'hidden'
+            ? state.galleryPhotos.map((photo) =>
+                photo.id === id13 ? { ...photo, isActive: false } : photo
+              )
+            : state.galleryPhotos.filter((photo) => photo.id !== id13);
+        const reelReadsBefore = state.reelReads;
+        const failuresBefore = state.galleryByIdResponses.filter(
           (response) => response.id === id13 && response.status === 500
-        ),
-      8000
-    );
-    await page.waitForTimeout(500);
-    const heldDirtyBeforeDiscard =
-      (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes';
-    const discarded = await discardWithConfirm(page, 'homepage-reel');
-    await page.waitForTimeout(600);
-    const restoredOrder = await rowOrder(page);
-    const rowTextAfter = (
-      (await row13.textContent({ timeout: 800 }).catch(() => '')) ?? ''
-    ).replace(/\s+/g, ' ');
-    const notPublicShown = rowTextAfter.includes('Not public');
-    const blockerAlert = await page
-      .getByText('A newly added pick is no longer public. Remove it before saving.', {
-        exact: true,
-      })
-      .count();
-    const savedClean = (await sectionStatus(page, 'homepage-reel')) === 'Saved';
-    await page.locator('label[for="homeReelRotation-input"]').click();
-    await page.waitForTimeout(200);
-    const dirtySaveEnabled = await sectionButton(page, 'homepage-reel', 'Save').isEnabled();
-    const imageAfter = await row13
-      .locator('img')
-      .first()
-      .evaluate((img) => img.complete && img.naturalWidth > 0)
-      .catch(() => false);
-    const noWrites =
-      state.reelPuts === reelPutsBefore &&
-      state.siteSettingsPuts.length === sitePutsBefore &&
-      state.galleryWrites === galleryWritesBefore;
-    state.galleryByIdFailIds.delete(id13);
-    const ok =
-      opened &&
-      loaded &&
-      tileFound &&
-      byIdConfirmed &&
-      retainedShown &&
-      retainedImage &&
-      dirtyBeforeSaved &&
-      newerReadArrived &&
-      failedRefreshSeen &&
-      heldDirtyBeforeDiscard &&
-      discarded &&
-      deepEq(restoredOrder, [`gallery:${id13}`]) &&
-      notPublicShown &&
-      blockerAlert === 0 &&
-      savedClean &&
-      dirtySaveEnabled &&
-      imageAfter &&
-      noWrites;
+        ).length;
+        let heldRequestStarted = true;
+        let heldNotPublic = null;
+        if (ordering === 'fail-before') {
+          state.galleryByIdFailIds.add(id13);
+          await page.evaluate(() => {
+            window.dispatchEvent(new Event('visibilitychange'));
+          });
+        } else {
+          const gate = mediaPutGate();
+          state.galleryByIdGate = gate;
+          const requestsBefore = state.galleryByIdRequests.filter(
+            (request) => request.id === id13
+          ).length;
+          await page.evaluate(() => {
+            window.dispatchEvent(new Event('visibilitychange'));
+          });
+          heldRequestStarted = await waitUntil(
+            () =>
+              state.galleryByIdRequests.filter((request) => request.id === id13).length >
+              requestsBefore,
+            5000
+          );
+          state.galleryByIdFailIds.add(id13);
+        }
+        const newerReadArrived = await waitUntil(() => state.reelReads > reelReadsBefore, 8000);
+        const heldDirtyBeforeDiscard =
+          (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes';
+        let discarded;
+        let failedRefreshSeen;
+        if (ordering === 'fail-before') {
+          failedRefreshSeen = await waitUntil(
+            () =>
+              state.galleryByIdResponses.filter(
+                (response) => response.id === id13 && response.status === 500
+              ).length > failuresBefore,
+            8000
+          );
+          await page.waitForTimeout(300);
+          discarded = await discardWithConfirm(page, 'homepage-reel');
+        } else {
+          await page.waitForTimeout(150);
+          discarded = await discardWithConfirm(page, 'homepage-reel');
+          await page.waitForTimeout(150);
+          const heldText = (
+            (await row13.textContent({ timeout: 800 }).catch(() => '')) ?? ''
+          ).replace(/\s+/g, ' ');
+          heldNotPublic = heldText.includes('Not public');
+          state.galleryByIdGate.release();
+          state.galleryByIdGate = null;
+          failedRefreshSeen = await waitUntil(
+            () =>
+              state.galleryByIdResponses.filter(
+                (response) => response.id === id13 && response.status === 500
+              ).length > failuresBefore,
+            8000
+          );
+        }
+        await page.waitForTimeout(500);
+        const restoredOrder = await rowOrder(page);
+        const rowTextAfter = (
+          (await row13.textContent({ timeout: 800 }).catch(() => '')) ?? ''
+        ).replace(/\s+/g, ' ');
+        const hiddenLabel = (
+          (await row13
+            .locator('span')
+            .first()
+            .textContent({ timeout: 800 })
+            .catch(() => '')) ?? ''
+        )
+          .replace(/\s+/g, ' ')
+          .trim();
+        const notPublicShown = rowTextAfter.includes('Not public');
+        const titleShown = rowTextAfter.includes('Gallery photo 13');
+        const customFramingShown = rowTextAfter.includes('Custom framing');
+        const blockerText = 'A newly added pick is no longer public. Remove it before saving.';
+        const blockerAlert = await page.getByText(blockerText, { exact: true }).count();
+        const savedClean = (await sectionStatus(page, 'homepage-reel')) === 'Saved';
+        const cleanSaveDisabled = !(await sectionButton(page, 'homepage-reel', 'Save').isEnabled());
+        const retryShown = await waitUntil(
+          async () =>
+            (await page
+              .getByRole('button', { name: 'Retry selected photos', exact: true })
+              .count()) > 0,
+          5000
+        );
+        const retryAlert = await page
+          .getByText('Couldn’t check selected photos.', { exact: true })
+          .count();
+        await page.locator('label[for="homeReelRotation-input"]').click();
+        await page.waitForTimeout(200);
+        const dirtySaveEnabled = await sectionButton(page, 'homepage-reel', 'Save').isEnabled();
+        const dirtyBlockerAlert = await page.getByText(blockerText, { exact: true }).count();
+        const imageAfter = await row13
+          .locator('img')
+          .first()
+          .evaluate((img) => img.complete && img.naturalWidth > 0)
+          .catch(() => false);
+        await openFraming(page, 'Gallery photo 13');
+        const canonicalAfter = await readCanonical(page);
+        const framingRetained =
+          Math.abs(canonicalAfter.x - savedFraming.x) < 0.001 &&
+          Math.abs(canonicalAfter.y - savedFraming.y) < 0.001 &&
+          Math.abs(canonicalAfter.zoom - savedFraming.zoom) < 0.001;
+        await page.getByRole('button', { name: 'Cancel' }).click();
+        await page
+          .getByTestId('reel-framing-dialog')
+          .waitFor({ state: 'detached', timeout: 10_000 });
+        const responses200Before = state.galleryByIdResponses.filter(
+          (response) => response.id === id13 && response.status === 200
+        ).length;
+        state.galleryByIdFailIds.delete(id13);
+        state.galleryPhotos =
+          kind === 'hidden'
+            ? state.galleryPhotos.map((photo) =>
+                photo.id === id13 ? { ...photo, isActive: true } : photo
+              )
+            : [...state.galleryPhotos.filter((photo) => photo.id !== id13), makeGalleryPhoto(13)];
+        const retryButton = page.getByRole('button', {
+          name: 'Retry selected photos',
+          exact: true,
+        });
+        const retryClicked = (await retryButton.count()) === 1;
+        if (retryClicked) await retryButton.first().click();
+        const refreshedPublic = await waitUntil(
+          () =>
+            state.galleryByIdResponses.filter(
+              (response) => response.id === id13 && response.status === 200
+            ).length > responses200Before,
+          6000
+        );
+        const retryCleared = await waitUntil(
+          async () =>
+            (await page
+              .getByRole('button', { name: 'Retry selected photos', exact: true })
+              .count()) === 0,
+          5000
+        );
+        const returnedNormal = await waitUntil(async () => {
+          const text = ((await row13.textContent({ timeout: 800 }).catch(() => '')) ?? '').replace(
+            /\s+/g,
+            ' '
+          );
+          return (
+            !text.includes('Not public') &&
+            text.includes('Gallery photo 13') &&
+            (await row13.getByText('Lead', { exact: true }).count()) > 0
+          );
+        }, 5000);
+        const imageRepublished = await row13
+          .locator('img')
+          .first()
+          .evaluate((img) => img.complete && img.naturalWidth > 0)
+          .catch(() => false);
+        const noWrites =
+          state.reelPuts === reelPutsBefore &&
+          state.siteSettingsPuts.length === sitePutsBefore &&
+          state.galleryWrites === galleryWritesBefore &&
+          state.saves.length === savesBefore;
+        const heldOrderingOk = ordering === 'fail-before' ? true : heldNotPublic === true;
+        const ok =
+          opened &&
+          loaded &&
+          tileFound &&
+          initialByIdConfirmed &&
+          closedPick &&
+          rowShown &&
+          initialImage &&
+          dirtyBeforeSaved &&
+          newerReadArrived &&
+          heldRequestStarted &&
+          heldDirtyBeforeDiscard &&
+          failedRefreshSeen &&
+          discarded &&
+          heldOrderingOk &&
+          deepEq(restoredOrder, [`gallery:${id13}`, `gallery:${id14}`]) &&
+          hiddenLabel === '1 of 2' &&
+          notPublicShown &&
+          titleShown &&
+          customFramingShown &&
+          blockerAlert === 0 &&
+          savedClean &&
+          cleanSaveDisabled &&
+          retryShown &&
+          retryAlert > 0 &&
+          dirtySaveEnabled &&
+          dirtyBlockerAlert === 0 &&
+          imageAfter &&
+          framingRetained &&
+          retryClicked &&
+          refreshedPublic &&
+          retryCleared &&
+          returnedNormal &&
+          imageRepublished &&
+          noWrites;
+        outcomes.push({
+          ok,
+          detail: `${ordering}/${kind}: opened=${opened}/${loaded}/${tileFound} initial=${initialByIdConfirmed}/${closedPick}/${rowShown}/${initialImage} dirty=${dirtyBeforeSaved}/${heldDirtyBeforeDiscard} reads=${newerReadArrived}/${failedRefreshSeen} held=${heldRequestStarted}/${heldNotPublic} discard=${discarded} order=${JSON.stringify(restoredOrder)} slot=${hiddenLabel} hidden=${notPublicShown}/${titleShown}/${customFramingShown} blocker=${blockerAlert} saved=${savedClean}/${cleanSaveDisabled} retry=${retryShown}/${retryAlert}/${retryClicked} dirtySave=${dirtySaveEnabled}/${dirtyBlockerAlert} image=${imageAfter}/${imageRepublished} framing=${framingRetained}(${JSON.stringify(canonicalAfter)}) republished=${refreshedPublic}/${retryCleared}/${returnedNormal} noWrites=${noWrites}`,
+        });
+        state.galleryByIdFailIds.delete(id13);
+        state.galleryByIdGate?.release?.();
+        state.galleryByIdGate = null;
+        if ((await row14.count()) !== 1) {
+          outcomes[outcomes.length - 1].ok = false;
+          outcomes[outcomes.length - 1].detail += ' secondSavedFrameMissing';
+        }
+      }
+    }
     return {
-      ok,
-      detail: `opened=${opened}/${loaded}/${tileFound} retained=${byIdConfirmed}/${retainedShown}/${retainedImage} dirty=${dirtyBeforeSaved}/${heldDirtyBeforeDiscard} reads=${newerReadArrived}/${failedRefreshSeen} discard=${discarded} order=${JSON.stringify(restoredOrder)} notPublic=${notPublicShown} blocker=${blockerAlert} saved=${savedClean} dirtySave=${dirtySaveEnabled} image=${imageAfter} noWrites=${noWrites}`,
+      ok: outcomes.every((outcome) => outcome.ok),
+      detail: outcomes.map((outcome) => outcome.detail).join(' | '),
     };
   });
 
@@ -4639,6 +4900,464 @@ try {
       state.unexpectedWrites.length === 0,
     `galleryWrites=${state.galleryWrites} reelPuts=${state.reelPuts - reelPutsBeforeTask3} sitePuts=${state.siteSettingsPuts.length - sitePutsBeforeTask3} unexpectedWrites=[${state.unexpectedWrites.join('; ')}]`
   );
+
+  // Case (follow-up I3 repair): a rotation-only Save must not discard valid
+  // cached Gallery display metadata; category labels and versioned thumbnails
+  // stay until a fresh by-ID read replaces them.
+  await runGalleryCase('gallery-post-save-keeps-display-metadata', async () => {
+    const photo = makeGalleryPhoto(1);
+    const id = photo.id;
+    const row = page.locator(`[data-reel-row="gallery:${id}"]`);
+    reset394Fixture();
+    state.galleryPhotos = makeGallerySet(25);
+    state.staffReel = {
+      rotationEnabled: false,
+      frames: [
+        {
+          id,
+          photoUrl: photo.photoUrl,
+          title: photo.title,
+          galleryPhotoId: id,
+          isPublic: true,
+          source: 'gallery',
+        },
+      ],
+    };
+    await reloadSettings(page);
+    const rowShown = await waitUntil(async () => (await row.count()) === 1, 8000);
+    const initialById = await waitUntil(
+      () =>
+        state.galleryByIdResponses.some(
+          (response) => response.id === id && response.status === 200
+        ),
+      6000
+    );
+    await waitUntil(
+      () =>
+        row
+          .locator('img')
+          .first()
+          .evaluate((img) => img.complete && img.naturalWidth > 0)
+          .catch(() => false),
+      5000
+    );
+    const versionedThumb = `/api/admin/gallery-photos/${id}/thumb?v=${Date.parse(photo.updatedAt)}`;
+    const rowText = async () =>
+      ((await row.textContent({ timeout: 800 }).catch(() => '')) ?? '').replace(/\s+/g, ' ');
+    const srcBefore = await row
+      .locator('img')
+      .first()
+      .getAttribute('src')
+      .catch(() => null);
+    const textBefore = await rowText();
+    const categoryBefore = textBefore.includes('Portraits') && !textBefore.includes('· Gallery');
+    const genericBefore = !textBefore.includes('· Gallery');
+    const titleBefore = textBefore.includes('Gallery photo 1');
+    const byIdBeforeSave = state.galleryByIdResponses.filter(
+      (response) => response.id === id && response.status === 200
+    ).length;
+    const savesBefore = state.saves.length;
+    await page.locator('label[for="homeReelRotation-input"]').click();
+    const dirtyBeforeSave = await waitUntil(
+      async () => (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes',
+      3000
+    );
+    const saveEnabled = await sectionButton(page, 'homepage-reel', 'Save').isEnabled();
+    const saveClicked = await clickReelSave(page);
+    const saved = await waitForSavedCount(savesBefore + 1);
+    const savedClean = await waitUntil(
+      async () => (await sectionStatus(page, 'homepage-reel')) === 'Saved',
+      5000
+    );
+    await page.waitForTimeout(300);
+    const srcAfter = await row
+      .locator('img')
+      .first()
+      .getAttribute('src')
+      .catch(() => null);
+    const textAfter = await rowText();
+    const categoryAfter = textAfter.includes('Portraits') && !textAfter.includes('· Gallery');
+    const genericAfter = !textAfter.includes('· Gallery');
+    const titleAfter = textAfter.includes('Gallery photo 1');
+    const imageLoadedAfter = await row
+      .locator('img')
+      .first()
+      .evaluate((img) => img.complete && img.naturalWidth > 0)
+      .catch(() => false);
+    const byIdAfterSave = state.galleryByIdResponses.filter(
+      (response) => response.id === id && response.status === 200
+    ).length;
+    const noRefetchBetween = byIdAfterSave === byIdBeforeSave;
+    const lastSaveBody = state.saves[state.saves.length - 1]?.body;
+    const rotationOnlySaved =
+      lastSaveBody?.rotationEnabled === true &&
+      Array.isArray(lastSaveBody?.frames) &&
+      lastSaveBody.frames.length === 1;
+    const ok =
+      rowShown &&
+      initialById &&
+      srcBefore?.includes(versionedThumb) === true &&
+      categoryBefore &&
+      genericBefore &&
+      titleBefore &&
+      dirtyBeforeSave &&
+      saveEnabled &&
+      saveClicked &&
+      saved &&
+      savedClean &&
+      srcAfter === srcBefore &&
+      srcAfter?.includes(versionedThumb) === true &&
+      categoryAfter &&
+      genericAfter &&
+      titleAfter &&
+      imageLoadedAfter &&
+      noRefetchBetween &&
+      rotationOnlySaved;
+    return {
+      ok,
+      detail: `row=${rowShown} byId=${initialById} before=${srcBefore}/${categoryBefore}/${genericBefore}/${titleBefore} save=${dirtyBeforeSave}/${saveEnabled}/${saveClicked}/${saved}/${savedClean} after=${srcAfter}/${categoryAfter}/${genericAfter}/${titleAfter}/${imageLoadedAfter} noRefetch=${noRefetchBetween} bodyRot=${lastSaveBody?.rotationEnabled} frames=${lastSaveBody?.frames?.length}`,
+    };
+  });
+
+  // Case (follow-up I3 replacement): a cached stale display DTO must not
+  // override a newer saved full-image URL for lead, framing, or row; a fresh
+  // confirmation C with another URL still wins.
+  await runGalleryCase('gallery-post-save-replacement-uses-saved-url', async () => {
+    const photoA = makeGalleryPhoto(1);
+    const id = photoA.id;
+    const photoB = {
+      ...photoA,
+      title: 'Replacement portrait 1',
+      photoUrl: `${fixtureOrigin}/images/gallery-1-replaced.jpg`,
+      updatedAt: '2026-02-01T00:00:00.000Z',
+    };
+    const photoC = {
+      ...photoA,
+      title: 'Fresh portrait 1',
+      photoUrl: `${fixtureOrigin}/images/gallery-1-fresh.jpg`,
+      updatedAt: '2026-03-01T00:00:00.000Z',
+    };
+    const row = page.locator(`[data-reel-row="gallery:${id}"]`);
+    const rowText = async () =>
+      ((await row.textContent({ timeout: 800 }).catch(() => '')) ?? '').replace(/\s+/g, ' ');
+    const leadSrc = () =>
+      page
+        .locator('[data-reel-lead] img')
+        .first()
+        .getAttribute('src')
+        .catch(() => null);
+    const rowSrc = () =>
+      row
+        .locator('img')
+        .first()
+        .getAttribute('src')
+        .catch(() => null);
+    const openRowFraming = async () => {
+      const trigger = row.locator('button[aria-label^="Adjust framing for "]');
+      if ((await trigger.count()) !== 1) return null;
+      await trigger.first().click();
+      await page.getByTestId('reel-framing-dialog').waitFor({ timeout: 10_000 });
+      await page.locator('#reel-framing-cropper').waitFor({ timeout: 10_000 });
+      await page
+        .locator('[data-testid="reel-framing-box"] img')
+        .first()
+        .waitFor({ state: 'attached', timeout: 10_000 });
+      const src = await page
+        .locator('[data-testid="reel-framing-box"] img')
+        .first()
+        .getAttribute('src')
+        .catch(() => null);
+      await page.getByRole('button', { name: 'Cancel' }).click();
+      await page.getByTestId('reel-framing-dialog').waitFor({ state: 'detached', timeout: 10_000 });
+      return src;
+    };
+    reset394Fixture();
+    state.galleryPhotos = makeGallerySet(25);
+    state.staffReel = {
+      rotationEnabled: false,
+      frames: [
+        {
+          id,
+          photoUrl: photoA.photoUrl,
+          title: photoA.title,
+          galleryPhotoId: id,
+          isPublic: true,
+          source: 'gallery',
+        },
+      ],
+    };
+    await reloadSettings(page);
+    const rowShown = await waitUntil(async () => (await row.count()) === 1, 8000);
+    const cachedA = await waitUntil(
+      () =>
+        state.galleryByIdResponses.some(
+          (response) => response.id === id && response.status === 200
+        ),
+      6000
+    );
+    const thumbA = `/api/admin/gallery-photos/${id}/thumb?v=${Date.parse(photoA.updatedAt)}`;
+    await waitUntil(
+      async () =>
+        (await leadSrc()) === photoA.photoUrl && (await rowSrc())?.includes(thumbA) === true,
+      5000
+    );
+    const leadBeforeSave = await leadSrc();
+    const rowBeforeSave = await rowSrc();
+    const byIdBeforeSave = state.galleryByIdResponses.filter(
+      (response) => response.id === id && response.status === 200
+    ).length;
+    const savesBefore = state.saves.length;
+    // Replace the Gallery photo under the same ID with B; the by-ID cache
+    // still holds A. Save rotation-only so the saved frame adopts B without
+    // any by-ID refresh.
+    state.galleryPhotos = state.galleryPhotos.map((photo) =>
+      photo.id === id ? { ...photoB } : photo
+    );
+    await page.locator('label[for="homeReelRotation-input"]').click();
+    const dirtyBeforeSave = await waitUntil(
+      async () => (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes',
+      3000
+    );
+    const saveClicked = await clickReelSave(page);
+    const saved = await waitForSavedCount(savesBefore + 1);
+    const savedClean = await waitUntil(
+      async () => (await sectionStatus(page, 'homepage-reel')) === 'Saved',
+      5000
+    );
+    await page.waitForTimeout(300);
+    const byIdAfterSave = state.galleryByIdResponses.filter(
+      (response) => response.id === id && response.status === 200
+    ).length;
+    const noRefetchAfterSave = byIdAfterSave === byIdBeforeSave;
+    const leadAfterSave = await leadSrc();
+    const rowAfterSave = await rowSrc();
+    const titleAfterSave = (await rowText()).includes(photoB.title);
+    const framingAfterSave = await openRowFraming();
+    const usesAThumb = (src) => typeof src === 'string' && src.includes(thumbA);
+    const replacementSaved =
+      leadAfterSave === photoB.photoUrl &&
+      framingAfterSave === photoB.photoUrl &&
+      rowAfterSave === photoB.photoUrl &&
+      !usesAThumb(rowAfterSave) &&
+      titleAfterSave;
+    // A fresh confirmation C arriving after the saved baseline wins even
+    // though its URL also differs from B.
+    state.galleryPhotos = state.galleryPhotos.map((photo) =>
+      photo.id === id ? { ...photoC } : photo
+    );
+    state.galleryByIdDelayMs = 300;
+    const responses200BeforeC = state.galleryByIdResponses.filter(
+      (response) => response.id === id && response.status === 200
+    ).length;
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('visibilitychange'));
+    });
+    const freshCConfirmed = await waitUntil(
+      () =>
+        state.galleryByIdResponses.filter(
+          (response) => response.id === id && response.status === 200
+        ).length > responses200BeforeC,
+      6000
+    );
+    await page.waitForTimeout(400);
+    const thumbC = `/api/admin/gallery-photos/${id}/thumb?v=${Date.parse(photoC.updatedAt)}`;
+    const leadAfterC = await leadSrc();
+    const rowAfterC = await rowSrc();
+    const titleAfterC = (await rowText()).includes(photoC.title);
+    const framingAfterC = await openRowFraming();
+    const freshCWins =
+      leadAfterC === photoC.photoUrl &&
+      framingAfterC === photoC.photoUrl &&
+      rowAfterC?.includes(thumbC) === true &&
+      titleAfterC;
+    state.galleryByIdDelayMs = 0;
+    const lastSaveBody = state.saves[state.saves.length - 1]?.body;
+    const rotationOnlySaved =
+      lastSaveBody?.rotationEnabled === true && lastSaveBody?.frames?.length === 1;
+    const ok =
+      rowShown &&
+      cachedA &&
+      leadBeforeSave === photoA.photoUrl &&
+      rowBeforeSave?.includes(thumbA) === true &&
+      dirtyBeforeSave &&
+      saveClicked &&
+      saved &&
+      savedClean &&
+      noRefetchAfterSave &&
+      replacementSaved &&
+      freshCConfirmed &&
+      freshCWins &&
+      rotationOnlySaved;
+    return {
+      ok,
+      detail: `row=${rowShown} cacheA=${cachedA} before=${leadBeforeSave}/${rowBeforeSave} save=${dirtyBeforeSave}/${saveClicked}/${saved}/${savedClean} noRefetch=${noRefetchAfterSave} afterB=${leadAfterSave}/${rowAfterSave}/${framingAfterSave}/${titleAfterSave} freshC=${freshCConfirmed}/${leadAfterC}/${rowAfterC}/${framingAfterC}/${titleAfterC}`,
+    };
+  });
+
+  // Case (follow-up I3 repair): cached inactive/404 evidence for an unsaved
+  // re-pick survives an unrelated newer saved baseline and a failed by-ID
+  // verification, keeping the blocker through failure and recovering on a
+  // fresh public retry.
+  await runGalleryCase('gallery-unsaved-repick-stale-evidence-blocks', async () => {
+    const photo = makeGalleryPhoto(1);
+    const id = photo.id;
+    const outcomes = [];
+    for (const kind of ['inactive', 'missing']) {
+      reset394Fixture();
+      state.galleryPhotos = makeGallerySet(25);
+      await reloadSettings(page);
+      await waitUntil(async () => (await galleryInlineTiles().count()) === 6, 8000);
+      const row = page.locator(`[data-reel-row="gallery:${id}"]`);
+      const blockerText = 'A newly added pick is no longer public. Remove it before saving.';
+      const requestCount = () =>
+        state.galleryByIdRequests.filter((request) => request.id === id).length;
+      const responseCount = (status) =>
+        state.galleryByIdResponses.filter(
+          (response) => response.id === id && response.status === status
+        ).length;
+      const initialGate = mediaPutGate();
+      state.galleryByIdGate = initialGate;
+      const tile = galleryInlineTile(id);
+      const tileFound = (await tile.count()) === 1;
+      const beforePickRequests = requestCount();
+      if (tileFound) await tile.first().click();
+      const initialByIdStarted = await waitUntil(() => requestCount() > beforePickRequests, 5000);
+      state.galleryPhotos =
+        kind === 'inactive'
+          ? state.galleryPhotos.map((candidate) =>
+              candidate.id === id ? { ...candidate, isActive: false } : candidate
+            )
+          : state.galleryPhotos.filter((candidate) => candidate.id !== id);
+      state.galleryByIdGate.release();
+      state.galleryByIdGate = null;
+      const expectedInitialStatus = kind === 'inactive' ? 200 : 404;
+      const initialConfirmed = await waitUntil(
+        () => responseCount(expectedInitialStatus) > 0,
+        6000
+      );
+      const initialBlocked = await waitUntil(
+        async () => !(await sectionButton(page, 'homepage-reel', 'Save').isEnabled()),
+        5000
+      );
+      const initialAlert = await waitUntil(
+        async () => (await page.getByText(blockerText, { exact: true }).count()) > 0,
+        5000
+      );
+      const rowShown = await waitUntil(async () => (await row.count()) === 1, 5000);
+      const removeButton = row.locator('button[aria-label^="Remove "]');
+      const removeClicked = (await removeButton.count()) === 1;
+      if (removeClicked) await removeButton.first().click();
+      const removed = await waitUntil(async () => (await row.count()) === 0, 5000);
+      // Unrelated newer saved baseline: rotation-only Save with no Gallery rows.
+      await page.locator('label[for="homeReelRotation-input"]').click();
+      const dirtyForSave = await waitUntil(
+        async () => (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes',
+        3000
+      );
+      const savesBefore = state.saves.length;
+      const saveClicked = await clickReelSave(page);
+      const saved = await waitForSavedCount(savesBefore + 1);
+      const savedClean = await waitUntil(
+        async () => (await sectionStatus(page, 'homepage-reel')) === 'Saved',
+        5000
+      );
+      const staleTile = galleryInlineTile(id);
+      const staleTilePresent =
+        (await staleTile.count()) === 1 && (await staleTile.first().isEnabled());
+      const requestsBeforeRepick = requestCount();
+      const failuresBeforeRepick = responseCount(500);
+      const repickGate = mediaPutGate();
+      state.galleryByIdGate = repickGate;
+      if (staleTilePresent) await staleTile.first().click();
+      const repickStarted = await waitUntil(() => requestCount() > requestsBeforeRepick, 5000);
+      // Let the remounted observer render its cached confirmation while the
+      // fresh verification request is still held.
+      await page.waitForTimeout(200);
+      state.galleryByIdFailIds.add(id);
+      state.galleryByIdGate.release();
+      state.galleryByIdGate = null;
+      const failureSeen = await waitUntil(() => responseCount(500) > failuresBeforeRepick, 6000);
+      await page.waitForTimeout(400);
+      const rowTextAfterFailure = (
+        (await row.textContent({ timeout: 800 }).catch(() => '')) ?? ''
+      ).replace(/\s+/g, ' ');
+      const notPublicAfterFailure = rowTextAfterFailure.includes('Not public');
+      const blockedAfterFailure = await page.getByText(blockerText, { exact: true }).count();
+      const saveDisabledAfterFailure = !(await sectionButton(
+        page,
+        'homepage-reel',
+        'Save'
+      ).isEnabled());
+      const retryButton = page.getByRole('button', {
+        name: 'Retry selected photos',
+        exact: true,
+      });
+      const retryShown = (await retryButton.count()) === 1;
+      const publicResponsesBefore = responseCount(200);
+      state.galleryByIdFailIds.delete(id);
+      state.galleryPhotos =
+        kind === 'inactive'
+          ? state.galleryPhotos.map((candidate) =>
+              candidate.id === id ? { ...candidate, isActive: true } : candidate
+            )
+          : [...state.galleryPhotos, makeGalleryPhoto(1)];
+      if (retryShown) await retryButton.first().click();
+      const recoveredPublic = await waitUntil(
+        () => responseCount(200) > publicResponsesBefore,
+        6000
+      );
+      const alertCleared = await waitUntil(
+        async () => (await page.getByText(blockerText, { exact: true }).count()) === 0,
+        5000
+      );
+      const saveEnabledAfterRecovery = await waitUntil(
+        async () => sectionButton(page, 'homepage-reel', 'Save').isEnabled(),
+        5000
+      );
+      const rowRecovered = await waitUntil(async () => {
+        const text = ((await row.textContent({ timeout: 800 }).catch(() => '')) ?? '').replace(
+          /\s+/g,
+          ' '
+        );
+        return !text.includes('Not public') && text.includes('Gallery photo 1');
+      }, 5000);
+      const ok =
+        tileFound &&
+        initialByIdStarted &&
+        initialConfirmed &&
+        initialBlocked &&
+        initialAlert &&
+        rowShown &&
+        removeClicked &&
+        removed &&
+        dirtyForSave &&
+        saveClicked &&
+        saved &&
+        savedClean &&
+        staleTilePresent &&
+        repickStarted &&
+        failureSeen &&
+        notPublicAfterFailure &&
+        blockedAfterFailure > 0 &&
+        saveDisabledAfterFailure &&
+        retryShown &&
+        recoveredPublic &&
+        alertCleared &&
+        saveEnabledAfterRecovery &&
+        rowRecovered;
+      outcomes.push({
+        ok,
+        detail: `${kind}: tile=${tileFound}/${initialByIdStarted} initial=${initialConfirmed}/${initialBlocked}/${initialAlert}/${rowShown} remove=${removeClicked}/${removed} save=${dirtyForSave}/${saveClicked}/${saved}/${savedClean} staleTile=${staleTilePresent}/${repickStarted}/fail=${failureSeen} afterFailure=${notPublicAfterFailure}/${blockedAfterFailure}/${saveDisabledAfterFailure}/${retryShown} recovery=${recoveredPublic}/${alertCleared}/${saveEnabledAfterRecovery}/${rowRecovered}`,
+      });
+      state.galleryByIdGate?.release?.();
+      state.galleryByIdGate = null;
+      state.galleryByIdFailIds.delete(id);
+    }
+    return {
+      ok: outcomes.every((outcome) => outcome.ok),
+      detail: outcomes.map((outcome) => outcome.detail).join(' | '),
+    };
+  });
 
   // ================= #394 Task 4 upload preview flow =================
   // Same context, fixture, sign-in and request recorder. Previews are local
@@ -4659,6 +5378,15 @@ try {
           .count()) === 1,
       5000
     );
+  // Register the filechooser waiter before dispatching the keyboard action
+  // that calls the hidden input, so the chooser event can never fire before
+  // Playwright has attached its listener.
+  const keyboardFileChooser = async (page, key = 'Enter') => {
+    const chooser = page.waitForEvent('filechooser', { timeout: 5000 });
+    await page.waitForTimeout(100);
+    await page.keyboard.press(key);
+    return chooser;
+  };
   const uploadText = async (page) => ((await reelUpload(page).innerText()) ?? '').trim();
   const dispatchReelDrop = async (page, files) =>
     page.evaluate((payload) => {
@@ -4806,7 +5534,9 @@ try {
 
   // Case (#394 final review I5): an empty zero-byte file and a non-empty
   // corrupt JPEG are rejected before Add with plain feedback, idle restored,
-  // no leaked transform URL and zero presigns; a valid JPEG still works.
+  // no leaked transform URL and zero presigns; a decodable PNG mislabeled
+  // image/jpeg is rejected by JPEG signature before preview/Add; a valid
+  // JPEG still works and Add starts exactly one presign with no publishing.
   await runGalleryCase('upload-empty-and-corrupt-jpeg-rejected', async () => {
     reset394Fixture();
     await reloadSettings(page);
@@ -4814,6 +5544,8 @@ try {
     const presignsBefore = state.presigns.length;
     const mediaPutsBefore = state.mediaPuts.length;
     const savesBefore = state.saves.length;
+    const reelPutsBefore = state.reelPuts;
+    const galleryWritesBefore = state.galleryWrites;
     await reelUploadInput(page).setInputFiles({
       name: 'empty.jpg',
       mimeType: 'image/jpeg',
@@ -4876,7 +5608,38 @@ try {
     const noNetwork =
       state.presigns.length === presignsBefore &&
       state.mediaPuts.length === mediaPutsBefore &&
-      state.saves.length === savesBefore;
+      state.saves.length === savesBefore &&
+      state.reelPuts === reelPutsBefore &&
+      state.galleryWrites === galleryWritesBefore;
+    // A real, browser-decodable PNG under an image/jpeg MIME must fail the
+    // JPEG signature before any preview/Add/presign.
+    const trackingBeforePng = await blobTracking(page);
+    await chooseReelFile(page, {
+      name: 'decodable-mislabeled.jpg',
+      mimeType: 'image/jpeg',
+      buffer: PNG,
+    });
+    const mislabeledFeedback = await waitUntil(
+      async () =>
+        (await uploadText(page)).includes('This file isn’t a valid JPG. Choose a JPG photo.'),
+      4000
+    );
+    const mislabeledIdle = await waitUploadIdle(page);
+    const mislabeledNoPreview =
+      (await reelUpload(page).locator('img[src^="blob:"]').count()) === 0 &&
+      (await page.locator('#reelUploadAlt').count()) === 0 &&
+      (await reelUpload(page).getByRole('button', { name: 'Add to reel', exact: true }).count()) ===
+        0;
+    const trackingAfterPng = await blobTracking(page);
+    const mislabeledNoBlob =
+      trackingAfterPng.created.length === trackingBeforePng.created.length &&
+      blobOutstanding(trackingAfterPng).length === 0;
+    const noNetworkAfterPng =
+      state.presigns.length === presignsBefore &&
+      state.mediaPuts.length === mediaPutsBefore &&
+      state.saves.length === savesBefore &&
+      state.reelPuts === reelPutsBefore &&
+      state.galleryWrites === galleryWritesBefore;
     await chooseReelFile(page, {
       name: 'valid-after-corrupt.jpg',
       mimeType: 'image/jpeg',
@@ -4887,9 +5650,28 @@ try {
     const validAddDisabledBlank = !(await add.isEnabled());
     await fillReelAlt(page, 'Valid after corrupt');
     const validAddEnabled = await waitUntil(() => add.isEnabled(), 4000);
-    const noPresignAfterValid = state.presigns.length === presignsBefore;
-    await cancelReelUpload(page);
-    await waitUploadIdle(page);
+    const noPresignAfterValid =
+      state.presigns.length === presignsBefore &&
+      state.mediaPuts.length === mediaPutsBefore &&
+      state.reelPuts === reelPutsBefore &&
+      state.galleryWrites === galleryWritesBefore;
+    const addClicked = await clickReelAdd(page);
+    const onePresignSeen = await waitUntil(
+      () =>
+        state.presigns.length === presignsBefore + 1 &&
+        state.mediaPuts.length === mediaPutsBefore + 1 &&
+        state.saves.length === savesBefore &&
+        state.reelPuts === reelPutsBefore &&
+        state.galleryWrites === galleryWritesBefore,
+      8000
+    );
+    const boundIdle = await waitUploadIdle(page);
+    const noPublishingWrites =
+      state.presigns.length === presignsBefore + 1 &&
+      state.mediaPuts.length === mediaPutsBefore + 1 &&
+      state.saves.length === savesBefore &&
+      state.reelPuts === reelPutsBefore &&
+      state.galleryWrites === galleryWritesBefore;
     const ok =
       emptyFeedback &&
       emptyNoPreview &&
@@ -4899,13 +5681,22 @@ try {
       corruptUrlRevoked &&
       focusAfterCorrupt &&
       noNetwork &&
+      mislabeledFeedback &&
+      mislabeledIdle &&
+      mislabeledNoPreview &&
+      mislabeledNoBlob &&
+      noNetworkAfterPng &&
       validPreview &&
       validAddDisabledBlank &&
       validAddEnabled &&
-      noPresignAfterValid;
+      noPresignAfterValid &&
+      addClicked &&
+      onePresignSeen &&
+      boundIdle &&
+      noPublishingWrites;
     return {
       ok,
-      detail: `empty=${emptyFeedback}/${emptyNoPreview} corrupt=${corruptFeedback}/${corruptIdle}/${corruptNoPreview}/${corruptUrlRevoked}/${focusAfterCorrupt}(${corruptActive}) noNet=${noNetwork} valid=${validPreview}/${validAddDisabledBlank}/${validAddEnabled}/${noPresignAfterValid}`,
+      detail: `empty=${emptyFeedback}/${emptyNoPreview} corrupt=${corruptFeedback}/${corruptIdle}/${corruptNoPreview}/${corruptUrlRevoked}/${focusAfterCorrupt}(${corruptActive}) noNet=${noNetwork} mislabeled=${mislabeledFeedback}/${mislabeledIdle}/${mislabeledNoPreview}/${mislabeledNoBlob}/${noNetworkAfterPng} valid=${validPreview}/${validAddDisabledBlank}/${validAddEnabled}/${noPresignAfterValid} add=${addClicked} presign=${onePresignSeen}/${boundIdle}/${noPublishingWrites} totals=${state.presigns.length - presignsBefore}/${state.mediaPuts.length - mediaPutsBefore}/${state.saves.length - savesBefore}/${state.reelPuts - reelPutsBefore}/${state.galleryWrites - galleryWritesBefore}`,
     };
   });
 
@@ -5410,10 +6201,7 @@ try {
         outlineWidth: style.outlineWidth,
       };
     });
-    const [chooser] = await Promise.all([
-      page.waitForEvent('filechooser', { timeout: 5000 }),
-      page.keyboard.press('Enter'),
-    ]);
+    const chooser = await keyboardFileChooser(page);
     await chooser.setFiles({ name: 'keyboard.jpg', mimeType: 'image/jpeg', buffer: JPEG });
     const keyboardPreview = await waitReelPreview(page);
     const keyboardFilename = (await uploadText(page)).includes('keyboard.jpg');
@@ -5532,10 +6320,7 @@ try {
     await page.keyboard.press('Shift+Tab');
     const backOnChoose = await activeIs(choose);
     // Keyboard chooser → preview transfers focus to alt text.
-    const [chooser1] = await Promise.all([
-      page.waitForEvent('filechooser', { timeout: 5000 }),
-      page.keyboard.press('Enter'),
-    ]);
+    const chooser1 = await keyboardFileChooser(page);
     await chooser1.setFiles({ name: 'focus-one.jpg', mimeType: 'image/jpeg', buffer: JPEG });
     const preview1 = await waitReelPreview(page);
     const alt = page.locator('#reelUploadAlt');
@@ -5575,10 +6360,7 @@ try {
     // Failure: Cancel stays focused; Tab reaches Retry; retry via Enter binds
     // and returns focus to Choose file.
     state.mediaPutStatus = 500;
-    const [chooser2] = await Promise.all([
-      page.waitForEvent('filechooser', { timeout: 5000 }),
-      page.keyboard.press('Enter'),
-    ]);
+    const chooser2 = await keyboardFileChooser(page);
     await chooser2.setFiles({ name: 'focus-two.jpg', mimeType: 'image/jpeg', buffer: JPEG });
     const preview2 = await waitReelPreview(page);
     const focusOnAlt2 = await waitUntil(() => activeIs(alt), 3000);
@@ -6568,7 +7350,307 @@ try {
       return true;
     }, specs);
 
+  // Observe the landing *before* any more keyboard navigation. These cases
+  // used to fall through to body because the fifth slot disables Choose file.
+  const matrixFocused = (target) =>
+    target.evaluate((el) => el === document.activeElement).catch(() => false);
+  const matrixFifthFocus = async (config, action) => {
+    const photos = makeGallerySet(7);
+    const start = await matrixStart(config, () => {
+      state.galleryPhotos = photos;
+      state.staffReel = {
+        rotationEnabled: false,
+        frames: photos.slice(0, 4).map(galleryReelFrame),
+      };
+    });
+    const before = [
+      state.saves.length,
+      state.siteSettingsPuts.length,
+      state.reelPuts,
+      state.galleryWrites,
+    ];
+    const transfers = state.mediaPuts.length;
+    const presigns = state.presigns.length;
+    const upload = reelUpload(page);
+    const choose = upload.getByRole('button', { name: 'Choose file', exact: true });
+    const cancel = upload.getByRole('button', { name: 'Cancel', exact: true });
+    const add = upload.getByRole('button', { name: 'Add to reel', exact: true });
+    const alt = page.locator('#reelUploadAlt');
+    const chosen = await matrixChooseFileKeyboard(choose, {
+      name: 'fifth.jpg',
+      mimeType: 'image/jpeg',
+      buffer: JPEG,
+    });
+    const preview = chosen && (await waitReelPreview(page)) && (await matrixFocused(alt));
+    if (!preview) throw new Error('Fifth preview did not focus Alt text');
+    await page.keyboard.type('Fifth portrait');
+    await page.keyboard.press('Tab');
+    const tabCancel = await matrixFocused(cancel);
+    await page.keyboard.press('Tab');
+    const tabAdd = await matrixFocused(add);
+    if (!tabCancel || !tabAdd) throw new Error(`Invalid preview order: ${tabCancel}/${tabAdd}`);
+    const fifth = page.locator('[data-reel-row]').nth(4);
+    const message = upload.getByText('The reel is full. Remove a reel photo to upload another.', {
+      exact: true,
+    });
+    const framing = fifth.getByRole('button', {
+      name: 'Adjust framing for Fifth portrait',
+      exact: true,
+    });
+    if (action === 'cancel') {
+      const picked = await matrixKeyboardPress(galleryInlineTile(photos[4].id));
+      await fifth.waitFor();
+      if (!picked || !(await add.isDisabled()) || !(await matrixKeyboardPress(cancel))) {
+        throw new Error('Gallery did not take the last slot with Cancel available');
+      }
+    } else {
+      const gate = mediaPutGate();
+      state.mediaPutGate = gate;
+      try {
+        await page.keyboard.press('Enter');
+        const held = await waitUntil(() => state.mediaPuts.length > transfers, 6000);
+        if (!held || !(await matrixFocused(cancel)))
+          throw new Error('No focused Cancel during transfer');
+        if (action === 'leave') {
+          await page.keyboard.press('Tab');
+          if (!(await matrixFocused(galleryTrigger())))
+            throw new Error('Could not Tab to See more');
+        }
+      } finally {
+        gate.release();
+        state.mediaPutGate = null;
+      }
+    }
+    await choose.waitFor();
+    await page.waitForTimeout(150);
+    const landed = await matrixActive();
+    const target = action === 'cancel' ? message : action === 'leave' ? galleryTrigger() : framing;
+    const correct = await matrixFocused(target);
+    const inView = await target.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const header = el.closest('section').querySelector('[data-section-actions]');
+      return rect.top >= header.getBoundingClientRect().bottom && rect.bottom <= innerHeight;
+    });
+    await capture(page, `matrix-${config.id}-fifth-${action}.png`);
+    const idleFull =
+      (await choose.isDisabled()) &&
+      (await reelUploadInput(page).isDisabled()) &&
+      (await message.isVisible()) &&
+      (await rowOrder(page)).length === 5 &&
+      (action === 'cancel' ||
+        ((await framing.isEnabled()) &&
+          (await fifth.getAttribute('data-reel-row')).startsWith('reel-upload:')));
+    // A programmatic capacity stop isn't a new entry in sequential order.
+    await page.keyboard.press('Tab');
+    const forward = await matrixFocused(
+      action === 'bind'
+        ? fifth.locator('[data-focus-target="up"]')
+        : action === 'cancel'
+          ? galleryTrigger()
+          : galleryInlineTile(photos[0].id)
+    );
+    await page.keyboard.press('Shift+Tab');
+    const backward = await matrixFocused(
+      action === 'cancel' ? fifth.locator('[data-focus-target="remove"]') : target
+    );
+    const noWrites = deepEq(before, [
+      state.saves.length,
+      state.siteSettingsPuts.length,
+      state.reelPuts,
+      state.galleryWrites,
+    ]);
+    const count = action === 'cancel' ? 0 : 1;
+    const staged =
+      state.mediaPuts.length - transfers === count && state.presigns.length - presigns === count;
+    const audit = await matrixLayoutAudit();
+    return {
+      ok:
+        start.themeOk &&
+        audit.noHorizontalOverflow &&
+        idleFull &&
+        correct &&
+        inView &&
+        landed?.focusRing &&
+        forward &&
+        backward &&
+        noWrites &&
+        staged,
+      detail: `active=${JSON.stringify(landed)} full=${idleFull} correct=${correct} visible=${inView} tab=${forward}/${backward} noWrites=${noWrites} staged=${staged}`,
+    };
+  };
+
+  // Roomy B: measure rendered children, not Tailwind classes. The final
+  // phone override in the reviewed prototype also makes the dialog two-up.
+  const matrixRoomy = async (config) => {
+    const photos = makeGallerySet(12);
+    photos[1].title = 'The Santos family at sunset on the Dipolog waterfront';
+    const start = await matrixStart(config, () => {
+      state.galleryPhotos = photos;
+      state.staffReel = {
+        rotationEnabled: false,
+        frames: photos.slice(0, 3).map(galleryReelFrame),
+      };
+    });
+    const phone = config.width < 768;
+    const wide = config.width >= 1120;
+    const reel = section(page, 'homepage-reel');
+    const captureFrom = async (locator, name) => {
+      if (!evidenceDirArg) return;
+      await locator.evaluate(async (el) => {
+        const section = el.closest('section');
+        const actions = section.querySelector('[data-section-actions]');
+        const start = el === actions ? section : el;
+        window.scrollBy(
+          0,
+          start.getBoundingClientRect().top - 56 - (el === actions ? 0 : actions.offsetHeight + 8)
+        );
+        // Let the incoming sticky actions paint after the section handoff.
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      });
+      await capture(page, `matrix-${config.id}-roomy-${name}.png`);
+    };
+    const columns = (tiles) =>
+      tiles.evaluateAll((items) => {
+        const bounds = items.map((item) => item.getBoundingClientRect());
+        return bounds.filter(
+          (r) => r.width > 0 && r.height > 0 && Math.abs(r.top - bounds[0].top) < 1
+        ).length;
+      });
+    const layout = await page.evaluate(() => {
+      const box = (el) => el?.getBoundingClientRect();
+      const actions = [...document.querySelectorAll('[data-section-actions]')].map((bar) => {
+        const [discard, save] = [...bar.querySelectorAll('button')].map(box);
+        const title = box(bar.querySelector('h2'));
+        const status = box(bar.querySelector('[role="status"]'));
+        return {
+          wrap:
+            discard.top > title.bottom &&
+            Math.abs(save.width - discard.width) < 1 &&
+            Math.abs(discard.left - box(bar).left) < 1 &&
+            Math.abs(save.right - box(bar).right) < 1,
+          stacked:
+            status.top > title.bottom && discard.top < status.bottom && discard.left > title.right,
+          width: Math.min(discard.width, save.width),
+          height: Math.min(discard.height, save.height),
+          padding: parseFloat(getComputedStyle(bar).paddingTop),
+        };
+      });
+      const row = box(document.querySelector('[data-reel-row]'));
+      const lead = box(document.querySelector('[data-reel-lead] img')?.parentElement);
+      const summary = box(document.querySelector('[data-reel-arrange]'));
+      const thumb = box(document.querySelector('[data-reel-row] img')?.parentElement);
+      const drop = document.querySelector('[data-testid="reel-upload-drop"]');
+      const icon = box(drop.querySelector('svg'));
+      const choose = box(drop.querySelector('button'));
+      const description = box(drop.querySelector('p'));
+      const grid = document.querySelector('[data-testid="reel-gallery-inline"]');
+      return {
+        actions,
+        thumb: thumb?.width,
+        clamp: getComputedStyle(document.querySelector('[data-reel-title]')).webkitLineClamp,
+        leadWidth: lead?.width,
+        leadHeight: lead?.height,
+        leadRatio: lead?.width / summary?.width,
+        gap: row.left - lead?.right,
+        single: Math.abs(row.width - summary?.width) < 1,
+        centered:
+          icon.bottom < description.top &&
+          description.bottom < choose.top &&
+          Math.abs((choose.left + choose.right - icon.left - icon.right) / 2) < 1,
+        chooseHeight: choose.height,
+        gridGap: parseFloat(getComputedStyle(grid).columnGap),
+      };
+    });
+    const actionsOk =
+      layout.actions.length === 2 &&
+      layout.actions.every(
+        (bar) =>
+          bar.width >= 94 &&
+          bar.height >= (phone ? 44 : 40) &&
+          (phone ? bar.wrap && bar.padding === 13 : bar.stacked && bar.padding === 16)
+      );
+    const arrangeOk =
+      (wide
+        ? Math.abs(layout.leadRatio - 0.32) < 0.001 &&
+          Math.abs(layout.leadWidth - (layout.leadHeight * 4) / 3) < 1 &&
+          Math.abs(layout.gap - 24) < 1
+        : layout.single && layout.leadWidth === 0) &&
+      layout.thumb === (config.width < 370 ? 82 : phone ? 90 : 100) &&
+      layout.clamp === '2';
+    await captureFrom(section(page, 'site').locator('[data-section-actions]'), 'site');
+    await captureFrom(reel.locator('[data-section-actions]'), 'list');
+    await captureFrom(reelUpload(page), 'upload');
+    await captureFrom(galleryPicker(), 'gallery');
+    const inline = await columns(galleryInlineTiles());
+    const inlineOk =
+      (await galleryInlineTiles().count()) === 6 &&
+      inline === (wide ? 3 : 2) &&
+      layout.gridGap === (phone ? 14 : 16) &&
+      (await galleryTrigger().isVisible());
+    if (!(await matrixOpenGalleryDialog())) throw new Error('No Roomy Gallery dialog');
+    await galleryDialogTiles().first().waitFor();
+    await page.waitForTimeout(150);
+    const dialog = await columns(galleryDialogTiles());
+    const dialogOk = dialog === (phone ? 2 : wide ? 4 : 3);
+    await capture(page, `matrix-${config.id}-roomy-dialog.png`);
+    await page.keyboard.press('Escape');
+    await galleryDialog().waitFor({ state: 'detached' });
+    const returned = await waitUntil(galleryTriggerFocused, 3000);
+    const choose = reelUpload(page).getByRole('button', { name: 'Choose file', exact: true });
+    const chosen = await matrixChooseFileKeyboard(choose, {
+      name: 'evening-portrait.jpg',
+      mimeType: 'image/jpeg',
+      buffer: JPEG,
+    });
+    if (!chosen || !(await waitReelPreview(page))) throw new Error('No Roomy JPG preview');
+    const preview = await reelUpload(page).evaluate((upload) => {
+      const figure = upload.querySelector('figure');
+      const image = figure.querySelector('img').parentElement.getBoundingClientRect();
+      const detail = figure.parentElement;
+      const style = getComputedStyle(detail);
+      const width =
+        detail.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      return { ratio: image.width / width, height: image.height };
+    });
+    const uploadOk =
+      layout.centered &&
+      layout.chooseHeight >= (phone ? 44 : 40) &&
+      Math.abs(preview.ratio - (phone ? 1 : 0.29)) < 0.001 &&
+      preview.height === (phone ? 176 : 210);
+    if (!(await matrixFocused(page.locator('#reelUploadAlt'))))
+      throw new Error('Unfocused preview');
+    await page.keyboard.type('A photographer holding her camera at dusk.');
+    await captureFrom(reelUpload(page), 'preview');
+    const cancelled = await matrixKeyboardPress(
+      reelUpload(page).getByRole('button', { name: 'Cancel' })
+    );
+    const back = cancelled && (await waitUploadIdle(page)) && (await matrixFocused(choose));
+    return {
+      ok:
+        start.themeOk &&
+        start.audit.noHorizontalOverflow &&
+        start.audit.sectionsFit &&
+        actionsOk &&
+        arrangeOk &&
+        inlineOk &&
+        dialogOk &&
+        returned &&
+        uploadOk &&
+        back,
+      detail: `actions=${actionsOk} arrange=${arrangeOk} inline=${inline}/${inlineOk} dialog=${dialog}/${dialogOk} upload=${uploadOk} focus=${returned}/${back} layout=${JSON.stringify(layout)} preview=${JSON.stringify(preview)}`,
+    };
+  };
+
+  await runGalleryCase('matrix-tablet-light-roomy', () =>
+    matrixRoomy({ id: 'tablet-light', width: 900, height: 900, theme: 'light' })
+  );
   for (const config of MATRIX_CONFIGS) {
+    await runGalleryCase(`matrix-${config.id}-roomy`, () => matrixRoomy(config));
+    for (const action of ['bind', 'cancel', 'leave']) {
+      await runGalleryCase(`matrix-${config.id}-keyboard-fifth-${action}`, () =>
+        matrixFifthFocus(config, action)
+      );
+    }
     await runGalleryCase(
       `matrix-${config.id}-keyboard-sticky-independent-reset-framing`,
       async () => {
@@ -6973,7 +8055,7 @@ try {
       const cancelAt4 = await matrixKeyboardPress(
         reelUpload(page).getByRole('button', { name: 'Cancel', exact: true })
       );
-      const idleAfterCancel = await waitUploadIdle(page);
+      const idleAfterCancel = (await waitUploadIdle(page)) && (await matrixFocused(choose));
       await matrixKeyboardPress(tile6);
       const refilled5 = await waitUntil(
         async () =>

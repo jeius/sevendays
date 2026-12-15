@@ -74,20 +74,22 @@ export function SectionActions({
     <header
       data-section-actions=''
       data-section-title={title}
-      className='bg-background sticky top-14 z-[5] flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2.5 sm:py-3'
+      className='sticky top-14 z-[5] -mx-1 mb-0 flex flex-wrap items-center justify-between gap-2.5 bg-background py-[13px] md:mx-0 md:py-4'
     >
-      <div className='flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1'>
+      <div className='flex w-full min-w-0 flex-wrap items-center justify-between gap-x-1.5 gap-y-1 md:w-auto md:flex-col md:items-start'>
         <h2
           ref={headingRef}
           id={HEADING_ID[title]}
           tabIndex={-1}
-          className='font-semibold text-base outline-none'
+          className='font-semibold text-base leading-[1.35] tracking-tight outline-none min-[370px]:text-lg'
         >
           {title}
         </h2>
         <span
           role='status'
-          className='text-muted-foreground inline-flex items-center gap-1.5 rounded-full border border-border px-2 py-0.5 font-medium text-xs'
+          className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-border px-2 py-0.5 font-medium text-xs max-[370px]:gap-1 max-[370px]:px-1.5 ${
+            dirty ? 'text-foreground' : 'text-muted-foreground'
+          }`}
         >
           <span
             aria-hidden='true'
@@ -96,7 +98,7 @@ export function SectionActions({
           {dirty ? 'Unsaved changes' : 'Saved'}
         </span>
       </div>
-      <div className='ml-auto flex shrink-0 items-center gap-2'>
+      <div className='ml-auto flex w-full items-center gap-2 max-[370px]:gap-1.5 md:w-auto [&>button]:min-h-11 [&>button]:min-w-[94px] [&>button]:flex-1 md:[&>button]:min-h-10 md:[&>button]:flex-none'>
         <Button
           ref={discardButtonRef}
           type='button'

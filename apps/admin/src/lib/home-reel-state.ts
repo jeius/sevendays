@@ -642,14 +642,56 @@ export type ReelGalleryQueryRead =
   | {
       data?: { ok: true; data: GalleryPhoto } | { ok: false; status: number; message: string };
       isError?: boolean;
+      /** Client receipt time of this query result. A cached success DTO or
+       * 404 observed before the saved baseline is not fresh confirmation. */
+      dataUpdatedAt?: number;
     }
   | undefined;
 
 export type ReelGalleryEvidence =
-  | { status: 'confirmed'; photo: GalleryPhoto }
-  | { status: 'missing' };
+  | { status: 'confirmed'; photo: GalleryPhoto; observedAt?: number }
+  | { status: 'missing'; observedAt?: number };
 
 export type ReelGalleryPhotoRead = ReelGalleryEvidence | { status: 'unconfirmed' };
+
+export type ReelGalleryReadFreshness = {
+  /** Only a result observed strictly after this saved-baseline timestamp is
+   * a fresh confirmation; stale cached public data cannot override saved
+   * hidden/missing state. */
+  freshAfter?: number;
+  /** When supplied with `id`, the cutoff applies only to persisted saved
+   * frame IDs; unsaved re-picks retain cached/prior inactive or 404 evidence
+   * across unrelated newer baselines. */
+  persistedIds?: ReadonlySet<string>;
+  id?: string;
+};
+
+export function isFreshReelGalleryObservation(
+  observedAt: number | undefined,
+  freshness: ReelGalleryReadFreshness | undefined
+): boolean {
+  if (freshness?.freshAfter === undefined) {
+    return true;
+  }
+  if (freshness.persistedIds && !freshness.persistedIds.has(freshness.id ?? '')) {
+    return true;
+  }
+  return observedAt !== undefined && observedAt > freshness.freshAfter;
+}
+
+/** Last-known Gallery DTO for display metadata (title, versioned thumbnail,
+ * category) from a cached by-ID query or stored confirmed evidence, ignoring
+ * eligibility freshness; never use this for publicness or blockers. */
+export function reelGalleryDisplayPhoto(
+  query: ReelGalleryQueryRead,
+  evidence?: ReelGalleryEvidence
+): GalleryPhoto | null {
+  const result = query?.data;
+  if (result?.ok) {
+    return result.data;
+  }
+  return evidence?.status === 'confirmed' ? evidence.photo : null;
+}
 
 /**
  * Remember only confirmed evidence (a fresh DTO or a 404) per selected ID.
@@ -669,8 +711,10 @@ export function mergeReelGalleryEvidence(
     const prior = previous[id];
     const same =
       read.status === 'missing'
-        ? prior?.status === 'missing'
-        : prior?.status === 'confirmed' && prior.photo === read.photo;
+        ? prior?.status === 'missing' && prior.observedAt === read.observedAt
+        : prior?.status === 'confirmed' &&
+          prior.photo === read.photo &&
+          prior.observedAt === read.observedAt;
     if (same) {
       continue;
     }
@@ -681,15 +725,21 @@ export function mergeReelGalleryEvidence(
 }
 
 /** The freshest confirmed evidence wins; an unconfirmed transient read
- * falls back to the latest stored confirmation without erasing it. */
+ * falls back to the latest stored confirmation without erasing it, unless
+ * that confirmation predates the saved baseline (stale cached public data
+ * after Discard). */
 export function effectiveReelGalleryRead(
   read: ReelGalleryPhotoRead,
-  confirmed?: ReelGalleryEvidence
+  confirmed: ReelGalleryEvidence | undefined,
+  freshness?: ReelGalleryReadFreshness
 ): ReelGalleryPhotoRead {
   if (read.status === 'confirmed' || read.status === 'missing') {
     return read;
   }
-  return confirmed ?? { status: 'unconfirmed' };
+  if (!confirmed || !isFreshReelGalleryObservation(confirmed.observedAt, freshness)) {
+    return { status: 'unconfirmed' };
+  }
+  return confirmed;
 }
 
 /** Every frame counts in the one-based numbering, including hidden saved
@@ -706,8 +756,12 @@ export function reelGalleryPositions(frames: readonly HomeReelSaveFrame[]): Map<
 }
 
 /** Normalise one by-ID query result: a transport error or a non-404 API
- * failure stays unconfirmed; only an OK DTO or a 404 is evidence. */
-export function reelGalleryPhotoRead(query: ReelGalleryQueryRead): ReelGalleryPhotoRead {
+ * failure stays unconfirmed; only an OK DTO or a 404 observed after the
+ * saved baseline (when `freshAfter` applies) is evidence. */
+export function reelGalleryPhotoRead(
+  query: ReelGalleryQueryRead,
+  freshness?: ReelGalleryReadFreshness
+): ReelGalleryPhotoRead {
   if (!query || query.isError) {
     return { status: 'unconfirmed' };
   }
@@ -715,11 +769,22 @@ export function reelGalleryPhotoRead(query: ReelGalleryQueryRead): ReelGalleryPh
   if (!result) {
     return { status: 'unconfirmed' };
   }
+  const observedAt = query.dataUpdatedAt;
+  if (!isFreshReelGalleryObservation(observedAt, freshness)) {
+    return { status: 'unconfirmed' };
+  }
   if (result.ok) {
-    return { status: 'confirmed', photo: result.data };
+    return {
+      status: 'confirmed',
+      photo: result.data,
+      ...(observedAt !== undefined ? { observedAt } : {}),
+    };
   }
   if (result.status === 404) {
-    return { status: 'missing' };
+    return {
+      status: 'missing',
+      ...(observedAt !== undefined ? { observedAt } : {}),
+    };
   }
   return { status: 'unconfirmed' };
 }
@@ -781,9 +846,10 @@ export function reelGalleryRetryableIds(input: {
 }
 
 export type ResolvedReelGallerySelection = {
-  /** Fresh confirmed DTO, else the retained picked DTO (null when a saved
-   * pick only has its saved-frame fallback). Missing picks keep their
-   * retained DTO so the selected image still renders. */
+  /** Fresh confirmed DTO, else the retained picked DTO, else last-known
+   * display metadata when its photoUrl matches the saved frame (null when a
+   * saved pick only has its saved-frame fallback). Missing picks keep their
+   * retained/display DTO so the selected image still renders. */
   photo: GalleryPhoto | null;
   isPublic: boolean;
   /** Confirmed non-public or 404 on a NEW pick. */
@@ -797,17 +863,30 @@ export function resolveReelGallerySelection(input: {
   id: string;
   read: ReelGalleryPhotoRead;
   retained?: GalleryPhoto;
-  saved?: { isPublic: boolean };
+  /** Last-known DTO used only for display metadata when the freshness-scoped
+   * read/evidence cannot supply one; never alters eligibility or blockers. */
+  display?: GalleryPhoto;
+  saved?: { isPublic: boolean; photoUrl?: string };
 }): ResolvedReelGallerySelection {
   const confirmed = input.read.status === 'confirmed' ? input.read.photo : null;
   const missing = input.read.status === 'missing';
   const isSaved = input.saved !== undefined;
-  const photo = confirmed ?? input.retained ?? null;
+  // Gallery replacement keeps the ID but deletes the prior object key, so a
+  // cached/retained DTO is display-safe only when its URL matches the saved
+  // frame (or the pick is unsaved). A fresh confirmed DTO always wins.
+  const matchesSavedUrl = (candidate: GalleryPhoto): boolean =>
+    !isSaved || input.saved?.photoUrl === undefined || candidate.photoUrl === input.saved.photoUrl;
+  const acceptedRetained =
+    input.retained && matchesSavedUrl(input.retained) ? input.retained : null;
+  const acceptedDisplay = input.display && matchesSavedUrl(input.display) ? input.display : null;
+  const photo = confirmed ?? acceptedRetained ?? acceptedDisplay ?? null;
 
   let isPublic: boolean;
   if (confirmed) {
     isPublic = isGalleryPhotoPublic(confirmed);
-  } else if (missing && !isSaved) {
+  } else if (missing) {
+    // A confirmed 404 is missing/hidden for display whether the frame is
+    // saved or newly picked; only a new pick is blocked.
     isPublic = false;
   } else if (input.saved) {
     // A persisted frame's saved isPublic bit is the fallback for display
@@ -824,7 +903,7 @@ export function resolveReelGallerySelection(input: {
   let eligibility: Pick<GalleryPhoto, 'id' | 'isActive' | 'categoryId'> | null;
   if (confirmed) {
     eligibility = confirmed;
-  } else if (missing && !isSaved) {
+  } else if (missing) {
     eligibility = { id: input.id, isActive: false, categoryId: null };
   } else if (input.saved) {
     eligibility = {

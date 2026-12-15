@@ -253,7 +253,7 @@ export function ReelGalleryPicker({
     loadNext();
   };
 
-  const renderTile = (photo: GalleryPhoto) => {
+  const renderTile = (photo: GalleryPhoto, inDialog: boolean) => {
     const position = positions.get(photo.id);
     const inDraft = position !== undefined;
     const label = photoLabel(photo);
@@ -271,36 +271,42 @@ export function ReelGalleryPicker({
         aria-label={accessibleName}
         disabled={disabled}
         onClick={() => onToggle(photo)}
-        className='group block w-full min-w-0 rounded-[12px] text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-60'
+        className='group block w-full min-w-0 rounded-[10px] text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:text-muted-foreground'
       >
         <span
-          className={`relative block aspect-[4/3] overflow-hidden rounded-[10px] bg-muted ring-1 ring-foreground/10 ${
-            inDraft ? 'shadow-[0_0_0_2px_var(--card),0_0_0_4px_var(--primary)]' : ''
-          }`}
+          className={`relative block overflow-hidden rounded-[10px] bg-muted group-disabled:opacity-45 ${
+            !disabled
+              ? 'group-hover:outline-2 group-hover:outline-ring group-hover:outline-offset-2'
+              : ''
+          } ${
+            inDialog ? 'aspect-square md:aspect-[4/3]' : 'aspect-[1.1] md:aspect-[1.8]'
+          } ${inDraft ? 'outline-2 outline-primary outline-offset-2' : ''}`}
         >
           <img
             src={thumbUrl(photo)}
             alt=''
             loading='lazy'
             decoding='async'
-            className='size-full object-cover'
+            className='size-full object-cover object-[50%_36%]'
           />
           {inDraft ? (
-            <Badge className='absolute top-2 left-2 max-w-[calc(100%-1rem)] truncate px-1.5 text-[11px]'>
+            <Badge className='absolute top-1.5 left-1.5 max-w-[calc(100%-1rem)] truncate px-1.5 text-[11px] tabular-nums ring-1 ring-primary-foreground md:h-6 md:text-xs'>
               <Check aria-hidden='true' />#{position}
             </Badge>
           ) : (
             <span
               aria-hidden='true'
-              className='absolute top-2 left-2 grid size-5 place-items-center rounded-full bg-background/90 text-foreground ring-1 ring-foreground/10'
+              className='absolute top-1.5 left-1.5 grid size-[21px] place-items-center rounded-full bg-card text-foreground shadow-sm ring-1 ring-border group-disabled:hidden md:size-6'
             >
               <Plus className='size-3' />
             </span>
           )}
         </span>
-        <span className='block min-w-0 px-0.5 pt-1.5'>
-          <span className='block truncate font-medium text-xs'>{label}</span>
-          <span className='block truncate text-[11px] text-muted-foreground'>{category}</span>
+        <span className='block min-w-0 pt-2'>
+          <span className='line-clamp-2 font-medium text-sm [overflow-wrap:anywhere] max-[370px]:text-[13px]'>
+            {label}
+          </span>
+          <span className='mt-0.5 block truncate text-muted-foreground text-xs'>{category}</span>
         </span>
       </button>
     );
@@ -316,10 +322,14 @@ export function ReelGalleryPicker({
   return (
     <div
       data-testid='reel-gallery-picker'
-      className='mt-[18px] min-w-0 border-border border-t pt-4'
+      className='mt-5 min-w-0 border-border/50 border-t pt-5 md:mt-6 md:pt-6'
     >
-      <div className='flex min-w-0 flex-col items-start gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3'>
-        <h3 ref={headingRef} tabIndex={-1} className='font-semibold text-[13px] outline-none'>
+      <div className='flex min-w-0 flex-wrap items-center justify-between gap-2'>
+        <h3
+          ref={headingRef}
+          tabIndex={-1}
+          className='font-semibold text-sm outline-none max-[370px]:text-[13px]'
+        >
           Choose from Gallery
         </h3>
         {showSeeMore ? (
@@ -328,6 +338,7 @@ export function ReelGalleryPicker({
             type='button'
             variant='outline'
             size='sm'
+            className='min-h-[38px] pr-1.5 pl-2.5 text-[13px] max-[370px]:text-xs md:min-h-8'
             aria-haspopup='dialog'
             aria-expanded={open}
             disabled={saving}
@@ -346,7 +357,7 @@ export function ReelGalleryPicker({
           </Button>
         ) : null}
       </div>
-      <p className='mt-1.5 max-w-xl text-[13px] text-muted-foreground'>
+      <p className='mt-1 max-w-xl text-pretty text-[13px] text-muted-foreground'>
         <strong className='font-semibold text-foreground'>
           {slotsUsed}/{HOME_REEL_MAX_FRAMES}
         </strong>{' '}
@@ -371,11 +382,11 @@ export function ReelGalleryPicker({
       ) : (
         <div
           data-testid='reel-gallery-inline'
-          className={`mt-2.5 grid min-w-0 grid-cols-3 gap-x-2.5 gap-y-3 sm:grid-cols-6 ${
+          className={`mt-3.5 grid min-w-0 grid-cols-2 items-start gap-3.5 md:mt-4 md:gap-4 min-[70rem]:grid-cols-3 ${
             saving ? 'opacity-60' : ''
           }`}
         >
-          {inline.map(renderTile)}
+          {inline.map((photo) => renderTile(photo, false))}
         </div>
       )}
 
@@ -402,10 +413,12 @@ export function ReelGalleryPicker({
           data-testid='reel-gallery-dialog'
           showCloseButton={false}
           onKeyDown={handleDialogKeyDown}
-          className='grid h-[min(48rem,calc(100dvh-2rem))] w-[calc(100%-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-3 overflow-hidden p-4 sm:max-w-[56rem] sm:p-5'
+          className='grid h-[93dvh] w-[calc(100%-20px)] max-w-[980px] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-[980px] md:h-[min(88dvh,780px)] md:w-[calc(100%-2rem)]'
         >
-          <DialogHeader className='pr-10'>
-            <DialogTitle>Choose from Gallery</DialogTitle>
+          <DialogHeader className='border-border border-b px-4 py-3.5 md:px-6 md:py-[18px]'>
+            <DialogTitle className='flex min-h-10 items-center pr-11 text-lg tracking-tight max-[370px]:text-base md:min-h-8'>
+              Choose from Gallery
+            </DialogTitle>
             <DialogDescription aria-live='polite' className='text-[13px]'>
               {slotsUsed}/{HOME_REEL_MAX_FRAMES} slots used. {dialogExplanation}
             </DialogDescription>
@@ -416,7 +429,7 @@ export function ReelGalleryPicker({
                 type='button'
                 variant='ghost'
                 size='icon-sm'
-                className='absolute top-4 right-4 bg-secondary'
+                className='absolute top-3.5 right-4 size-10 bg-secondary md:top-[18px] md:right-6 md:size-8'
                 aria-label='Close Gallery'
               />
             }
@@ -433,13 +446,13 @@ export function ReelGalleryPicker({
             role='group'
             aria-label='Public Gallery photos'
             onScroll={captureScroll}
-            className='-mx-1 grid min-h-0 grid-cols-3 content-start gap-x-2.5 gap-y-3 overflow-y-auto overscroll-contain px-1 py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring sm:grid-cols-6'
+            className='grid min-h-0 scroll-p-3 grid-cols-2 content-start items-start gap-3.5 overflow-y-auto overscroll-contain px-4 py-3.5 outline-none focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2 md:grid-cols-3 md:gap-4 md:px-6 md:py-5 min-[70rem]:grid-cols-4'
           >
-            {loaded.map(renderTile)}
+            {loaded.map((photo) => renderTile(photo, true))}
             <div ref={setSentinelRef} aria-hidden='true' className='col-span-full h-px' />
           </div>
 
-          <div className='flex flex-wrap items-center justify-between gap-3 border-border border-t pt-3'>
+          <div className='flex items-center justify-between gap-2 border-border border-t px-4 py-3.5 md:px-6'>
             <div
               role='status'
               aria-live='polite'
@@ -459,7 +472,7 @@ export function ReelGalleryPicker({
                 variant='outline'
                 size='sm'
                 data-testid='reel-gallery-next'
-                className='min-h-9 aria-disabled:pointer-events-none aria-disabled:opacity-50'
+                className='min-h-10 aria-disabled:pointer-events-none aria-disabled:opacity-50 max-[370px]:px-2 max-[370px]:text-[13px] md:min-h-9'
                 aria-disabled={isFetchingNextPage ? 'true' : undefined}
                 aria-busy={isFetchingNextPage}
                 onFocus={() => {
