@@ -219,6 +219,9 @@ const state = {
   presignDelayMs: 0,
   saveDelayMs: 0,
   reelReadDelayMs: 0,
+  // #394 Task 4: force a signed PUT failure status; reset to 200 in the
+  // fixture reset so retry can succeed.
+  mediaPutStatus: 200,
   // #383 final-review controls: delayed/broken image sources and a failing
   // background reel read, so loading, error and retry states are observable.
   imageDelayMs: 0,
@@ -361,7 +364,7 @@ const fixture = createServer((req, res) => {
           await state.mediaPutGate.promise;
         }
         if (!res.destroyed) {
-          res.writeHead(200, cors);
+          res.writeHead(state.mediaPutStatus, cors);
           res.end();
         }
         return;
@@ -924,6 +927,7 @@ function reset394Fixture() {
   state.saveMode = 'complete';
   state.saveDelayMs = 0;
   state.presignDelayMs = 0;
+  state.mediaPutStatus = 200;
   state.reelReadMode = 'ok';
   state.galleryPhotos = [GALLERY_PHOTO, GALLERY_PHOTO_2];
 }
@@ -945,6 +949,69 @@ async function addGalleryPhotoTwo(page) {
   await add.first().click();
   return true;
 }
+
+// #394 Task 4: the upload preview/Add flow helpers. The hidden file input
+// keeps its accessible name across phases, so the same chooser path drives
+// both initial selection and replacement.
+const reelUpload = (page) => page.locator('[data-testid="reel-upload"]');
+const reelUploadInput = (page) =>
+  page.locator('input[type="file"][aria-label="Choose a photo to upload to the reel"]');
+async function chooseReelFile(
+  page,
+  file = { name: 'studio-portrait.jpg', mimeType: 'image/jpeg', buffer: JPEG }
+) {
+  await reelUploadInput(page).setInputFiles(file);
+}
+async function waitReelPreview(page) {
+  return waitUntil(
+    () =>
+      reelUpload(page)
+        .locator('img[src^="blob:"]')
+        .evaluate((img) => img.complete && img.naturalWidth > 0)
+        .catch(() => false),
+    6000
+  );
+}
+async function fillReelAlt(page, alt) {
+  const input = page.locator('#reelUploadAlt');
+  if ((await input.count()) !== 1) return false;
+  await input.fill(alt);
+  return true;
+}
+async function clickReelAdd(page) {
+  const add = reelUpload(page).getByRole('button', { name: 'Add to reel', exact: true });
+  if ((await add.count()) === 0 || !(await add.first().isEnabled())) return false;
+  await add.first().click();
+  return true;
+}
+async function clickReelRetry(page) {
+  const retry = reelUpload(page).getByRole('button', { name: 'Retry', exact: true });
+  if ((await retry.count()) === 0 || !(await retry.first().isEnabled())) return false;
+  await retry.first().click();
+  return true;
+}
+async function cancelReelUpload(page) {
+  const cancel = reelUpload(page).getByRole('button', { name: 'Cancel', exact: true });
+  if ((await cancel.count()) === 0 || !(await cancel.first().isEnabled())) return false;
+  await cancel.first().click();
+  return true;
+}
+async function stageReelPhoto(page, { name = 'studio-portrait.jpg', buffer = JPEG, alt }) {
+  await chooseReelFile(page, { name, mimeType: 'image/jpeg', buffer });
+  if (!(await waitReelPreview(page))) return false;
+  if (alt !== undefined && !(await fillReelAlt(page, alt))) return false;
+  return clickReelAdd(page);
+}
+async function blobTracking(page) {
+  return page
+    .evaluate(() => ({
+      created: [...(window.__probeBlobUrls?.created ?? [])],
+      revoked: [...(window.__probeBlobUrls?.revoked ?? [])],
+    }))
+    .catch(() => ({ created: [], revoked: [] }));
+}
+const blobOutstanding = (tracking) =>
+  tracking.created.filter((url) => !tracking.revoked.includes(url));
 
 async function openDiscardDialog(page, key) {
   if (!(await clickSectionButton(page, key, 'Discard'))) return false;
@@ -1082,6 +1149,25 @@ try {
 
   browser = await chromium.launch();
   const context = await browser.newContext({ serviceWorkers: 'block' });
+  // #394 Task 4: observe local object-URL creation/revocation without
+  // changing behavior, so preview/cancel/discard/Save cleanup is asserted
+  // on actual URL lifetimes rather than DOM presence alone.
+  await context.addInitScript(() => {
+    const created = [];
+    const revoked = [];
+    const create = URL.createObjectURL.bind(URL);
+    const revoke = URL.revokeObjectURL.bind(URL);
+    window.__probeBlobUrls = { created, revoked };
+    URL.createObjectURL = (blob) => {
+      const url = create(blob);
+      created.push(url);
+      return url;
+    };
+    URL.revokeObjectURL = (url) => {
+      revoked.push(String(url));
+      return revoke(url);
+    };
+  });
   const allowedOrigins = new Set([base, fixtureOrigin]);
   // WebSocket upgrades are separate from HTTP routing: mock every
   // socket locally (never connect upstream; HMR becomes a no-op) and
@@ -1221,22 +1307,24 @@ try {
   );
   if (!cardUp) throw new Error('admin Home Reel card never rendered; aborting browser cases');
 
-  const uploadButton = page.getByRole('button', { name: 'Upload to Reel', exact: true });
-  const blankAltBlocks = await uploadButton.isDisabled();
-
-  // Case: alt + staging. Blank alt blocks; with alt + JPEG the presign
-  // rides home-reel-photo/image/jpeg with a forwarded staff bearer, the
-  // fixture receives the JPEG PUT, a staged preview row appears, and
-  // neither the public fixture nor the Save count moves before Save.
+  // Case: preview + alt + staging (#394 Task 4 flow). Choosing a JPG shows
+  // a local preview without presigning; blank alt blocks Add; adding rides
+  // home-reel-photo/image/jpeg with a forwarded staff bearer, the fixture
+  // receives the JPEG PUT, a staged preview row appears, and neither the
+  // public fixture nor the Save count moves before Save.
+  await chooseReelFile(page, {
+    name: 'studio-portrait.jpg',
+    mimeType: 'image/jpeg',
+    buffer: JPEG,
+  });
+  const previewBeforeAlt = await waitReelPreview(page);
+  const addButton = reelUpload(page).getByRole('button', { name: 'Add to reel', exact: true });
+  const blankAltBlocks = await addButton.isDisabled();
+  const presignsBeforeAdd = state.presigns.length;
   await page.locator('#reelUploadAlt').fill('Studio portrait');
-  const altEnables = await uploadButton.isEnabled();
-  await page
-    .locator('input[type="file"][aria-label="Choose a photo to upload to the reel"]')
-    .setInputFiles({
-      name: 'studio-portrait.jpg',
-      mimeType: 'image/jpeg',
-      buffer: JPEG,
-    });
+  const altEnables = await addButton.isEnabled();
+  const noPresignOnPreview = state.presigns.length === presignsBeforeAdd;
+  await addButton.click();
   const stagedRowSeen = await waitForBodyText(page, 'New upload: not published until Save');
   // The staged preview is a loaded blob image, not just row text.
   await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
@@ -1277,15 +1365,17 @@ try {
     /^tmp\/[0-9a-f-]{36}\.jpg$/.test(state.mediaPuts[0].key);
   check(
     'alt-and-staging',
-    blankAltBlocks &&
+    previewBeforeAlt &&
+      blankAltBlocks &&
       altEnables &&
+      noPresignOnPreview &&
       presignOk &&
       putOk &&
       blobPreviewOk &&
       stagedRowSeen &&
       deepEq(publicAfterStaging, publicBefore) &&
       state.saves.length === 0,
-    `blankAltBlocks=${blankAltBlocks} altEnables=${altEnables} presign=${presignOk} put=${putOk} blobPreview=${blobPreviewOk} blobImgs=${JSON.stringify(blobDiagnostics.filter((d) => d.blob))} stagedRow=${stagedRowSeen} publicUnchanged=${deepEq(publicAfterStaging, publicBefore)} saves=${state.saves.length}`
+    `preview=${previewBeforeAlt} blankAltBlocks=${blankAltBlocks} altEnables=${altEnables} noPresignOnPreview=${noPresignOnPreview} presign=${presignOk} put=${putOk} blobPreview=${blobPreviewOk} blobImgs=${JSON.stringify(blobDiagnostics.filter((d) => d.blob))} stagedRow=${stagedRowSeen} publicUnchanged=${deepEq(publicAfterStaging, publicBefore)} saves=${state.saves.length}`
   );
   const stagingKey = state.mediaPuts[0]?.key;
 
@@ -1459,10 +1549,14 @@ try {
     ],
   };
   state.saveMode = 'complete';
+  await chooseReelFile(page, {
+    name: 'second-portrait.jpg',
+    mimeType: 'image/jpeg',
+    buffer: JPEG,
+  });
+  await waitReelPreview(page);
   await page.locator('#reelUploadAlt').fill('Second portrait');
-  await page
-    .locator('input[type="file"][aria-label="Choose a photo to upload to the reel"]')
-    .setInputFiles({ name: 'second-portrait.jpg', mimeType: 'image/jpeg', buffer: JPEG });
+  await clickReelAdd(page);
   const stagedRow2Seen = await waitForBodyText(page, 'New upload: not published until Save');
   const clickedStale = await clickReelSave(page);
   const savedStale = clickedStale && (await waitForSavedCount(4));
@@ -2131,14 +2225,18 @@ try {
   };
   // Pending upload disables editing; the bound staged row is editable.
   state.presignDelayMs = 1000;
+  await chooseReelFile(page, {
+    name: 'framing-upload.jpg',
+    mimeType: 'image/jpeg',
+    buffer: state.asymmetricJpeg,
+  });
+  await waitReelPreview(page);
   await page.locator('#reelUploadAlt').fill('Framing upload');
-  await page
-    .locator('input[type="file"][aria-label="Choose a photo to upload to the reel"]')
-    .setInputFiles({
-      name: 'framing-upload.jpg',
-      mimeType: 'image/jpeg',
-      buffer: state.asymmetricJpeg,
-    });
+  await clickReelAdd(page);
+  await reelUpload(page)
+    .getByRole('button', { name: 'Cancel', exact: true })
+    .waitFor({ timeout: 5000 })
+    .catch(() => undefined);
   const disabledWhilePending = await page
     .getByRole('button', { name: /^Adjust framing for/ })
     .first()
@@ -2816,18 +2914,26 @@ try {
   const sitePutsBeforeG = state.siteSettingsPuts.length;
   const reelPutsBeforeG = state.reelPuts;
   await addGalleryPhotoTwo(page);
+  await chooseReelFile(page, {
+    name: 'late-reel.jpg',
+    mimeType: 'image/jpeg',
+    buffer: JPEG,
+  });
+  await waitReelPreview(page);
   await page.locator('#reelUploadAlt').fill('Late reel upload');
   state.mediaPutGate = mediaPutGate();
   const mediaPutsBeforeG = state.mediaPuts.length;
-  await page
-    .locator('input[type="file"][aria-label="Choose a photo to upload to the reel"]')
-    .setInputFiles({ name: 'late-reel.jpg', mimeType: 'image/jpeg', buffer: JPEG });
+  await clickReelAdd(page);
   const latePutStartedG = await waitUntil(() => state.mediaPuts.length > mediaPutsBeforeG);
   const reelDiscardG = await discardWithConfirm(page, 'homepage-reel');
   const discardedG = await waitUntil(
     async () => (await sectionStatus(page, 'homepage-reel')) === 'Saved'
   );
   const orderAfterDiscardG = await rowOrder(page);
+  const clearedAfterDiscardG =
+    (await reelUpload(page).locator('img[src^="blob:"]').count()) === 0 &&
+    (await page.locator('#reelUploadAlt').count()) === 0 &&
+    ((await reelUpload(page).innerText()) ?? '').includes('Choose file');
   state.mediaPutGate.release();
   state.mediaPutGate = null;
   await page.waitForTimeout(900);
@@ -2836,12 +2942,13 @@ try {
     latePutStartedG &&
       reelDiscardG &&
       discardedG &&
+      clearedAfterDiscardG &&
       deepEq(orderAfterDiscardG, []) &&
       (await page.getByText('Late reel upload').count()) === 0 &&
       (await sectionStatus(page, 'homepage-reel')) === 'Saved' &&
       state.reelPuts === reelPutsBeforeG &&
       state.siteSettingsPuts.length === sitePutsBeforeG,
-    `putStarted=${latePutStartedG} discard=${reelDiscardG} clean=${discardedG} order=${JSON.stringify(orderAfterDiscardG)} lateRows=${await page.getByText('Late reel upload').count()} status=${await sectionStatus(page, 'homepage-reel')} reelPuts=${state.reelPuts - reelPutsBeforeG} sitePuts=${state.siteSettingsPuts.length - sitePutsBeforeG}`
+    `putStarted=${latePutStartedG} discard=${reelDiscardG} clean=${discardedG} cleared=${clearedAfterDiscardG} order=${JSON.stringify(orderAfterDiscardG)} lateRows=${await page.getByText('Late reel upload').count()} status=${await sectionStatus(page, 'homepage-reel')} reelPuts=${state.reelPuts - reelPutsBeforeG} sitePuts=${state.siteSettingsPuts.length - sitePutsBeforeG}`
   );
 
   // Case: a logo upload is unfinished work (Discard enabled, Save not),
@@ -3937,6 +4044,1081 @@ try {
       state.unexpectedWrites.length === 0,
     `galleryWrites=${state.galleryWrites} reelPuts=${state.reelPuts - reelPutsBeforeTask3} sitePuts=${state.siteSettingsPuts.length - sitePutsBeforeTask3} unexpectedWrites=[${state.unexpectedWrites.join('; ')}]`
   );
+
+  // ================= #394 Task 4 upload preview flow =================
+  // Same context, fixture, sign-in and request recorder. Previews are local
+  // only; only Add presigns/uploads; only Save publishes.
+  const galleryReelFrame = (photo) => ({
+    id: photo.id,
+    photoUrl: photo.photoUrl,
+    title: photo.title,
+    galleryPhotoId: photo.id,
+    isPublic: true,
+    source: 'gallery',
+  });
+  const waitUploadIdle = (page) =>
+    waitUntil(
+      async () =>
+        (await reelUpload(page)
+          .getByRole('button', { name: 'Choose file', exact: true })
+          .count()) === 1,
+      5000
+    );
+  const uploadText = async (page) => ((await reelUpload(page).innerText()) ?? '').trim();
+  const dispatchReelDrop = async (page, files) =>
+    page.evaluate((payload) => {
+      const drop = document.querySelector('[data-testid="reel-upload-drop"]');
+      if (!drop) return false;
+      const dt = new DataTransfer();
+      for (const item of payload) {
+        const bytes = Uint8Array.from(atob(item.base64), (ch) => ch.charCodeAt(0));
+        dt.items.add(new File([bytes], item.name, { type: item.mimeType }));
+      }
+      drop.dispatchEvent(
+        new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt })
+      );
+      drop.dispatchEvent(
+        new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt })
+      );
+      return true;
+    }, files);
+
+  // Case: local preview before alt text; multi-file, wrong type and
+  // oversize reject whole with plain feedback; zero presigns before Add;
+  // the input resets so the same file can be chosen again.
+  await runGalleryCase('upload-preview-validation-zero-presign', async () => {
+    reset394Fixture();
+    await reloadSettings(page);
+    await waitUploadIdle(page);
+    const intro = await uploadText(page);
+    const iconDecorative = (await reelUpload(page).locator('svg[aria-hidden="true"]').count()) > 0;
+    const chooseInfo = await reelUpload(page)
+      .getByRole('button', { name: 'Choose file', exact: true })
+      .evaluate((el) => ({ tag: el.tagName, type: el.getAttribute('type') }));
+    const presignsBefore = state.presigns.length;
+    const mediaPutsBefore = state.mediaPuts.length;
+    const savesBefore = state.saves.length;
+    const reelPutsBefore = state.reelPuts;
+    const galleryWritesBefore = state.galleryWrites;
+
+    await dispatchReelDrop(page, [
+      { name: 'one.jpg', mimeType: 'image/jpeg', base64: JPEG.toString('base64') },
+      { name: 'two.jpg', mimeType: 'image/jpeg', base64: JPEG.toString('base64') },
+    ]);
+    const multiFeedback = await waitUntil(
+      async () => (await uploadText(page)).includes('Choose just one JPG at a time.'),
+      4000
+    );
+    const multiNoPreview =
+      (await reelUpload(page).locator('img[src^="blob:"]').count()) === 0 &&
+      (await page.locator('#reelUploadAlt').count()) === 0;
+    await reelUploadInput(page).setInputFiles({
+      name: 'photo.png',
+      mimeType: 'image/png',
+      buffer: PNG,
+    });
+    const pngFeedback = await waitUntil(
+      async () => (await uploadText(page)).includes('Choose a JPG file.'),
+      4000
+    );
+    const pngNoPreview = (await reelUpload(page).locator('img[src^="blob:"]').count()) === 0;
+    await reelUploadInput(page).setInputFiles({
+      name: 'too-big.jpg',
+      mimeType: 'image/jpeg',
+      buffer: Buffer.alloc(10 * 1024 * 1024 + 1),
+    });
+    const sizeFeedback = await waitUntil(
+      async () =>
+        (await uploadText(page)).includes('This file is too large. Choose a JPG up to 10 MiB.'),
+      8000
+    );
+    const sizeNoPreview =
+      (await reelUpload(page).locator('img[src^="blob:"]').count()) === 0 &&
+      (await page.locator('#reelUploadAlt').count()) === 0;
+    const invalidNoNetwork =
+      state.presigns.length === presignsBefore &&
+      state.mediaPuts.length === mediaPutsBefore &&
+      state.saves.length === savesBefore &&
+      state.galleryWrites === galleryWritesBefore;
+
+    await chooseReelFile(page, {
+      name: 'evening-portrait.jpg',
+      mimeType: 'image/jpeg',
+      buffer: JPEG,
+    });
+    const previewShown = await waitReelPreview(page);
+    const previewText = await uploadText(page);
+    const filenameShown = previewText.includes('evening-portrait.jpg');
+    const altBefore = await page
+      .locator('#reelUploadAlt')
+      .inputValue()
+      .catch(() => null);
+    const addButton = reelUpload(page).getByRole('button', { name: 'Add to reel', exact: true });
+    const addDisabledBlankAlt = await addButton.isDisabled();
+    const saveDisabledPreview = !(await sectionButton(page, 'homepage-reel', 'Save').isEnabled());
+    const discardEnabledPreview = await sectionButton(page, 'homepage-reel', 'Discard').isEnabled();
+    const previewNoNetwork =
+      state.presigns.length === presignsBefore &&
+      state.mediaPuts.length === mediaPutsBefore &&
+      state.saves.length === savesBefore &&
+      state.reelPuts === reelPutsBefore;
+    await cancelReelUpload(page);
+    await waitUploadIdle(page);
+    const cancelClearedPreview =
+      (await reelUpload(page).locator('img[src^="blob:"]').count()) === 0 &&
+      (await page.locator('#reelUploadAlt').count()) === 0;
+    await chooseReelFile(page, {
+      name: 'evening-portrait.jpg',
+      mimeType: 'image/jpeg',
+      buffer: JPEG,
+    });
+    const sameFileReselected = await waitReelPreview(page);
+    const copyOk =
+      intro.includes('One JPG') &&
+      intro.includes('10 MiB') &&
+      intro.includes('Drop one JPG here') &&
+      previewText.includes('Alt text') &&
+      previewText.includes('only Save publishes');
+    const ok =
+      copyOk &&
+      iconDecorative &&
+      chooseInfo.tag === 'BUTTON' &&
+      chooseInfo.type === 'button' &&
+      multiFeedback &&
+      multiNoPreview &&
+      pngFeedback &&
+      pngNoPreview &&
+      sizeFeedback &&
+      sizeNoPreview &&
+      invalidNoNetwork &&
+      previewShown &&
+      filenameShown &&
+      altBefore === '' &&
+      addDisabledBlankAlt &&
+      saveDisabledPreview &&
+      discardEnabledPreview &&
+      previewNoNetwork &&
+      cancelClearedPreview &&
+      sameFileReselected &&
+      state.presigns.length === presignsBefore &&
+      state.mediaPuts.length === mediaPutsBefore &&
+      state.saves.length === savesBefore;
+    return {
+      ok,
+      detail: `copy=${copyOk} icon=${iconDecorative} choose=${chooseInfo.tag}/${chooseInfo.type} multi=${multiFeedback}/${multiNoPreview} png=${pngFeedback}/${pngNoPreview} size=${sizeFeedback}/${sizeNoPreview} invalidNoNet=${invalidNoNetwork} preview=${previewShown} filename=${filenameShown} altBefore="${altBefore}" addDisabled=${addDisabledBlankAlt} saveDisabled=${saveDisabledPreview} discardEnabled=${discardEnabledPreview} previewNoNet=${previewNoNetwork} cancelClean=${cancelClearedPreview} sameFile=${sameFileReselected} presigns=${state.presigns.length - presignsBefore} puts=${state.mediaPuts.length - mediaPutsBefore} saves=${state.saves.length - savesBefore}`,
+    };
+  });
+
+  // Case: one reservation transfers 4/5 → 5/5, failure releases to 4/5
+  // while blocking Save, retry reserves 5/5, and the bound frame replaces
+  // the reservation at 5/5 idle. Preview/alt survive failure; retry
+  // publishes nothing until Save.
+  await runGalleryCase('upload-add-reservation-failure-retry', async () => {
+    reset394Fixture();
+    const photos = makeGallerySet(5);
+    state.galleryPhotos = photos;
+    state.staffReel = {
+      rotationEnabled: false,
+      frames: photos.slice(0, 4).map(galleryReelFrame),
+    };
+    await reloadSettings(page);
+    await waitUntil(async () => (await rowOrder(page)).length === 4, 8000);
+    const presignsBefore = state.presigns.length;
+    const mediaPutsBefore = state.mediaPuts.length;
+    const savesBefore = state.saves.length;
+    const reelPutsBefore = state.reelPuts;
+    const galleryWritesBefore = state.galleryWrites;
+    await chooseReelFile(page, {
+      name: 'evening-portrait.jpg',
+      mimeType: 'image/jpeg',
+      buffer: JPEG,
+    });
+    const previewShown = await waitReelPreview(page);
+    await fillReelAlt(page, 'Evening portrait');
+    const fourOfFivePreview = await waitForBodyText(page, '4 of 5 frames');
+    const addEnabled = await reelUpload(page)
+      .getByRole('button', { name: 'Add to reel', exact: true })
+      .isEnabled();
+    const saveBlockedPreview = !(await sectionButton(page, 'homepage-reel', 'Save').isEnabled());
+    state.mediaPutStatus = 500;
+    state.presignDelayMs = 700;
+    const addClicked = await clickReelAdd(page);
+    const transferringSeen = await waitUntil(async () => {
+      const text = await uploadText(page);
+      return (
+        text.includes('Uploading') &&
+        (await page.getByText('5 of 5 frames').count()) > 0 &&
+        (await reelUpload(page).getByRole('button', { name: 'Cancel', exact: true }).count()) === 1
+      );
+    }, 6000);
+    const saveBlockedTransfer = !(await sectionButton(page, 'homepage-reel', 'Save').isEnabled());
+    const discardEnabledTransfer = await sectionButton(
+      page,
+      'homepage-reel',
+      'Discard'
+    ).isEnabled();
+    const failureShown = await waitUntil(async () => {
+      const text = await uploadText(page);
+      return (
+        text.includes('Upload failed: 500') &&
+        text.includes('Retry or cancel the upload before you save.')
+      );
+    }, 8000);
+    state.presignDelayMs = 0;
+    const previewAfterFailure = await waitReelPreview(page);
+    const altAfterFailure = await page
+      .locator('#reelUploadAlt')
+      .inputValue()
+      .catch(() => null);
+    const fourOfFiveFailed = await waitForBodyText(page, '4 of 5 frames');
+    const saveBlockedFailed = !(await sectionButton(page, 'homepage-reel', 'Save').isEnabled());
+    const retryEnabled = await reelUpload(page)
+      .getByRole('button', { name: 'Retry', exact: true })
+      .isEnabled()
+      .catch(() => false);
+    const failedNotReserved = (await rowOrder(page)).length === 4 && fourOfFiveFailed;
+    const countsAfterFailure =
+      state.presigns.length === presignsBefore + 1 &&
+      state.mediaPuts.length === mediaPutsBefore + 1 &&
+      state.saves.length === savesBefore &&
+      state.reelPuts === reelPutsBefore &&
+      state.galleryWrites === galleryWritesBefore;
+    state.mediaPutStatus = 200;
+    const retryClicked = await clickReelRetry(page);
+    const boundSeen = await waitUntil(
+      async () =>
+        (await rowOrder(page)).length === 5 &&
+        (await waitForBodyText(page, 'New upload: not published until Save')) &&
+        (await waitUploadIdle(page)),
+      10000
+    );
+    const fiveOfFiveBound = await waitForBodyText(page, '5 of 5 frames');
+    const boundAlt = await page
+      .locator('#reelAlt-4')
+      .inputValue()
+      .catch(() => null);
+    const saveEnabledBound = await sectionButton(page, 'homepage-reel', 'Save').isEnabled();
+    const selectionCleared =
+      (await reelUpload(page).locator('img[src^="blob:"]').count()) === 0 &&
+      (await page.locator('#reelUploadAlt').count()) === 0;
+    const tracking = await blobTracking(page);
+    const boundBlobSrcs = await page
+      .locator('[data-reel-row] img')
+      .evaluateAll((imgs) => imgs.map((img) => img.getAttribute('src')).filter(Boolean));
+    const boundPreviewKept = boundBlobSrcs.some((src) => src.startsWith('blob:'));
+    const selectionBlobRevoked =
+      tracking.created.length >= 2 &&
+      tracking.revoked.some((url) => url === tracking.created[0]) &&
+      blobOutstanding(tracking).some((url) => url !== tracking.created[0]);
+    const countsAfterBound =
+      state.presigns.length === presignsBefore + 2 &&
+      state.mediaPuts.length === mediaPutsBefore + 2 &&
+      state.saves.length === savesBefore &&
+      state.reelPuts === reelPutsBefore &&
+      state.galleryWrites === galleryWritesBefore;
+    const ok =
+      previewShown &&
+      fourOfFivePreview &&
+      addEnabled &&
+      saveBlockedPreview &&
+      addClicked &&
+      transferringSeen &&
+      saveBlockedTransfer &&
+      discardEnabledTransfer &&
+      failureShown &&
+      previewAfterFailure &&
+      altAfterFailure === 'Evening portrait' &&
+      failedNotReserved &&
+      saveBlockedFailed &&
+      retryEnabled &&
+      countsAfterFailure &&
+      retryClicked &&
+      boundSeen &&
+      fiveOfFiveBound &&
+      boundAlt === 'Evening portrait' &&
+      saveEnabledBound &&
+      selectionCleared &&
+      boundPreviewKept &&
+      selectionBlobRevoked &&
+      countsAfterBound;
+    return {
+      ok,
+      detail: `preview=${previewShown} 4of5=${fourOfFivePreview} addEnabled=${addEnabled} saveBlockedPreview=${saveBlockedPreview} add=${addClicked} transferring=${transferringSeen} saveBlockedTransfer=${saveBlockedTransfer} discardTransfer=${discardEnabledTransfer} failure=${failureShown} previewKept=${previewAfterFailure} altKept="${altAfterFailure}" failedNotReserved=${failedNotReserved} saveBlockedFailed=${saveBlockedFailed} retry=${retryEnabled} countsFail=${countsAfterFailure} retryClick=${retryClicked} bound=${boundSeen} 5of5=${fiveOfFiveBound} boundAlt="${boundAlt}" saveEnabled=${saveEnabledBound} selectionCleared=${selectionCleared} boundPreview=${boundPreviewKept} selectionRevoked=${selectionBlobRevoked} countsBound=${countsAfterBound}`,
+    };
+  });
+
+  // Case: Gallery takes the fifth slot while previewing; preview and alt
+  // remain, Add is unavailable, removing one pick enables it; Add reserves
+  // once and stages the frame with no Gallery mutation or Save.
+  await runGalleryCase('upload-gallery-takes-fifth-slot', async () => {
+    reset394Fixture();
+    const photos = makeGallerySet(5);
+    state.galleryPhotos = photos;
+    state.staffReel = {
+      rotationEnabled: false,
+      frames: photos.slice(0, 4).map(galleryReelFrame),
+    };
+    await reloadSettings(page);
+    await waitUntil(async () => (await rowOrder(page)).length === 4, 8000);
+    const galleryBefore = await gallerySnapshot();
+    const presignsBefore = state.presigns.length;
+    const mediaPutsBefore = state.mediaPuts.length;
+    const savesBefore = state.saves.length;
+    const galleryWritesBefore = state.galleryWrites;
+    await chooseReelFile(page, {
+      name: 'race-portrait.jpg',
+      mimeType: 'image/jpeg',
+      buffer: JPEG,
+    });
+    const previewShown = await waitReelPreview(page);
+    await fillReelAlt(page, 'Gallery race portrait');
+    const tile5 = page.getByRole('button', {
+      name: 'Gallery photo 5, Portraits, Add to reel',
+      exact: true,
+    });
+    const tileReady = await waitUntil(
+      async () => (await tile5.count()) === 1 && (await tile5.first().isEnabled()),
+      8000
+    );
+    if (tileReady) await tile5.first().click();
+    const tookFifth = await waitUntil(
+      async () =>
+        (await rowOrder(page)).length === 5 && (await waitForBodyText(page, '5 of 5 frames')),
+      6000
+    );
+    const previewKept = await waitReelPreview(page);
+    const altKept =
+      (await page
+        .locator('#reelUploadAlt')
+        .inputValue()
+        .catch(() => null)) === 'Gallery race portrait';
+    const addDisabledAtFive = !(await reelUpload(page)
+      .getByRole('button', { name: 'Add to reel', exact: true })
+      .isEnabled());
+    const saveBlockedAtFive = !(await sectionButton(page, 'homepage-reel', 'Save').isEnabled());
+    const noPresignYet = state.presigns.length === presignsBefore;
+    await page
+      .getByRole('button', { name: 'Remove Gallery photo 5 from the reel', exact: true })
+      .click();
+    const freed = await waitUntil(
+      async () =>
+        (await rowOrder(page)).length === 4 && (await waitForBodyText(page, '4 of 5 frames')),
+      5000
+    );
+    const addReenabled = await waitUntil(
+      () => reelUpload(page).getByRole('button', { name: 'Add to reel', exact: true }).isEnabled(),
+      4000
+    );
+    const previewAfterRemove = await waitReelPreview(page);
+    const altAfterRemove =
+      (await page
+        .locator('#reelUploadAlt')
+        .inputValue()
+        .catch(() => null)) === 'Gallery race portrait';
+    const addClicked = await clickReelAdd(page);
+    const bound = await waitUntil(
+      async () =>
+        (await rowOrder(page)).length === 5 &&
+        (await waitForBodyText(page, 'New upload: not published until Save')) &&
+        (await waitUploadIdle(page)),
+      10000
+    );
+    const galleryAfter = await gallerySnapshot();
+    const countsOk =
+      state.presigns.length === presignsBefore + 1 &&
+      state.mediaPuts.length === mediaPutsBefore + 1 &&
+      state.saves.length === savesBefore &&
+      state.galleryWrites === galleryWritesBefore &&
+      deepEq(galleryAfter.text, galleryBefore.text);
+    // Removing the bound row releases its staged preview URL without
+    // touching the Gallery originals.
+    const boundTracking = await blobTracking(page);
+    const boundPreviewOutstanding = blobOutstanding(boundTracking);
+    const boundPreviewPresent = boundPreviewOutstanding.length === 1;
+    await page
+      .getByRole('button', { name: 'Remove Gallery race portrait from the reel', exact: true })
+      .click();
+    const removedBound = await waitUntil(async () => {
+      const tracking = await blobTracking(page);
+      return (
+        (await rowOrder(page)).length === 4 &&
+        tracking.revoked.includes(boundPreviewOutstanding[0]) &&
+        blobOutstanding(tracking).length === 0
+      );
+    }, 5000);
+    const removalNoWrites =
+      state.saves.length === savesBefore &&
+      state.presigns.length === presignsBefore + 1 &&
+      state.mediaPuts.length === mediaPutsBefore + 1 &&
+      state.galleryWrites === galleryWritesBefore;
+    const ok =
+      previewShown &&
+      tileReady &&
+      tookFifth &&
+      previewKept &&
+      altKept &&
+      addDisabledAtFive &&
+      saveBlockedAtFive &&
+      noPresignYet &&
+      freed &&
+      addReenabled &&
+      previewAfterRemove &&
+      altAfterRemove &&
+      addClicked &&
+      bound &&
+      countsOk &&
+      boundPreviewPresent &&
+      removedBound &&
+      removalNoWrites;
+    return {
+      ok,
+      detail: `preview=${previewShown} tile=${tileReady} fifth=${tookFifth} previewKept=${previewKept} altKept=${altKept} addDisabled=${addDisabledAtFive} saveBlocked=${saveBlockedAtFive} noPresign=${noPresignYet} freed=${freed} reenabled=${addReenabled} previewAfterRemove=${previewAfterRemove} altAfterRemove=${altAfterRemove} add=${addClicked} bound=${bound} gallerySame=${deepEq(galleryAfter.text, galleryBefore.text)} galleryWrites=${state.galleryWrites - galleryWritesBefore} presigns=${state.presigns.length - presignsBefore} puts=${state.mediaPuts.length - mediaPutsBefore} saves=${state.saves.length - savesBefore} boundPreview=${boundPreviewPresent} removedBound=${removedBound} removalNoWrites=${removalNoWrites}`,
+    };
+  });
+
+  // Case: cancel before Add and cancel after failure release the preview,
+  // alt and local URLs; a failed row is not a reservation; zero presigns
+  // on preview/cancel and zero publishing writes.
+  await runGalleryCase('upload-cancel-and-failed-cleanup', async () => {
+    reset394Fixture();
+    await reloadSettings(page);
+    await waitUploadIdle(page);
+    const presignsBefore = state.presigns.length;
+    const mediaPutsBefore = state.mediaPuts.length;
+    const savesBefore = state.saves.length;
+    await chooseReelFile(page, {
+      name: 'cancel-preview.jpg',
+      mimeType: 'image/jpeg',
+      buffer: JPEG,
+    });
+    const previewShown = await waitReelPreview(page);
+    const trackedPreview = await blobTracking(page);
+    const cancelClicked = await cancelReelUpload(page);
+    const idleAfterCancel = await waitUploadIdle(page);
+    const clearedAfterCancel =
+      (await reelUpload(page).locator('img[src^="blob:"]').count()) === 0 &&
+      (await page.locator('#reelUploadAlt').count()) === 0 &&
+      (await uploadText(page)).includes('Choose file');
+    const canceledTracking = await blobTracking(page);
+    const urlsRevokedAfterCancel =
+      trackedPreview.created.length >= 1 &&
+      canceledTracking.created.length >= 1 &&
+      blobOutstanding(canceledTracking).length === 0 &&
+      canceledTracking.revoked.includes(canceledTracking.created[0]);
+    const noNetworkCancel =
+      state.presigns.length === presignsBefore &&
+      state.mediaPuts.length === mediaPutsBefore &&
+      state.saves.length === savesBefore;
+    await chooseReelFile(page, {
+      name: 'cancel-preview.jpg',
+      mimeType: 'image/jpeg',
+      buffer: JPEG,
+    });
+    await waitReelPreview(page);
+    await fillReelAlt(page, 'Failing portrait');
+    state.mediaPutStatus = 500;
+    const addClicked = await clickReelAdd(page);
+    const failureShown = await waitUntil(
+      async () => (await uploadText(page)).includes('Upload failed: 500'),
+      8000
+    );
+    const previewAfterFailure = await waitReelPreview(page);
+    const altAfterFailure =
+      (await page
+        .locator('#reelUploadAlt')
+        .inputValue()
+        .catch(() => null)) === 'Failing portrait';
+    const zeroOfFiveFailed = await waitForBodyText(page, '0 of 5 frames');
+    const failedSaveBlocked = !(await sectionButton(page, 'homepage-reel', 'Save').isEnabled());
+    const failedRowAbsent = (await rowOrder(page)).length === 0;
+    const cancelFailedClicked = await cancelReelUpload(page);
+    const idleAfterFailedCancel = await waitUploadIdle(page);
+    const clearedAfterFailedCancel =
+      (await reelUpload(page).locator('img[src^="blob:"]').count()) === 0 &&
+      (await page.locator('#reelUploadAlt').count()) === 0 &&
+      !(await uploadText(page)).includes('Upload failed');
+    const urlsRevokedAfterFailedCancel = await waitUntil(async () => {
+      const tracking = await blobTracking(page);
+      return tracking.created.length >= 2 && blobOutstanding(tracking).length === 0;
+    }, 4000);
+    const countsOk =
+      state.presigns.length === presignsBefore + 1 &&
+      state.mediaPuts.length === mediaPutsBefore + 1 &&
+      state.saves.length === savesBefore &&
+      (await rowOrder(page)).length === 0;
+    state.mediaPutStatus = 200;
+    const ok =
+      previewShown &&
+      cancelClicked &&
+      idleAfterCancel &&
+      clearedAfterCancel &&
+      urlsRevokedAfterCancel &&
+      noNetworkCancel &&
+      addClicked &&
+      failureShown &&
+      previewAfterFailure &&
+      altAfterFailure &&
+      zeroOfFiveFailed &&
+      failedSaveBlocked &&
+      failedRowAbsent &&
+      cancelFailedClicked &&
+      idleAfterFailedCancel &&
+      clearedAfterFailedCancel &&
+      urlsRevokedAfterFailedCancel &&
+      countsOk;
+    return {
+      ok,
+      detail: `preview=${previewShown} cancel=${cancelClicked}/${idleAfterCancel}/${clearedAfterCancel} revoked=${urlsRevokedAfterCancel} noNet=${noNetworkCancel} add=${addClicked} failure=${failureShown} previewKept=${previewAfterFailure} altKept=${altAfterFailure} 0of5=${zeroOfFiveFailed} saveBlocked=${failedSaveBlocked} rowAbsent=${failedRowAbsent} cancelFailed=${cancelFailedClicked}/${idleAfterFailedCancel}/${clearedAfterFailedCancel} revokedFailed=${urlsRevokedAfterFailedCancel} counts=${countsOk}`,
+    };
+  });
+
+  // Case: stale completion after cancel and replacement; no frame from an
+  // abandoned generation, replacement keeps its own preview and resets alt.
+  await runGalleryCase('upload-stale-cancel-and-replacement', async () => {
+    reset394Fixture();
+    await reloadSettings(page);
+    await waitUploadIdle(page);
+    const presignsBefore = state.presigns.length;
+    const mediaPutsBefore = state.mediaPuts.length;
+    const savesBefore = state.saves.length;
+    state.mediaPutGate = mediaPutGate();
+    await chooseReelFile(page, {
+      name: 'stale-cancel.jpg',
+      mimeType: 'image/jpeg',
+      buffer: JPEG,
+    });
+    await waitReelPreview(page);
+    await fillReelAlt(page, 'Stale cancel photo');
+    await clickReelAdd(page);
+    const firstPutStarted = await waitUntil(() => state.mediaPuts.length > mediaPutsBefore, 6000);
+    const cancelClicked = await cancelReelUpload(page);
+    const idleAfterCancel = await waitUploadIdle(page);
+    state.mediaPutGate.release();
+    state.mediaPutGate = null;
+    await page.waitForTimeout(800);
+    const staleUrlRevoked = await waitUntil(async () => {
+      const tracking = await blobTracking(page);
+      return tracking.created.length >= 1 && blobOutstanding(tracking).length === 0;
+    }, 4000);
+    const staleAbsent =
+      (await rowOrder(page)).length === 0 &&
+      (await page.getByText('Stale cancel photo').count()) === 0 &&
+      (await uploadText(page)).includes('Choose file');
+
+    state.mediaPutGate = mediaPutGate();
+    const putBeforeReplacement = state.mediaPuts.length;
+    await chooseReelFile(page, {
+      name: 'abandoned.jpg',
+      mimeType: 'image/jpeg',
+      buffer: JPEG,
+    });
+    await waitReelPreview(page);
+    await fillReelAlt(page, 'Abandoned photo');
+    await clickReelAdd(page);
+    const replacementPutStarted = await waitUntil(
+      () => state.mediaPuts.length > putBeforeReplacement,
+      6000
+    );
+    const cancelBeforeReplacement = await cancelReelUpload(page);
+    const idleBeforeReplacement = await waitUploadIdle(page);
+    const presignsBeforeReplacementPick = state.presigns.length;
+    await chooseReelFile(page, {
+      name: 'replacement.jpg',
+      mimeType: 'image/jpeg',
+      buffer: JPEG,
+    });
+    const replacementPreview = await waitReelPreview(page);
+    const replacementFilename = (await uploadText(page)).includes('replacement.jpg');
+    const replacementAltBlank =
+      (await page
+        .locator('#reelUploadAlt')
+        .inputValue()
+        .catch(() => null)) === '';
+    state.mediaPutGate.release();
+    state.mediaPutGate = null;
+    await page.waitForTimeout(800);
+    const abandonedAbsent =
+      (await rowOrder(page)).length === 0 &&
+      (await page.getByText('Abandoned photo').count()) === 0;
+    const replacementKept =
+      (await waitReelPreview(page)) &&
+      (await uploadText(page)).includes('replacement.jpg') &&
+      (await page
+        .locator('#reelUploadAlt')
+        .inputValue()
+        .catch(() => null)) === '';
+    const replacementNoPresign = state.presigns.length === presignsBeforeReplacementPick;
+    const cancelReplacement = await cancelReelUpload(page);
+    await waitUploadIdle(page);
+    const allUrlsRevoked = await waitUntil(async () => {
+      const tracking = await blobTracking(page);
+      return tracking.created.length >= 3 && blobOutstanding(tracking).length === 0;
+    }, 4000);
+    const countsOk =
+      state.saves.length === savesBefore &&
+      state.presigns.length === presignsBefore + 2 &&
+      state.mediaPuts.length === mediaPutsBefore + 2 &&
+      (await rowOrder(page)).length === 0;
+    const ok =
+      firstPutStarted &&
+      cancelClicked &&
+      idleAfterCancel &&
+      staleUrlRevoked &&
+      staleAbsent &&
+      replacementPutStarted &&
+      cancelBeforeReplacement &&
+      idleBeforeReplacement &&
+      replacementPreview &&
+      replacementFilename &&
+      replacementAltBlank &&
+      abandonedAbsent &&
+      replacementKept &&
+      replacementNoPresign &&
+      cancelReplacement &&
+      allUrlsRevoked &&
+      countsOk;
+    return {
+      ok,
+      detail: `put1=${firstPutStarted} cancel=${cancelClicked}/${idleAfterCancel} urlRevoked=${staleUrlRevoked} staleAbsent=${staleAbsent} put2=${replacementPutStarted} cancel2=${cancelBeforeReplacement}/${idleBeforeReplacement} replacement=${replacementPreview}/${replacementFilename}/${replacementAltBlank} abandoned=${abandonedAbsent} kept=${replacementKept} noPresign=${replacementNoPresign} cancel3=${cancelReplacement} revokedAll=${allUrlsRevoked} counts=${countsOk}`,
+    };
+  });
+
+  // Case: keyboard chooser, visible drop affordance, focus treatment,
+  // drag/drop valid + whole multi-file rejection, and same-file reset.
+  await runGalleryCase('upload-keyboard-drop-and-focus', async () => {
+    reset394Fixture();
+    await reloadSettings(page);
+    await waitUploadIdle(page);
+    // Let React finish hydrating the freshly reloaded settings screen before
+    // exercising the keyboard path.
+    await page.waitForTimeout(250);
+    const presignsBefore = state.presigns.length;
+    const mediaPutsBefore = state.mediaPuts.length;
+    const savesBefore = state.saves.length;
+    const choose = reelUpload(page).getByRole('button', { name: 'Choose file', exact: true });
+    const iconDecorative =
+      (await reelUpload(page)
+        .locator('[data-testid="reel-upload-drop"] svg[aria-hidden="true"]')
+        .count()) > 0;
+    await choose.focus();
+    await page.waitForTimeout(100);
+    const chooseFocused = await choose.evaluate((el) => el === document.activeElement);
+    const focusTreatment = await page.locator('[data-testid="reel-upload-drop"]').evaluate((el) => {
+      const style = getComputedStyle(el);
+      return {
+        outlineStyle: style.outlineStyle,
+        outlineWidth: style.outlineWidth,
+      };
+    });
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser', { timeout: 5000 }),
+      page.keyboard.press('Enter'),
+    ]);
+    await chooser.setFiles({ name: 'keyboard.jpg', mimeType: 'image/jpeg', buffer: JPEG });
+    const keyboardPreview = await waitReelPreview(page);
+    const keyboardFilename = (await uploadText(page)).includes('keyboard.jpg');
+    const altVisible = (await page.locator('#reelUploadAlt').count()) === 1;
+    const cancelButton = reelUpload(page).getByRole('button', { name: 'Cancel', exact: true });
+    await cancelButton.focus();
+    await page.keyboard.press('Enter');
+    const keyboardCancelIdle = await waitUploadIdle(page);
+    const keyboardNoPreview = (await reelUpload(page).locator('img[src^="blob:"]').count()) === 0;
+    const sameFileAgain = await (async () => {
+      await chooseReelFile(page, {
+        name: 'keyboard.jpg',
+        mimeType: 'image/jpeg',
+        buffer: JPEG,
+      });
+      return waitReelPreview(page);
+    })();
+    await cancelReelUpload(page);
+    await waitUploadIdle(page);
+    const dropped = await dispatchReelDrop(page, [
+      { name: 'dropped.jpg', mimeType: 'image/jpeg', base64: JPEG.toString('base64') },
+    ]);
+    const dropPreview = await waitReelPreview(page);
+    const dropFilename = (await uploadText(page)).includes('dropped.jpg');
+    const dropZeroPresign = state.presigns.length === presignsBefore;
+    await cancelReelUpload(page);
+    await waitUploadIdle(page);
+    await dispatchReelDrop(page, [
+      { name: 'one.jpg', mimeType: 'image/jpeg', base64: JPEG.toString('base64') },
+      { name: 'two.jpg', mimeType: 'image/jpeg', base64: JPEG.toString('base64') },
+    ]);
+    const multiDropFeedback = await waitUntil(
+      async () => (await uploadText(page)).includes('Choose just one JPG at a time.'),
+      4000
+    );
+    await dispatchReelDrop(page, [
+      { name: 'bad.png', mimeType: 'image/png', base64: PNG.toString('base64') },
+    ]);
+    const wrongDropFeedback = await waitUntil(
+      async () => (await uploadText(page)).includes('Choose a JPG file.'),
+      4000
+    );
+    const rejectedKeepIdle =
+      (await reelUpload(page).locator('img[src^="blob:"]').count()) === 0 &&
+      (await page.locator('#reelUploadAlt').count()) === 0 &&
+      (await waitUploadIdle(page));
+    const focusRingOk =
+      focusTreatment.outlineStyle === 'solid' && parseFloat(focusTreatment.outlineWidth) >= 1;
+    const ok =
+      iconDecorative &&
+      chooseFocused &&
+      focusRingOk &&
+      keyboardPreview &&
+      keyboardFilename &&
+      altVisible &&
+      keyboardCancelIdle &&
+      keyboardNoPreview &&
+      sameFileAgain &&
+      dropped &&
+      dropPreview &&
+      dropFilename &&
+      dropZeroPresign &&
+      multiDropFeedback &&
+      wrongDropFeedback &&
+      rejectedKeepIdle &&
+      state.presigns.length === presignsBefore &&
+      state.mediaPuts.length === mediaPutsBefore &&
+      state.saves.length === savesBefore;
+    return {
+      ok,
+      detail: `icon=${iconDecorative} focused=${chooseFocused} focus=${JSON.stringify(focusTreatment)} keyboard=${keyboardPreview}/${keyboardFilename}/${altVisible} cancel=${keyboardCancelIdle}/${keyboardNoPreview} sameFile=${sameFileAgain} drop=${dropped}/${dropPreview}/${dropFilename} dropNoPresign=${dropZeroPresign} multiDrop=${multiDropFeedback} wrongDrop=${wrongDropFeedback} rejectedIdle=${rejectedKeepIdle} noNet=${state.presigns.length === presignsBefore && state.mediaPuts.length === mediaPutsBefore && state.saves.length === savesBefore}`,
+    };
+  });
+
+  // Case: a failed Save retains the staged photo, its preview and framing;
+  // a successful retry publishes once; Discard restores the latest saved
+  // order and framing.
+  await runGalleryCase('upload-save-failure-retry-and-discard', async () => {
+    reset394Fixture();
+    const savedGalleryFraming = { x: 0.25, y: 0.4, zoom: 1.5 };
+    state.galleryPhotos = [GALLERY_PHOTO];
+    state.staffReel = {
+      rotationEnabled: false,
+      frames: [{ ...galleryReelFrame(GALLERY_PHOTO), framing: savedGalleryFraming }],
+    };
+    await reloadSettings(page);
+    await waitUntil(async () => (await rowOrder(page)).length === 1, 8000);
+    const savesBefore = state.saves.length;
+    const mediaPutsBefore = state.mediaPuts.length;
+    const staged = await stageReelPhoto(page, {
+      name: 'save-failure.jpg',
+      alt: 'Save failure portrait',
+    });
+    const bound = await waitUntil(
+      async () =>
+        (await rowOrder(page)).length === 2 &&
+        (await waitForBodyText(page, 'New upload: not published until Save')) &&
+        (await waitUploadIdle(page)),
+      10000
+    );
+    const previewBeforeFraming = await page
+      .locator('[data-reel-row] img[src^="blob:"]')
+      .first()
+      .evaluate((img) => img.complete && img.naturalWidth > 0)
+      .catch(() => false);
+    await openFraming(page, 'Save failure portrait');
+    await dragCropper(page, 30, 20);
+    await setZoom(page, 1.5);
+    const uploadFraming = await readCanonical(page);
+    await page.getByRole('button', { name: 'Apply framing' }).click();
+    await page
+      .getByTestId('reel-framing-dialog')
+      .waitFor({ state: 'detached', timeout: 10000 })
+      .catch(() => undefined);
+    const orderBeforeFail = await rowOrder(page);
+    const publicBeforeFail = await fixtureJson('/api/v1/home-reel');
+    state.saveMode = 'fail';
+    const failedSaveClicked = await clickReelSave(page);
+    const failedAnswered = failedSaveClicked && (await waitForSavedCount(savesBefore + 1));
+    const failErrorSeen =
+      failedAnswered && (await waitForBodyText(page, 'Fixture forced pre-commit failure.'));
+    const publicAfterFail = await fixtureJson('/api/v1/home-reel');
+    const draftAfterFail = await rowOrder(page);
+    const stagedAltAfterFail = await page
+      .locator('#reelAlt-1')
+      .inputValue()
+      .catch(() => null);
+    const previewAfterFail = await page
+      .locator('[data-reel-row] img[src^="blob:"]')
+      .first()
+      .evaluate((img) => img.complete && img.naturalWidth > 0)
+      .catch(() => false);
+    await openFraming(page, 'Save failure portrait');
+    const framingAfterFail = await readCanonical(page);
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await page
+      .getByTestId('reel-framing-dialog')
+      .waitFor({ state: 'detached', timeout: 10000 })
+      .catch(() => undefined);
+    const framingRetainedAfterFail =
+      framingAfterFail.x === uploadFraming.x &&
+      framingAfterFail.y === uploadFraming.y &&
+      framingAfterFail.zoom === uploadFraming.zoom;
+    const failedSaveHeldDraft =
+      failErrorSeen &&
+      deepEq(draftAfterFail, orderBeforeFail) &&
+      stagedAltAfterFail === 'Save failure portrait' &&
+      previewAfterFail &&
+      framingRetainedAfterFail &&
+      deepEq(publicAfterFail, publicBeforeFail) &&
+      state.saves.length === savesBefore + 1 &&
+      state.saves[savesBefore]?.mode === 'fail';
+    state.saveMode = 'complete';
+    const retrySaveClicked = await clickReelSave(page);
+    const retryAnswered = retrySaveClicked && (await waitForSavedCount(savesBefore + 2));
+    await page.waitForTimeout(500);
+    const retrySave = state.saves[savesBefore + 1];
+    const retryBody = retrySave?.body;
+    const uploadedFrame = retryBody?.frames?.find((frame) => frame.source === 'reel-upload');
+    const retryPublishedOnce =
+      retryAnswered &&
+      retrySave?.mode === 'complete' &&
+      retryBody?.frames?.length === 2 &&
+      uploadedFrame?.alt === 'Save failure portrait' &&
+      deepEq(uploadedFrame?.framing, framingOf(uploadFraming));
+    const publicAfterRetry = await fixtureJson('/api/v1/home-reel');
+    const publicRetryOk =
+      publicAfterRetry.frames?.length === 2 &&
+      publicAfterRetry.frames[0].title === GALLERY_PHOTO.title &&
+      publicAfterRetry.frames[1].title === 'Save failure portrait';
+    const savedOrder = await rowOrder(page);
+    const savedStatus = (await sectionStatus(page, 'homepage-reel')) === 'Saved';
+    const mediaPutsAfterSaves = state.mediaPuts.length;
+    const allUrlsRevokedAfterSave = await waitUntil(async () => {
+      const tracking = await blobTracking(page);
+      return tracking.created.length >= 2 && blobOutstanding(tracking).length === 0;
+    }, 4000);
+    // Dirty order/framing, then Discard restores the latest saved read.
+    await page.getByRole('button', { name: 'Move Save failure portrait up' }).click();
+    await openFraming(page, 'Gallery portrait');
+    await setZoom(page, 2);
+    await page.getByRole('button', { name: 'Apply framing' }).click();
+    await page
+      .getByTestId('reel-framing-dialog')
+      .waitFor({ state: 'detached', timeout: 10000 })
+      .catch(() => undefined);
+    const dirtyBeforeDiscard = (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes';
+    const savesBeforeDiscard = state.saves.length;
+    const discarded = await discardWithConfirm(page, 'homepage-reel');
+    await page.waitForTimeout(500);
+    const restoredOrder = await rowOrder(page);
+    let restoredUploadFraming = null;
+    let restoredGalleryFraming = null;
+    try {
+      await openFraming(page, 'Save failure portrait');
+      restoredUploadFraming = await readCanonical(page);
+      await page.getByRole('button', { name: 'Cancel' }).click();
+      await page
+        .getByTestId('reel-framing-dialog')
+        .waitFor({ state: 'detached', timeout: 10000 })
+        .catch(() => undefined);
+      await openFraming(page, 'Gallery portrait');
+      restoredGalleryFraming = await readCanonical(page);
+      await page.getByRole('button', { name: 'Cancel' }).click();
+      await page
+        .getByTestId('reel-framing-dialog')
+        .waitFor({ state: 'detached', timeout: 10000 })
+        .catch(() => undefined);
+    } catch {
+      restoredUploadFraming = null;
+      restoredGalleryFraming = null;
+    }
+    const discardRestored =
+      discarded &&
+      (await sectionStatus(page, 'homepage-reel')) === 'Saved' &&
+      deepEq(restoredOrder, savedOrder) &&
+      restoredUploadFraming !== null &&
+      restoredUploadFraming.x === uploadFraming.x &&
+      restoredUploadFraming.y === uploadFraming.y &&
+      restoredUploadFraming.zoom === uploadFraming.zoom &&
+      deepEq(framingOf(restoredGalleryFraming ?? {}), savedGalleryFraming) &&
+      state.saves.length === savesBeforeDiscard;
+    const ok =
+      staged &&
+      bound &&
+      previewBeforeFraming &&
+      failedSaveHeldDraft &&
+      retryPublishedOnce &&
+      publicRetryOk &&
+      savedStatus &&
+      allUrlsRevokedAfterSave &&
+      mediaPutsAfterSaves === mediaPutsBefore + 1 &&
+      dirtyBeforeDiscard &&
+      discardRestored;
+    return {
+      ok,
+      detail: `staged=${staged}/${bound} preview=${previewBeforeFraming} failDraft=${failedSaveHeldDraft} retryOnce=${retryPublishedOnce} publicRetry=${publicRetryOk} saved=${savedStatus} saveCleanup=${allUrlsRevokedAfterSave} puts=${mediaPutsAfterSaves - mediaPutsBefore} dirty=${dirtyBeforeDiscard} discard=${discardRestored} restoredOrder=${JSON.stringify(restoredOrder)} savedOrder=${JSON.stringify(savedOrder)} restoredUpload=${JSON.stringify(restoredUploadFraming)} expected=${JSON.stringify(uploadFraming)} restoredGallery=${JSON.stringify(restoredGalleryFraming)} framing=${JSON.stringify(framingAfterFail)}`,
+    };
+  });
+
+  // Case: Keep editing preserves an active transfer; confirmed Discard
+  // aborts/restores the latest saved order and framing, clears previews,
+  // errors and temporary framing memory, and revokes all local URLs.
+  await runGalleryCase('upload-keep-editing-and-discard-cleanup', async () => {
+    reset394Fixture();
+    state.galleryPhotos = [GALLERY_PHOTO, GALLERY_PHOTO_2];
+    state.staffReel = {
+      rotationEnabled: false,
+      frames: [galleryReelFrame(GALLERY_PHOTO)],
+    };
+    await reloadSettings(page);
+    await waitUntil(async () => (await rowOrder(page)).length === 1, 8000);
+    const savesBefore = state.saves.length;
+    const reelPutsBefore = state.reelPuts;
+    const sitePutsBefore = state.siteSettingsPuts.length;
+    state.mediaPutGate = mediaPutGate();
+    const mediaPutsBefore = state.mediaPuts.length;
+    await chooseReelFile(page, {
+      name: 'keep-editing.jpg',
+      mimeType: 'image/jpeg',
+      buffer: JPEG,
+    });
+    await waitReelPreview(page);
+    await fillReelAlt(page, 'Keep editing portrait');
+    await clickReelAdd(page);
+    const putStarted = await waitUntil(() => state.mediaPuts.length > mediaPutsBefore, 6000);
+    const activeTransfer =
+      (await reelUpload(page).getByRole('button', { name: 'Cancel', exact: true }).count()) === 1 &&
+      (await waitReelPreview(page));
+    const dialogOpened = await openDiscardDialog(page, 'homepage-reel');
+    const keepEditing = await page
+      .getByRole('button', { name: 'Keep editing', exact: true })
+      .click()
+      .then(() => true)
+      .catch(() => false);
+    await page
+      .getByRole('alertdialog')
+      .waitFor({ state: 'detached', timeout: 10000 })
+      .catch(() => undefined);
+    const transferHeld =
+      (await reelUpload(page).getByRole('button', { name: 'Cancel', exact: true }).count()) === 1 &&
+      (await waitReelPreview(page)) &&
+      (await page
+        .locator('#reelUploadAlt')
+        .inputValue()
+        .catch(() => null)) === 'Keep editing portrait' &&
+      state.mediaPuts.length === mediaPutsBefore + 1;
+    state.mediaPutGate.release();
+    state.mediaPutGate = null;
+    const keepBound = await waitUntil(
+      async () =>
+        (await rowOrder(page)).length === 2 &&
+        (await waitForBodyText(page, 'New upload: not published until Save')) &&
+        (await waitUploadIdle(page)),
+      10000
+    );
+    const keepAlt = await page
+      .locator('#reelAlt-1')
+      .inputValue()
+      .catch(() => null);
+    const keepNoSave = state.saves.length === savesBefore && state.reelPuts === reelPutsBefore;
+
+    // Pick Gallery photo 2, stage framing, remove it (temporary framing
+    // memory), then start a failing upload so preview + error are active.
+    await page
+      .getByRole('button', { name: 'Gallery portrait two, Portraits, Add to reel', exact: true })
+      .click();
+    await waitUntil(async () => (await rowOrder(page)).length === 3, 5000);
+    await openFraming(page, 'Gallery portrait two');
+    await setZoom(page, 1.5);
+    const gallery2Framing = await readCanonical(page);
+    await page.getByRole('button', { name: 'Apply framing' }).click();
+    await page
+      .getByTestId('reel-framing-dialog')
+      .waitFor({ state: 'detached', timeout: 10000 })
+      .catch(() => undefined);
+    await page
+      .getByRole('button', { name: 'Remove Gallery portrait two from the reel', exact: true })
+      .click();
+    await waitUntil(async () => (await rowOrder(page)).length === 2, 5000);
+    await chooseReelFile(page, {
+      name: 'discard-me.jpg',
+      mimeType: 'image/jpeg',
+      buffer: JPEG,
+    });
+    await waitReelPreview(page);
+    await fillReelAlt(page, 'Discard me');
+    state.mediaPutStatus = 500;
+    await clickReelAdd(page);
+    const failureShown = await waitUntil(
+      async () => (await uploadText(page)).includes('Upload failed: 500'),
+      8000
+    );
+    const errorStateActive =
+      failureShown &&
+      (await waitReelPreview(page)) &&
+      (await page.getByText('Retry or cancel the upload before you save.').count()) > 0 &&
+      (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes';
+    const savesBeforeDiscard = state.saves.length;
+    const reelPutsBeforeDiscard = state.reelPuts;
+    const sitePutsBeforeDiscard = state.siteSettingsPuts.length;
+    const discarded = await discardWithConfirm(page, 'homepage-reel');
+    await page.waitForTimeout(700);
+    const restoredOrder = await rowOrder(page);
+    const clearedAfterDiscard =
+      (await sectionStatus(page, 'homepage-reel')) === 'Saved' &&
+      deepEq(restoredOrder, [`gallery:${GALLERY_PHOTO_ID}`]) &&
+      (await waitUploadIdle(page)) &&
+      (await reelUpload(page).locator('img[src^="blob:"]').count()) === 0 &&
+      (await page.locator('#reelUploadAlt').count()) === 0 &&
+      (await page.getByText('Discard me').count()) === 0 &&
+      (await page.getByText('Upload failed: 500').count()) === 0;
+    const allUrlsRevokedAfterDiscard = await waitUntil(async () => {
+      const tracking = await blobTracking(page);
+      return tracking.created.length >= 3 && blobOutstanding(tracking).length === 0;
+    }, 4000);
+    const discardNoWrites =
+      discarded &&
+      state.saves.length === savesBeforeDiscard &&
+      state.reelPuts === reelPutsBeforeDiscard &&
+      state.siteSettingsPuts.length === sitePutsBeforeDiscard;
+    // Temporary framing memory is cleared: re-adding photo 2 starts default.
+    await page
+      .getByRole('button', { name: 'Gallery portrait two, Portraits, Add to reel', exact: true })
+      .click();
+    await waitUntil(async () => (await rowOrder(page)).length === 2, 5000);
+    let reAddedFraming = null;
+    try {
+      await openFraming(page, 'Gallery portrait two');
+      reAddedFraming = await readCanonical(page);
+      await page.getByRole('button', { name: 'Cancel' }).click();
+      await page
+        .getByTestId('reel-framing-dialog')
+        .waitFor({ state: 'detached', timeout: 10000 })
+        .catch(() => undefined);
+    } catch {
+      reAddedFraming = null;
+    }
+    const memoryCleared =
+      reAddedFraming !== null &&
+      reAddedFraming.x === null &&
+      reAddedFraming.y === null &&
+      reAddedFraming.zoom === 1 &&
+      !deepEq(reAddedFraming, gallery2Framing);
+    state.mediaPutStatus = 200;
+    const ok =
+      putStarted &&
+      activeTransfer &&
+      dialogOpened &&
+      keepEditing &&
+      transferHeld &&
+      keepBound &&
+      keepAlt === 'Keep editing portrait' &&
+      keepNoSave &&
+      errorStateActive &&
+      clearedAfterDiscard &&
+      allUrlsRevokedAfterDiscard &&
+      discardNoWrites &&
+      memoryCleared &&
+      state.siteSettingsPuts.length === sitePutsBefore;
+    return {
+      ok,
+      detail: `put=${putStarted} active=${activeTransfer} dialog=${dialogOpened} keep=${keepEditing}/${transferHeld} bound=${keepBound} alt="${keepAlt}" noSave=${keepNoSave} error=${errorStateActive} cleared=${clearedAfterDiscard} revoked=${allUrlsRevokedAfterDiscard} noWrites=${discardNoWrites} memoryCleared=${memoryCleared} reAdded=${JSON.stringify(reAddedFraming)} old=${JSON.stringify(gallery2Framing)}`,
+    };
+  });
 
   await context.close();
   check(

@@ -48,6 +48,7 @@ import { useEffect, useRef, useState } from 'react';
 import { QUERY_ERROR_LINE, QueryErrorState } from '#/components/cms/shared';
 import { ReelGalleryPicker } from '#/components/settings/ReelGalleryPicker';
 import { FramedReelImage, ReelFramingDialog } from '#/components/settings/ReelFramingDialog';
+import { ReelUpload } from '#/components/settings/ReelUpload';
 import { SectionActions } from '#/components/settings/SectionActions';
 import { presignAdminCoverUpload, saveAdminHomeReel } from '#/lib/admin.functions';
 import { adminGalleryQueries, adminHomeReelQuery } from '#/lib/cms-queries';
@@ -68,6 +69,7 @@ import {
   homeReelFrameRowId,
   isHomeReelDraftDirty,
   openReelFramingSession,
+  pendingReelReservationCount,
   type PendingReelUpload,
   planHomeReelReseedWithFramingSession,
   type ReelFramingSession,
@@ -86,6 +88,7 @@ import {
   setReelRotationEnabled,
   takeDeferredReseed,
 } from '#/lib/home-reel-state';
+import { type ReelUploadPhase, reelFileError, reelUploadControls } from '#/lib/reel-upload';
 import {
   fieldErrorsFromDetails,
   SITE_TAB_CARD_CLASSES,
@@ -275,6 +278,9 @@ export function HomeReelCard() {
   const draftRef = useRef(draft);
   const prevSavedRef = useRef<HomeReelDraft | null>(null);
   const deferredSavedRef = useRef<HomeReelDraft | null>(null);
+  // Declared before the render-phase reseed plan below so a live preview or
+  // transfer defers background refetches just like a pending upload.
+  const uploadPhaseRef = useRef<ReelUploadPhase>('idle');
   const applyDraft = (next: HomeReelDraft) => {
     draftRef.current = next;
     setDraft(next);
@@ -302,7 +308,10 @@ export function HomeReelCard() {
         saved: savedDraft,
         prevSaved,
         draft,
-        pendingCount: pendingUploadsRef.current.length,
+        pendingCount:
+          uploadPhaseRef.current !== 'idle' || pendingUploadsRef.current.length > 0
+            ? Math.max(1, pendingUploadsRef.current.length)
+            : 0,
         session: framingRowId ? framingSessionRef.current : null,
       });
       if (plan === 'reseed') {
@@ -330,11 +339,26 @@ export function HomeReelCard() {
   // staging key, never the preview). Neither rides the Save payload
   // beyond the frame it becomes.
   const [uploadAlt, setUploadAlt] = useState('');
+  const uploadAltRef = useRef('');
+  // #394 Task 4: the card owns the chosen file, its local URL, alt and the
+  // upload generation. Previews/failures reserve no slot; only the live
+  // transfer phase counts one.
+  const [uploadPhase, setUploadPhase] = useState<ReelUploadPhase>('idle');
+  const setUploadPhaseSync = (next: ReelUploadPhase) => {
+    uploadPhaseRef.current = next;
+    setUploadPhase(next);
+  };
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const selectedFileRef = useRef<File | null>(null);
+  const [uploadPreviewUrl, setUploadPreviewUrl] = useState<string | null>(null);
+  const uploadPreviewUrlRef = useRef<string | null>(null);
+  const [uploadFeedback, setUploadFeedback] = useState<string | null>(null);
+  const [uploadFeedbackIsError, setUploadFeedbackIsError] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<CoverUploadStatus | null>(null);
   const [boundPreviews, setBoundPreviews] = useState<Record<string, string>>({});
   const boundPreviewsRef = useRef<Record<string, string>>({});
   const [cleanupWarning, setCleanupWarning] = useState(false);
   const [stagingError, setStagingError] = useState<string | null>(null);
-  const uploadFileRef = useRef<HTMLInputElement | null>(null);
 
   const revokeAllBoundPreviews = () => {
     for (const url of Object.values(boundPreviewsRef.current)) {
@@ -353,11 +377,58 @@ export function HomeReelCard() {
       setBoundPreviews(next);
     }
   };
+  const revokeSelectionPreview = () => {
+    if (uploadPreviewUrlRef.current) {
+      URL.revokeObjectURL(uploadPreviewUrlRef.current);
+      uploadPreviewUrlRef.current = null;
+    }
+    setUploadPreviewUrl(null);
+  };
+  const resetUploadSelection = () => {
+    revokeSelectionPreview();
+    selectedFileRef.current = null;
+    setSelectedFile(null);
+    uploadAltRef.current = '';
+    setUploadAlt('');
+    setUploadStatus(null);
+    setUploadFeedback(null);
+    setUploadFeedbackIsError(false);
+  };
+  const abortUploads = () => {
+    // Invalidate generations BEFORE aborting so late callbacks can never
+    // bind, resurrect or leak a preview.
+    uploadGenerationsRef.current.clear();
+    for (const controller of uploadControllersRef.current.values()) {
+      controller.abort();
+    }
+    uploadControllersRef.current.clear();
+  };
+  const revokePendingPreviews = () => {
+    for (const pending of pendingUploadsRef.current) {
+      if (pending.previewUrl) {
+        URL.revokeObjectURL(pending.previewUrl);
+      }
+    }
+  };
+  const activeReservedSlots = () => pendingReelReservationCount(pendingUploadsRef.current);
   useEffect(() => {
     return () => {
       for (const url of Object.values(boundPreviewsRef.current)) {
         URL.revokeObjectURL(url);
       }
+      if (uploadPreviewUrlRef.current) {
+        URL.revokeObjectURL(uploadPreviewUrlRef.current);
+      }
+      for (const pending of pendingUploadsRef.current) {
+        if (pending.previewUrl) {
+          URL.revokeObjectURL(pending.previewUrl);
+        }
+      }
+      uploadGenerationsRef.current.clear();
+      for (const controller of uploadControllersRef.current.values()) {
+        controller.abort();
+      }
+      uploadControllersRef.current.clear();
     };
   }, []);
   useEffect(() => {
@@ -376,14 +447,14 @@ export function HomeReelCard() {
   useEffect(() => {
     // An open framing session owns the draft until it closes: never replay a
     // deferred refetch under it (that would discard its opening value).
-    if (framingRowId || pendingUploads.length > 0 || !savedDraft) {
+    if (framingRowId || pendingUploads.length > 0 || uploadPhase !== 'idle' || !savedDraft) {
       return;
     }
     const deferred = takeDeferredReseed({
       draft: draftRef.current,
       prevSaved: prevSavedRef.current,
       deferred: deferredSavedRef.current,
-      pendingCount: pendingUploadsRef.current.length,
+      pendingCount: pendingUploadsRef.current.length + (uploadPhaseRef.current === 'idle' ? 0 : 1),
       saved: savedDraft,
     });
     if (deferred) {
@@ -392,7 +463,7 @@ export function HomeReelCard() {
       advanceBaseline(deferred);
       rememberedFramingRef.current = clearReelFramingMemory();
     }
-  }, [pendingUploads, draft, savedDraft, framingRowId]);
+  }, [pendingUploads, draft, savedDraft, framingRowId, uploadPhase]);
 
   // An open framing session is bound to its row identity: if that row is
   // genuinely gone from the draft, clear the target instead of reopening on
@@ -471,9 +542,12 @@ export function HomeReelCard() {
         setIsSeeded(true);
         setFieldErrors({});
         setStagingError(null);
+        abortUploads();
+        revokePendingPreviews();
         applyPending([]);
         setRemovedRows([]);
-        setUploadAlt('');
+        resetUploadSelection();
+        setUploadPhaseSync('idle');
         revokeAllBoundPreviews();
       } else {
         // Failure preserves the draft and the committed snapshot alike.
@@ -572,14 +646,18 @@ export function HomeReelCard() {
 
   // #394: dirty compares against the edit baseline, never the newest
   // successful read (a deferred read must not turn a dirty draft clean or
-  // make Save compare framing against the wrong snapshot). Unfinished
-  // upload rows also count as work Discard must be able to cancel.
+  // make Save compare framing against the wrong snapshot). A live preview,
+  // transfer or retryable failure is unfinished work Discard must cancel.
   const baselineDraft = prevSaved ?? savedDraft;
-  const dirty = isHomeReelDraftDirty(draft, baselineDraft) || pendingUploads.length > 0;
   const saving = save.isPending;
-  // Pending uploads reserve a slot: the shared five-slot count covers
-  // publishable frames plus in-flight uploads alike.
-  const slotsUsed = draft.frames.length + pendingUploads.length;
+  const uploadControls = reelUploadControls(draft.frames.length, uploadPhase, uploadAlt, saving);
+  const dirty =
+    isHomeReelDraftDirty(draft, baselineDraft) ||
+    pendingUploads.length > 0 ||
+    uploadPhase !== 'idle';
+  // #394 upload capacity: every draft frame counts, plus one ONLY while a
+  // transfer is live; previews and failed rows reserve nothing.
+  const slotsUsed = uploadControls.slotsUsed;
   const leadRowId = firstEligibleReelPick(draft, eligibilityPhotos);
   const leadDraftFrame = leadRowId
     ? draft.frames.find((f) => homeReelFrameRowId(f) === leadRowId)
@@ -604,6 +682,30 @@ export function HomeReelCard() {
   const hasBlankAlt = draft.frames.some((f) => f.source !== 'gallery' && !f.alt.trim());
   const atCap = slotsUsed >= MAX_FRAMES;
   const draftPosition = reelGalleryPositions(draft.frames);
+  const uploadProgress =
+    uploadPhase === 'transferring'
+      ? uploadStatus?.phase === 'uploading' && uploadStatus.total > 0
+        ? Math.round((uploadStatus.sent / uploadStatus.total) * 100)
+        : 0
+      : null;
+  let uploadFeedbackText: string | null = uploadFeedback;
+  let uploadFeedbackError = uploadFeedbackIsError;
+  if (!uploadFeedbackText) {
+    if (uploadPhase === 'failed') {
+      const message = uploadStatus?.phase === 'failed' ? uploadStatus.message : '';
+      uploadFeedbackText = `${message ? `${message} ` : 'Upload failed. '}Retry or cancel the upload before you save.`;
+      uploadFeedbackError = true;
+    } else if (uploadPhase === 'preview') {
+      uploadFeedbackText =
+        draft.frames.length >= MAX_FRAMES
+          ? 'Remove a reel photo to add this JPG, or cancel the preview to save.'
+          : 'Add the photo or cancel the preview before you save.';
+      uploadFeedbackError = false;
+    } else if (uploadPhase === 'transferring') {
+      uploadFeedbackText = `Uploading… ${uploadProgress ?? 0}%. Wait for it to finish or cancel before you save.`;
+      uploadFeedbackError = false;
+    }
+  }
 
   const leadMode = leadRowId ? reelFramingMode(draft, eligibilityPhotos, leadRowId) : 'static';
   const leadGalleryId = leadDraftFrame?.source === 'gallery' ? leadDraftFrame.galleryPhotoId : null;
@@ -686,7 +788,8 @@ export function HomeReelCard() {
     setStagingError(null);
   };
 
-  const canSave = !hasBlocker && !hasBlankAlt && pendingUploads.length === 0;
+  const canSave =
+    !hasBlocker && !hasBlankAlt && !uploadControls.blocksSave && pendingUploads.length === 0;
 
   const handleSave = () => {
     // A double click can beat the disabled render: the synchronous guard
@@ -704,21 +807,14 @@ export function HomeReelCard() {
     // Invalidate every upload generation BEFORE aborting, so a late bound
     // or failed callback can neither resurrect the discarded row nor leak
     // its local preview (handlePendingStatus revokes a late bound URL).
-    uploadGenerationsRef.current.clear();
-    for (const controller of uploadControllersRef.current.values()) {
-      controller.abort();
-    }
-    uploadControllersRef.current.clear();
-    for (const pending of pendingUploadsRef.current) {
-      if (pending.previewUrl) {
-        URL.revokeObjectURL(pending.previewUrl);
-      }
-    }
+    abortUploads();
+    revokePendingPreviews();
     revokeAllBoundPreviews();
     applyPending([]);
     setRemovedRows([]);
     rememberedFramingRef.current = clearReelFramingMemory();
-    setUploadAlt('');
+    resetUploadSelection();
+    setUploadPhaseSync('idle');
     setCleanupWarning(false);
     setStagingError(null);
     setFieldErrors({});
@@ -822,14 +918,14 @@ export function HomeReelCard() {
       }
       return;
     }
-    if (current.frames.length + pendingUploadsRef.current.length >= MAX_FRAMES) {
+    if (current.frames.length + activeReservedSlots() >= MAX_FRAMES) {
       return;
     }
     rememberPickedPhoto(photo);
     const remembered = rememberedReelFraming(rememberedFramingRef.current, `gallery:${photo.id}`);
     updateDraft((draft) => {
       if (
-        draft.frames.length + pendingUploadsRef.current.length >= MAX_FRAMES ||
+        draft.frames.length + activeReservedSlots() >= MAX_FRAMES ||
         draft.frames.some(
           (frame) => frame.source === 'gallery' && frame.galleryPhotoId === photo.id
         )
@@ -872,7 +968,7 @@ export function HomeReelCard() {
     // One transition on the current (ref) draft; the fallback index is
     // the DRAFT index at removal (wave 2 Important 2). At cap the entry
     // is kept so Undo remains available once a slot frees.
-    if (draftRef.current.frames.length + pendingUploadsRef.current.length >= MAX_FRAMES) {
+    if (draftRef.current.frames.length + activeReservedSlots() >= MAX_FRAMES) {
       return;
     }
     const next = reinstateRemovedReelFrame(draftRef.current, {
@@ -890,7 +986,8 @@ export function HomeReelCard() {
     setCleanupWarning(false);
   };
 
-  // --- The upload loop (#382): presign → XHR PUT → bound draft frame ---
+  // --- The upload loop (#382, preview-gated #394): local preview → Add →
+  // presign → XHR PUT → bound draft frame ---
   // The staged row is NOT published by the upload; it rides the next Save
   // (the only publication point) as a reel-upload frame.
 
@@ -942,8 +1039,33 @@ export function HomeReelCard() {
         boundPreviewsRef.current = bound.state.previews;
         setBoundPreviews(bound.state.previews);
         applyDraft(bound.state.draft);
+        applyPending(bound.state.pending);
+        // The bound frame now owns its staged preview; the local selection
+        // preview and alt belong to the completed transfer.
+        resetUploadSelection();
+        setUploadPhaseSync('idle');
+      } else {
+        // Defensive overflow: keep the local preview + alt retryable, drop
+        // the bound URL so it cannot leak, and release the reservation.
+        URL.revokeObjectURL(next.previewUrl);
+        applyPending(
+          bound.state.pending.map((pending) => ({
+            id: pending.id,
+            alt: pending.alt,
+            status: pending.status,
+          }))
+        );
+        const failure = bound.state.pending.find((pending) => pending.id === id)?.status;
+        setUploadStatus(
+          failure && failure.phase === 'failed'
+            ? failure
+            : {
+                phase: 'failed',
+                message: 'Reel is full: remove a frame, then remove this upload and try again.',
+              }
+        );
+        setUploadPhaseSync('failed');
       }
-      applyPending(bound.state.pending);
       setFieldErrors({});
       return;
     }
@@ -956,32 +1078,93 @@ export function HomeReelCard() {
         pending.id === id ? { ...pending, status: next } : pending
       )
     );
+    setUploadStatus(next);
+    if (next.phase === 'failed') {
+      setUploadPhaseSync('failed');
+    }
   };
 
-  const startReelUpload = async (file: File) => {
-    const alt = uploadAlt.trim();
-    if (!alt || draftRef.current.frames.length + pendingUploadsRef.current.length >= MAX_FRAMES) {
+  // The single-file drop/chooser check runs before any preview or presign;
+  // an invalid selection leaves the current preview/alt untouched and shows
+  // plain feedback. An empty chooser cancellation is a no-op.
+  const handleFiles = (files: readonly File[]) => {
+    if (
+      files.length === 0 ||
+      uploadPhaseRef.current === 'transferring' ||
+      save.isPending ||
+      saveRequestedRef.current
+    ) {
       return;
     }
+    const error = reelFileError(files);
+    if (error) {
+      setUploadFeedback(error);
+      setUploadFeedbackIsError(true);
+      return;
+    }
+    const file = files[0] as File;
+    // Replacement invalidates any stale generation/pending row first.
+    abortUploads();
+    revokePendingPreviews();
+    applyPending([]);
+    resetUploadSelection();
+    const previewUrl = URL.createObjectURL(file);
+    uploadPreviewUrlRef.current = previewUrl;
+    setUploadPreviewUrl(previewUrl);
+    selectedFileRef.current = file;
+    setSelectedFile(file);
+    setUploadPhaseSync('preview');
+  };
+
+  const handleAltChange = (alt: string) => {
+    uploadAltRef.current = alt;
+    setUploadAlt(alt);
+  };
+
+  const handleAdd = () => {
+    if (uploadPhaseRef.current === 'transferring' || uploadControllersRef.current.size > 0) {
+      return;
+    }
+    if (uploadPhaseRef.current !== 'preview' && uploadPhaseRef.current !== 'failed') {
+      return;
+    }
+    const controls = reelUploadControls(
+      draftRef.current.frames.length,
+      uploadPhaseRef.current,
+      uploadAltRef.current,
+      save.isPending || saveRequestedRef.current
+    );
+    const alt = uploadAltRef.current.trim();
+    if (
+      !controls.canAdd ||
+      !alt ||
+      !selectedFileRef.current ||
+      draftRef.current.frames.length + activeReservedSlots() >= MAX_FRAMES
+    ) {
+      return;
+    }
+    // Retry replaces the failed row; never keep stale pending preview state.
+    revokePendingPreviews();
+    const file = selectedFileRef.current;
     const id = crypto.randomUUID();
     const generation = ++uploadGenerationSeqRef.current;
     const controller = new AbortController();
     uploadGenerationsRef.current.set(id, generation);
     uploadControllersRef.current.set(id, controller);
-    applyPending([...pendingUploadsRef.current, { id, alt, status: { phase: 'presigning' } }]);
-    setUploadAlt('');
-    try {
-      await uploadCover(
-        file,
-        presignReelUpload,
-        (status) => handlePendingStatus(id, generation, alt, status),
-        'home-reel-photo',
-        controller.signal
-      );
-    } catch {
-      // The failed status already landed on the pending row (with a
-      // remove/abandon control); nothing further to surface here.
-    }
+    applyPending([{ id, alt, status: { phase: 'presigning' } }]);
+    setUploadStatus({ phase: 'presigning' });
+    setUploadFeedback(null);
+    setUploadFeedbackIsError(false);
+    setUploadPhaseSync('transferring');
+    void uploadCover(
+      file,
+      presignReelUpload,
+      (status) => handlePendingStatus(id, generation, alt, status),
+      'home-reel-photo',
+      controller.signal
+    ).catch(() => {
+      // The failed status already landed on the pending row/selection.
+    });
   };
 
   // Abandon any pending upload: in-flight (aborts the XHR), failed, or
@@ -996,6 +1179,23 @@ export function HomeReelCard() {
       URL.revokeObjectURL(pending.previewUrl);
     }
     applyPending(pendingUploadsRef.current.filter((p) => p.id !== id));
+  };
+
+  const handleCancelUpload = () => {
+    if (uploadPhaseRef.current === 'idle') {
+      return;
+    }
+    for (const pending of [...pendingUploadsRef.current]) {
+      removePendingUpload(pending.id);
+    }
+    uploadGenerationsRef.current.clear();
+    for (const controller of uploadControllersRef.current.values()) {
+      controller.abort();
+    }
+    uploadControllersRef.current.clear();
+    applyPending([]);
+    resetUploadSelection();
+    setUploadPhaseSync('idle');
   };
 
   const onDragEnd = (event: DragEndEvent) => {
@@ -1141,7 +1341,7 @@ export function HomeReelCard() {
               </p>
             </div>
 
-            {draft.frames.length === 0 && pendingUploads.length === 0 ? (
+            {draft.frames.length === 0 ? (
               <p className='mt-3 text-[13px] text-muted-foreground'>
                 No frames yet. Choose public Gallery photos or upload one below; until then the
                 built-in photo leads.
@@ -1274,7 +1474,7 @@ export function HomeReelCard() {
                                 size='sm'
                                 type='button'
                                 data-focus-target='framing'
-                                disabled={saving || pendingUploads.length > 0 || !src}
+                                disabled={saving || uploadPhase === 'transferring' || !src}
                                 aria-label={`Adjust framing for ${title}`}
                                 onClick={() => openFraming(rowId)}
                               >
@@ -1324,66 +1524,6 @@ export function HomeReelCard() {
                             </Button>
                           </div>
                         </SortableReelRow>
-                      );
-                    })}
-                    {pendingUploads.map((pending) => {
-                      const status = pending.status;
-                      const statusLine =
-                        status.phase === 'presigning'
-                          ? 'Starting upload…'
-                          : status.phase === 'uploading'
-                            ? `Uploading… ${status.total > 0 ? Math.round((status.sent / status.total) * 100) : 0}%`
-                            : status.phase === 'failed'
-                              ? status.message
-                              : 'Preparing…';
-                      return (
-                        <div
-                          key={pending.id}
-                          className='flex min-w-0 items-start gap-1.5 px-1.5 py-2'
-                        >
-                          <span className='mt-0.5 w-5 shrink-0' aria-hidden='true' />
-                          <span className='grid aspect-[4/3] w-16 shrink-0 place-items-center overflow-hidden rounded-[8px] bg-muted text-muted-foreground ring-1 ring-foreground/10'>
-                            {pending.previewUrl ? (
-                              <img
-                                src={pending.previewUrl}
-                                alt=''
-                                className='size-full object-cover'
-                              />
-                            ) : (
-                              <ImageIcon className='size-5' aria-hidden='true' />
-                            )}
-                          </span>
-                          <div className='min-w-0 flex-1'>
-                            <div className='flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'>
-                              <span className='min-w-0 truncate font-medium text-[13px]'>
-                                {pending.alt}
-                              </span>
-                              <Badge variant='secondary'>Uploading</Badge>
-                            </div>
-                            <p
-                              className={`truncate text-[11px] ${
-                                status.phase === 'failed'
-                                  ? 'text-destructive'
-                                  : 'text-muted-foreground'
-                              }`}
-                              role={status.phase === 'failed' ? 'alert' : undefined}
-                            >
-                              {statusLine}
-                            </p>
-                          </div>
-                          <div className='flex shrink-0 items-center gap-0.5'>
-                            <Button
-                              variant='ghost'
-                              size='icon-sm'
-                              type='button'
-                              disabled={saving}
-                              aria-label={`Remove upload ${pending.alt}`}
-                              onClick={() => removePendingUpload(pending.id)}
-                            >
-                              <X aria-hidden='true' />
-                            </Button>
-                          </div>
-                        </div>
                       );
                     })}
                   </div>
@@ -1437,62 +1577,21 @@ export function HomeReelCard() {
           ) : null}
 
           <div className='mt-[18px] min-w-0 border-border border-t pt-4'>
-            <div className='flex min-w-0 flex-col items-start gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3'>
-              <h3 className='font-semibold text-[13px]'>Upload to Reel</h3>
-              <p className='min-w-0 text-muted-foreground text-xs'>
-                {atCap
-                  ? 'Reel is full (5 of 5)'
-                  : `${MAX_FRAMES - slotsUsed} slot${MAX_FRAMES - slotsUsed === 1 ? '' : 's'} available`}
-              </p>
-            </div>
-            <p className='mt-1.5 max-w-xl text-[13px] text-muted-foreground'>
-              Upload a photo that lives only in the reel (it never joins the Gallery). Alt
-              description is required, and nothing publishes until you Save.
-            </p>
-            <div className='mt-3 flex min-w-0 flex-wrap items-end gap-3'>
-              <div className='min-w-0'>
-                <Label htmlFor='reelUploadAlt' className='text-[13px]'>
-                  Alt description
-                </Label>
-                <Input
-                  id='reelUploadAlt'
-                  value={uploadAlt}
-                  disabled={saving}
-                  placeholder='Describe this photo'
-                  className='mt-1 w-64 max-w-full'
-                  onChange={(event) => setUploadAlt(event.target.value)}
-                />
-              </div>
-              <Button
-                type='button'
-                disabled={saving || atCap || uploadAlt.trim() === ''}
-                onClick={() => uploadFileRef.current?.click()}
-              >
-                Upload to Reel
-              </Button>
-              <input
-                ref={uploadFileRef}
-                type='file'
-                accept='image/jpeg'
-                className='sr-only'
-                aria-label='Choose a photo to upload to the reel'
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  event.target.value = '';
-                  if (file) {
-                    void startReelUpload(file);
-                  }
-                }}
-              />
-            </div>
-            {uploadAlt.trim() === '' ? (
-              <p className='mt-2 text-xs text-muted-foreground'>
-                Alt description is required before uploading.
-              </p>
-            ) : null}
-            {atCap ? (
-              <p className='mt-2 text-xs text-muted-foreground'>Remove a frame to free a slot.</p>
-            ) : null}
+            <ReelUpload
+              phase={uploadPhase}
+              previewUrl={uploadPreviewUrl}
+              fileName={selectedFile?.name ?? null}
+              alt={uploadAlt}
+              feedback={uploadFeedbackText}
+              feedbackIsError={uploadFeedbackError}
+              progress={uploadProgress}
+              saving={saving}
+              controls={uploadControls}
+              onFiles={handleFiles}
+              onAltChange={handleAltChange}
+              onAdd={handleAdd}
+              onCancel={handleCancelUpload}
+            />
           </div>
 
           {retryableSelectedIds.length > 0 ? (
@@ -1513,11 +1612,6 @@ export function HomeReelCard() {
             onToggle={toggleGalleryPhoto}
           />
 
-          {pendingUploads.length > 0 ? (
-            <p className='mt-3 text-xs text-muted-foreground'>
-              An upload is in progress; Save unlocks when it is ready or removed.
-            </p>
-          ) : null}
           {hasBlankAlt ? (
             <p role='alert' className='mt-3 text-destructive text-xs'>
               Alt description is required for every reel photo.

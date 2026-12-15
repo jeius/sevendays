@@ -2,6 +2,7 @@ import { adminHomeReelSchema, galleryPhotoSchema, type HomeReelFraming } from '@
 import { describe, expect, it } from 'vitest';
 // biome-ignore lint/performance/noNamespaceImport: the plan pins the `seam.*` handle (house light-entity-state pattern)
 import * as seam from './home-reel-state';
+import { reelUploadControls } from './reel-upload';
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const idA = uuid(1);
@@ -348,6 +349,54 @@ describe('wave 2: bind / undo capture / deferred reseed decisions', () => {
           ? f.frameId
           : f.stagingKey
     );
+
+  it('#394 upload reservation: a transfer reserves once and a bound frame replaces it', () => {
+    const four: seam.HomeReelDraft = {
+      rotationEnabled: false,
+      removedReelOnlyFrameIds: [],
+      frames: [galFrame(idA), galFrame(idB), galFrame(idC), galFrame(uuid(4))],
+    };
+    const pending: seam.PendingReelUpload = {
+      id: 'upload-1',
+      alt: 'New portrait',
+      status: { phase: 'uploading', sent: 1, total: 2 },
+    };
+    const transferring: seam.ReelEditorState = { draft: four, pending: [pending], previews: {} };
+    expect(
+      reelUploadControls(transferring.draft.frames.length, 'transferring', pending.alt, false)
+    ).toEqual({ slotsUsed: 5, canAdd: false, blocksSave: true });
+    expect(seam.pendingReelReservationCount(transferring.pending)).toBe(1);
+
+    const failed: seam.ReelEditorState = {
+      ...transferring,
+      pending: [{ ...pending, status: { phase: 'failed', message: 'Upload failed: 500' } }],
+    };
+    expect(reelUploadControls(failed.draft.frames.length, 'failed', pending.alt, false)).toEqual({
+      slotsUsed: 4,
+      canAdd: true,
+      blocksSave: true,
+    });
+    expect(seam.pendingReelReservationCount(failed.pending)).toBe(0);
+    expect(
+      reelUploadControls(transferring.draft.frames.length, 'transferring', pending.alt, false)
+        .slotsUsed
+    ).toBe(5);
+
+    const bound = seam.bindReelUpload(transferring, {
+      pendingId: 'upload-1',
+      stagingKey: STAGING,
+      alt: 'New portrait',
+      previewUrl: 'blob:bound-preview',
+    });
+    expect(bound.outcome).toBe('bound');
+    expect(bound.state.draft.frames).toHaveLength(5);
+    expect(bound.state.pending).toHaveLength(0);
+    expect(reelUploadControls(bound.state.draft.frames.length, 'idle', '', false)).toEqual({
+      slotsUsed: 5,
+      canAdd: false,
+      blocksSave: false,
+    });
+  });
 
   it('appendReelUploadFrame appends under cap and returns null at cap (never silently drops)', () => {
     const four: seam.HomeReelDraft = {

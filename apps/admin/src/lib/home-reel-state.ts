@@ -339,6 +339,18 @@ export type PendingReelUpload = {
   previewUrl?: string;
 };
 
+/**
+ * #394 upload reservation: only a live transfer (presigning/uploading)
+ * reserves one slot. A failed row is retryable UI state, not a reservation;
+ * the bound frame is appended to the draft as the pending row leaves, so a
+ * completed upload replaces its reservation rather than adding a sixth.
+ */
+export function pendingReelReservationCount(pending: readonly PendingReelUpload[]): number {
+  return pending.filter(
+    (entry) => entry.status.phase === 'presigning' || entry.status.phase === 'uploading'
+  ).length;
+}
+
 export type ReelEditorState = {
   draft: HomeReelDraft;
   pending: PendingReelUpload[];

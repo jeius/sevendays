@@ -1,0 +1,62 @@
+// #394 Task 4: the Home Reel upload preview law. Choosing a file is local
+// and free: it validates one JPG against the shared 10 MiB cap and shows a
+// preview without presigning or reserving a reel slot. Only Add starts the
+// transfer, which reserves exactly one slot until the bound frame replaces
+// it (or a failure releases it). The server-side media validation stays the
+// final authority; this is the courtesy check before any preview/presign.
+import { MEDIA_UPLOAD_CAP_BYTES } from '@sevendays/types';
+import { HOME_REEL_MAX_FRAMES } from './home-reel-state';
+
+export type ReelUploadPhase = 'idle' | 'preview' | 'transferring' | 'failed';
+
+/**
+ * Validate one chooser/drop selection before preview or presign.
+ * Returns null for one `image/jpeg` at or under the inclusive cap, and for
+ * an empty chooser cancellation (the caller treats empty as a no-op).
+ * Multiple files reject the whole selection, never silently taking one.
+ */
+export function reelFileError(files: readonly Pick<File, 'type' | 'size'>[]): string | null {
+  if (files.length === 0) {
+    return null;
+  }
+  if (files.length !== 1) {
+    return 'Choose just one JPG at a time.';
+  }
+  const file = files[0] as Pick<File, 'type' | 'size'>;
+  if (file.type !== 'image/jpeg') {
+    return 'Choose a JPG file.';
+  }
+  if (file.size > MEDIA_UPLOAD_CAP_BYTES) {
+    return 'This file is too large. Choose a JPG up to 10 MiB.';
+  }
+  return null;
+}
+
+export type ReelUploadControls = {
+  slotsUsed: number;
+  canAdd: boolean;
+  blocksSave: boolean;
+};
+
+/**
+ * The card's capacity and readiness law for the upload phase. Every draft
+ * frame counts, plus one ONLY while transferring: a preview or a retryable
+ * failure reserves nothing. A non-idle phase always blocks Save (and makes
+ * Discard available); Add requires preview/failed, a nonblank alt, available
+ * capacity and no Save in flight.
+ */
+export function reelUploadControls(
+  frameCount: number,
+  phase: ReelUploadPhase,
+  alt: string,
+  saving: boolean
+): ReelUploadControls {
+  const slotsUsed = frameCount + (phase === 'transferring' ? 1 : 0);
+  const blocksSave = phase !== 'idle';
+  const canAdd =
+    (phase === 'preview' || phase === 'failed') &&
+    alt.trim() !== '' &&
+    slotsUsed < HOME_REEL_MAX_FRAMES &&
+    !saving;
+  return { slotsUsed, canAdd, blocksSave };
+}
