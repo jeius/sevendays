@@ -46,8 +46,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronDown, ChevronUp, Crop, GripVertical, ImageIcon, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';
-import { PendingSpinner, QUERY_ERROR_LINE, QueryErrorState } from '#/components/cms/shared';
+import { QUERY_ERROR_LINE, QueryErrorState } from '#/components/cms/shared';
 import { FramedReelImage, ReelFramingDialog } from '#/components/settings/ReelFramingDialog';
+import { SectionActions } from '#/components/settings/SectionActions';
 import { presignAdminCoverUpload, saveAdminHomeReel } from '#/lib/admin.functions';
 import { adminGalleryQueries, adminHomeReelQuery } from '#/lib/cms-queries';
 import { type CoverUploadStatus, uploadCover } from '#/lib/cover-upload';
@@ -58,6 +59,7 @@ import {
   bindReelUpload,
   captureReelOnlyRemoval,
   clearReelFramingMemory,
+  discardReelEdits,
   draftFromReel,
   editReelFrameAlt,
   firstEligibleReelPick,
@@ -79,7 +81,6 @@ import {
   setReelRotationEnabled,
   takeDeferredReseed,
 } from '#/lib/home-reel-state';
-import { SAVING_LABEL } from '#/lib/save-contract';
 import {
   fieldErrorsFromDetails,
   SITE_TAB_CARD_CLASSES,
@@ -430,6 +431,7 @@ export function HomeReelCard() {
     }
   }, [draft]);
 
+  const saveRequestedRef = useRef(false);
   const save = useMutation({
     mutationFn: (payload: SaveHomeReelInput) => saveAdminHomeReel({ data: payload }),
     onSuccess: async (result) => {
@@ -458,6 +460,7 @@ export function HomeReelCard() {
         closeFraming();
         setIsSeeded(true);
         setFieldErrors({});
+        setStagingError(null);
         applyPending([]);
         setRemovedRows([]);
         setUploadAlt('');
@@ -474,6 +477,9 @@ export function HomeReelCard() {
     },
     onError: (error) => {
       toast.error(error.message);
+    },
+    onSettled: () => {
+      saveRequestedRef.current = false;
     },
   });
 
@@ -496,7 +502,7 @@ export function HomeReelCard() {
     );
   }
 
-  if (reelPending || photosPending || !isSeeded || !savedDraft) {
+  if (reelPending || photosPending || !isSeeded || !savedDraft || !reel) {
     return (
       <Card className={SITE_TAB_CARD_CLASSES} aria-busy='true'>
         <CardContent className={SITE_TAB_CARD_CONTENT_CLASSES}>
@@ -530,7 +536,12 @@ export function HomeReelCard() {
     return savedFrameByGalleryId.get(id)?.isPublic ?? false;
   };
 
-  const dirty = isHomeReelDraftDirty(draft, savedDraft);
+  // #394: dirty compares against the edit baseline, never the newest
+  // successful read (a deferred read must not turn a dirty draft clean or
+  // make Save compare framing against the wrong snapshot). Unfinished
+  // upload rows also count as work Discard must be able to cancel.
+  const baselineDraft = prevSaved ?? savedDraft;
+  const dirty = isHomeReelDraftDirty(draft, baselineDraft) || pendingUploads.length > 0;
   const saving = save.isPending;
   const draftGalleryIds = draft.frames.flatMap((f) =>
     f.source === 'gallery' ? [f.galleryPhotoId] : []
@@ -595,8 +606,6 @@ export function HomeReelCard() {
         ? 'Leading now'
         : 'Built-in photo';
 
-  const headerBadge = hasBlocker ? 'Draft cannot save' : dirty ? 'Unsaved changes' : 'Saved';
-
   // The framing dialog mounts by CURRENT row identity: if that row leaves
   // the draft while it is open, the dialog unmounts instead of ever
   // applying its staged value to a replacement row.
@@ -639,6 +648,53 @@ export function HomeReelCard() {
     setFieldErrors({});
     setCleanupWarning(false);
     setStagingError(null);
+  };
+
+  const canSave = !hasBlocker && !hasBlankAlt && pendingUploads.length === 0;
+
+  const handleSave = () => {
+    // A double click can beat the disabled render: the synchronous guard
+    // keeps one form submit to one PUT. Only framing DIFFERENCES ride the
+    // Save, compared against the SEEDED baseline (not the latest refetch).
+    if (saveRequestedRef.current || save.isPending || !canSave || !dirty) {
+      return;
+    }
+    saveRequestedRef.current = true;
+    setFieldErrors({});
+    save.mutate(reelSaveInput(draftRef.current, prevSavedRef.current ?? baselineDraft));
+  };
+
+  const handleDiscard = () => {
+    // Invalidate every upload generation BEFORE aborting, so a late bound
+    // or failed callback can neither resurrect the discarded row nor leak
+    // its local preview (handlePendingStatus revokes a late bound URL).
+    uploadGenerationsRef.current.clear();
+    for (const controller of uploadControllersRef.current.values()) {
+      controller.abort();
+    }
+    uploadControllersRef.current.clear();
+    for (const pending of pendingUploadsRef.current) {
+      if (pending.previewUrl) {
+        URL.revokeObjectURL(pending.previewUrl);
+      }
+    }
+    revokeAllBoundPreviews();
+    applyPending([]);
+    setRemovedRows([]);
+    rememberedFramingRef.current = clearReelFramingMemory();
+    setUploadAlt('');
+    setCleanupWarning(false);
+    setStagingError(null);
+    setFieldErrors({});
+    closeFraming();
+    pendingFocusRef.current = null;
+    // Restore draft and baseline together from the newest accepted saved
+    // read, keep its saved framing, and consume the deferred snapshot once:
+    // no PUT, no object deletion, no Site interaction.
+    const reset = discardReelEdits(reel);
+    applyDraft(reset.draft);
+    advanceBaseline(reset.draft);
+    deferredSavedRef.current = null;
   };
 
   const moveBy = (id: string, delta: number) => {
@@ -861,672 +917,650 @@ export function HomeReelCard() {
   };
 
   return (
-    <Card className={SITE_TAB_CARD_CLASSES}>
-      <CardContent className='min-w-0 px-4 sm:px-(--card-spacing)'>
-        {reelError || photosError ? (
-          <p
-            role='alert'
-            className='mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-muted px-3 py-2 text-[13px] text-muted-foreground'
-          >
-            {QUERY_ERROR_LINE} The framing dialog keeps your unsaved work.
-            <Button
-              variant='outline'
-              size='sm'
-              type='button'
-              onClick={() => {
-                if (reelError) void refetchReel();
-                if (photosError) void refetchPhotos();
-              }}
+    <section data-settings-section='homepage-reel' aria-labelledby='homepage-reel-section-heading'>
+      <SectionActions
+        title='Homepage Reel'
+        dirty={dirty}
+        canSave={canSave}
+        saving={saving}
+        onSave={handleSave}
+        onDiscard={handleDiscard}
+      />
+      <Card className={SITE_TAB_CARD_CLASSES}>
+        <CardContent className='min-w-0 px-4 sm:px-(--card-spacing)'>
+          {reelError || photosError ? (
+            <p
+              role='alert'
+              className='mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-muted px-3 py-2 text-[13px] text-muted-foreground'
             >
-              Retry
-            </Button>
-          </p>
-        ) : null}
-        {/* Site-tab card inset, own rhythm */}
-        <div className='flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2'>
-          <h2 className='font-semibold text-sm'>Home Reel</h2>
-          <Badge variant='outline'>
-            <span
-              aria-hidden='true'
-              className={`size-1.5 rounded-full ${dirty ? 'bg-primary' : 'bg-muted-foreground'}`}
-            />
-            {headerBadge}
-          </Badge>
-          <span className='text-muted-foreground text-xs'>
-            {slotsUsed} of {MAX_FRAMES}
-          </span>
-        </div>
-        <p className='mt-1.5 max-w-xl text-[13px] text-muted-foreground'>
-          Order the photos that rotate on the homepage. The same reel serves both editions of the
-          site.
-        </p>
-
-        <div className='mt-4 flex min-w-0 flex-col gap-4 sm:flex-row sm:items-start'>
-          <div
-            className={`relative aspect-video w-full shrink-0 overflow-hidden rounded-xl bg-muted ring-1 ring-foreground/10 sm:aspect-[4/3] sm:w-[168px] ${
-              dirty ? 'shadow-[0_0_0_2px_var(--card),0_0_0_4px_var(--primary)]' : ''
-            }`}
-          >
-            {leadSrc ? (
-              <FramedReelImage
-                src={leadSrc}
-                alt={leadTitle}
-                framing={leadDraftFrame?.framing}
-                mode={leadMode}
-                className='size-full'
-              />
-            ) : (
-              <div
-                className='grid size-full place-items-center text-muted-foreground'
-                aria-hidden='true'
+              {QUERY_ERROR_LINE} The framing dialog keeps your unsaved work.
+              <Button
+                variant='outline'
+                size='sm'
+                type='button'
+                onClick={() => {
+                  if (reelError) void refetchReel();
+                  if (photosError) void refetchPhotos();
+                }}
               >
-                <span className='flex flex-col items-center gap-1.5'>
-                  <ImageIcon className='size-6' />
-                  <span className='font-semibold text-xs tracking-wide'>SD</span>
-                </span>
-              </div>
-            )}
-            <Badge
-              aria-hidden='true'
-              variant={dirty ? 'default' : 'secondary'}
-              className={`absolute bottom-2 left-2 max-w-[calc(100%-1rem)] truncate ${
-                dirty ? '' : 'bg-black/55 text-white backdrop-blur-sm'
+                Retry
+              </Button>
+            </p>
+          ) : null}
+          {/* Site-tab card inset, own rhythm */}
+          <p className='max-w-xl text-[13px] text-muted-foreground'>
+            Order the photos that rotate on the homepage. The same reel serves both editions of the
+            site.
+          </p>
+
+          <div className='mt-4 flex min-w-0 flex-col gap-4 sm:flex-row sm:items-start'>
+            <div
+              className={`relative aspect-video w-full shrink-0 overflow-hidden rounded-xl bg-muted ring-1 ring-foreground/10 sm:aspect-[4/3] sm:w-[168px] ${
+                dirty ? 'shadow-[0_0_0_2px_var(--card),0_0_0_4px_var(--primary)]' : ''
               }`}
             >
-              {leadRowId ? 'Lead' : 'Built-in'}
-            </Badge>
-          </div>
-          <div className='min-w-0 flex-1 pt-0.5'>
-            <p className='font-semibold text-[11px] text-muted-foreground uppercase tracking-[0.06em]'>
-              {leadEyebrow}
-            </p>
-            <p className='mt-0.5 break-words font-semibold text-[15px]'>{leadTitle}</p>
-            <p className='text-muted-foreground text-xs'>{leadCategory}</p>
-            <p className='mt-2 max-w-[480px] text-[13px]'>
-              {hasBlocker ? (
-                <>
-                  <strong>
-                    A newly added pick is no longer public, so this draft cannot be saved.
-                  </strong>{' '}
-                  Remove it or pick another. Saved frames that stopped being public keep their slots
-                  and never block saving.
-                </>
-              ) : dirty ? (
-                <>Draft change: nothing publishes until you Save.</>
-              ) : leadDraftFrame ? (
-                <>
-                  “{leadTitle}” is the first eligible frame and leads the homepage on both editions.
-                </>
+              {leadSrc ? (
+                <FramedReelImage
+                  src={leadSrc}
+                  alt={leadTitle}
+                  framing={leadDraftFrame?.framing}
+                  mode={leadMode}
+                  className='size-full'
+                />
               ) : (
-                'No eligible Gallery frame is saved, so the studio’s built-in photo leads the homepage.'
+                <div
+                  className='grid size-full place-items-center text-muted-foreground'
+                  aria-hidden='true'
+                >
+                  <span className='flex flex-col items-center gap-1.5'>
+                    <ImageIcon className='size-6' />
+                    <span className='font-semibold text-xs tracking-wide'>SD</span>
+                  </span>
+                </div>
               )}
-            </p>
-          </div>
-        </div>
-
-        <div className='mt-[18px] min-w-0 border-border border-t pt-4'>
-          <label
-            htmlFor='homeReelRotation-input'
-            className='flex items-center gap-2 font-medium text-[13px]'
-          >
-            <Checkbox
-              id='homeReelRotation-input'
-              checked={draft.rotationEnabled}
-              disabled={saving}
-              onCheckedChange={(checked) =>
-                updateDraft((draft) => setReelRotationEnabled(draft, checked === true))
-              }
-            />
-            Rotate the reel on the homepage
-          </label>
-          <p className='mt-1.5 max-w-xl text-[13px] text-muted-foreground'>{rotationExplanation}</p>
-        </div>
-
-        <div className='mt-[18px] min-w-0 border-border border-t pt-4'>
-          <div className='flex min-w-0 flex-col items-start gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3'>
-            <h3
-              ref={orderHeadingRef}
-              tabIndex={-1}
-              className='font-semibold text-[13px] outline-none'
-            >
-              Reel order
-            </h3>
-            <p className='min-w-0 text-muted-foreground text-xs'>
-              {slotsUsed} of {MAX_FRAMES} frames
-              {atCap ? ' · remove a frame to free a slot' : ''}
-            </p>
-          </div>
-
-          {draft.frames.length === 0 && pendingUploads.length === 0 ? (
-            <p className='mt-3 text-[13px] text-muted-foreground'>
-              No frames yet. Choose public Gallery photos or upload one below; until then the
-              built-in photo leads.
-            </p>
-          ) : (
-            <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
-              <SortableContext
-                items={draft.frames.map(homeReelFrameRowId)}
-                strategy={verticalListSortingStrategy}
+              <Badge
+                aria-hidden='true'
+                variant={dirty ? 'default' : 'secondary'}
+                className={`absolute bottom-2 left-2 max-w-[calc(100%-1rem)] truncate ${
+                  dirty ? '' : 'bg-black/55 text-white backdrop-blur-sm'
+                }`}
               >
-                <div className='mt-2 divide-y divide-border rounded-xl ring-1 ring-foreground/10'>
-                  {draft.frames.map((frame, index) => {
-                    const rowId = homeReelFrameRowId(frame);
-                    const isGalleryFrame = frame.source === 'gallery';
-                    const galleryId = isGalleryFrame ? frame.galleryPhotoId : null;
-                    const photo = galleryId ? photoById.get(galleryId) : undefined;
-                    const savedGalleryFrame = galleryId
-                      ? savedFrameByGalleryId.get(galleryId)
-                      : undefined;
-                    const title = isGalleryFrame
-                      ? reelTitle(photo?.title ?? savedGalleryFrame?.title)
-                      : frame.alt;
-                    const src = isGalleryFrame
-                      ? photo
-                        ? thumbUrl(photo)
-                        : (savedGalleryFrame?.photoUrl ?? null)
-                      : frame.source === 'reel-only'
-                        ? (savedReelOnlyById.get(frame.frameId)?.photoUrl ?? null)
-                        : (boundPreviews[frame.stagingKey] ?? null);
-                    const isPublic = isGalleryFrame ? isCurrentlyPublic(galleryId ?? '') : true;
-                    const isLead = rowId === leadRowId;
-                    const isSaved = isGalleryFrame
-                      ? savedGalleryIds.includes(galleryId ?? '')
-                      : frame.source === 'reel-only';
-                    const isBlocker = isGalleryFrame && blockerIds.includes(galleryId ?? '');
-                    const rowMode = reelFramingMode(draft, allPhotos, rowId);
-                    const atTop = index === 0;
-                    const atBottom = index === draft.frames.length - 1;
-                    return (
-                      <SortableReelRow
-                        key={rowId}
-                        id={rowId}
-                        disabled={saving}
-                        dragLabel={`Drag to reorder ${title}`}
-                      >
-                        <span className='mt-0.5 w-5 shrink-0 text-center font-semibold text-muted-foreground text-xs tabular-nums'>
-                          {index + 1}
-                          <span className='sr-only'> of {draft.frames.length}</span>
-                        </span>
-                        {src ? (
-                          <FramedReelImage
-                            src={src}
-                            alt=''
-                            framing={frame.framing}
-                            mode={rowMode}
-                            className={`aspect-[4/3] w-16 shrink-0 rounded-[8px] bg-muted ring-1 ring-foreground/10 ${
-                              !isPublic ? 'brightness-[0.72] saturate-[0.45]' : ''
-                            }`}
-                          />
-                        ) : (
-                          <span className='relative block aspect-[4/3] w-16 shrink-0 overflow-hidden rounded-[8px] bg-muted ring-1 ring-foreground/10'>
-                            <span
-                              className='grid size-full place-items-center text-muted-foreground'
-                              aria-hidden='true'
-                            >
-                              <ImageIcon className='size-5' />
-                            </span>
+                {leadRowId ? 'Lead' : 'Built-in'}
+              </Badge>
+            </div>
+            <div className='min-w-0 flex-1 pt-0.5'>
+              <p className='font-semibold text-[11px] text-muted-foreground uppercase tracking-[0.06em]'>
+                {leadEyebrow}
+              </p>
+              <p className='mt-0.5 break-words font-semibold text-[15px]'>{leadTitle}</p>
+              <p className='text-muted-foreground text-xs'>{leadCategory}</p>
+              <p className='mt-2 max-w-[480px] text-[13px]'>
+                {hasBlocker ? (
+                  <>
+                    <strong>
+                      A newly added pick is no longer public, so this draft cannot be saved.
+                    </strong>{' '}
+                    Remove it or pick another. Saved frames that stopped being public keep their
+                    slots and never block saving.
+                  </>
+                ) : dirty ? (
+                  <>Draft change: nothing publishes until you Save.</>
+                ) : leadDraftFrame ? (
+                  <>
+                    “{leadTitle}” is the first eligible frame and leads the homepage on both
+                    editions.
+                  </>
+                ) : (
+                  'No eligible Gallery frame is saved, so the studio’s built-in photo leads the homepage.'
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className='mt-[18px] min-w-0 border-border border-t pt-4'>
+            <label
+              htmlFor='homeReelRotation-input'
+              className='flex items-center gap-2 font-medium text-[13px]'
+            >
+              <Checkbox
+                id='homeReelRotation-input'
+                checked={draft.rotationEnabled}
+                disabled={saving}
+                onCheckedChange={(checked) =>
+                  updateDraft((draft) => setReelRotationEnabled(draft, checked === true))
+                }
+              />
+              Rotate the reel on the homepage
+            </label>
+            <p className='mt-1.5 max-w-xl text-[13px] text-muted-foreground'>
+              {rotationExplanation}
+            </p>
+          </div>
+
+          <div className='mt-[18px] min-w-0 border-border border-t pt-4'>
+            <div className='flex min-w-0 flex-col items-start gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3'>
+              <h3
+                ref={orderHeadingRef}
+                tabIndex={-1}
+                className='font-semibold text-[13px] outline-none'
+              >
+                Reel order
+              </h3>
+              <p className='min-w-0 text-muted-foreground text-xs'>
+                {slotsUsed} of {MAX_FRAMES} frames
+                {atCap ? ' · remove a frame to free a slot' : ''}
+              </p>
+            </div>
+
+            {draft.frames.length === 0 && pendingUploads.length === 0 ? (
+              <p className='mt-3 text-[13px] text-muted-foreground'>
+                No frames yet. Choose public Gallery photos or upload one below; until then the
+                built-in photo leads.
+              </p>
+            ) : (
+              <DndContext
+                sensors={sensors}
+                collisionDetection={closestCenter}
+                onDragEnd={onDragEnd}
+              >
+                <SortableContext
+                  items={draft.frames.map(homeReelFrameRowId)}
+                  strategy={verticalListSortingStrategy}
+                >
+                  <div className='mt-2 divide-y divide-border rounded-xl ring-1 ring-foreground/10'>
+                    {draft.frames.map((frame, index) => {
+                      const rowId = homeReelFrameRowId(frame);
+                      const isGalleryFrame = frame.source === 'gallery';
+                      const galleryId = isGalleryFrame ? frame.galleryPhotoId : null;
+                      const photo = galleryId ? photoById.get(galleryId) : undefined;
+                      const savedGalleryFrame = galleryId
+                        ? savedFrameByGalleryId.get(galleryId)
+                        : undefined;
+                      const title = isGalleryFrame
+                        ? reelTitle(photo?.title ?? savedGalleryFrame?.title)
+                        : frame.alt;
+                      const src = isGalleryFrame
+                        ? photo
+                          ? thumbUrl(photo)
+                          : (savedGalleryFrame?.photoUrl ?? null)
+                        : frame.source === 'reel-only'
+                          ? (savedReelOnlyById.get(frame.frameId)?.photoUrl ?? null)
+                          : (boundPreviews[frame.stagingKey] ?? null);
+                      const isPublic = isGalleryFrame ? isCurrentlyPublic(galleryId ?? '') : true;
+                      const isLead = rowId === leadRowId;
+                      const isSaved = isGalleryFrame
+                        ? savedGalleryIds.includes(galleryId ?? '')
+                        : frame.source === 'reel-only';
+                      const isBlocker = isGalleryFrame && blockerIds.includes(galleryId ?? '');
+                      const rowMode = reelFramingMode(draft, allPhotos, rowId);
+                      const atTop = index === 0;
+                      const atBottom = index === draft.frames.length - 1;
+                      return (
+                        <SortableReelRow
+                          key={rowId}
+                          id={rowId}
+                          disabled={saving}
+                          dragLabel={`Drag to reorder ${title}`}
+                        >
+                          <span className='mt-0.5 w-5 shrink-0 text-center font-semibold text-muted-foreground text-xs tabular-nums'>
+                            {index + 1}
+                            <span className='sr-only'> of {draft.frames.length}</span>
                           </span>
-                        )}
-                        <div className='min-w-0 flex-1'>
-                          <div className='flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'>
-                            <span className='min-w-0 truncate font-medium text-[13px]'>
-                              {title}
-                            </span>
-                            {isLead ? <Badge>Lead</Badge> : null}
-                            {!isGalleryFrame ? (
-                              <Badge variant='secondary'>
-                                {frame.source === 'reel-upload' ? 'New' : 'Reel photo'}
-                              </Badge>
-                            ) : null}
-                            {!isPublic ? <Badge variant='secondary'>Not public</Badge> : null}
-                          </div>
-                          <p className='truncate text-[11px] text-muted-foreground'>
-                            {isGalleryFrame
-                              ? photo
-                                ? categoryName(photo)
-                                : 'Gallery'
-                              : frame.source === 'reel-only'
-                                ? 'Reel photo'
-                                : 'New upload: not published until Save'}
-                          </p>
-                          {!isPublic ? (
-                            <p className='mt-0.5 text-[11px] text-muted-foreground'>
-                              {isBlocker
-                                ? 'This pick is no longer public; remove it: it cannot be saved.'
-                                : isSaved
-                                  ? 'Not public: keeps its numbered slot and returns automatically if public again.'
-                                  : 'Not public: keeps its numbered slot.'}
-                            </p>
-                          ) : null}
-                          {!isGalleryFrame ? (
-                            <div className='mt-1.5 max-w-xs'>
-                              <Label htmlFor={`reelAlt-${index}`} className='sr-only'>
-                                Alt description
-                              </Label>
-                              <Input
-                                id={`reelAlt-${index}`}
-                                value={frame.alt}
-                                disabled={saving}
-                                placeholder='Alt description'
-                                className='h-8 text-xs'
-                                onChange={(event) => updateFrameAlt(index, event.target.value)}
-                              />
-                              {!frame.alt.trim() ? (
-                                <p className='mt-1 text-[11px] text-destructive'>
-                                  Alt description is required.
-                                </p>
-                              ) : null}
-                            </div>
-                          ) : null}
-                          {/* Outside the drag grip: framing is a separate
-                              keyboard/pointer action from reordering. */}
-                          <div className='mt-1.5 flex flex-wrap items-center gap-2'>
-                            <Button
-                              variant='outline'
-                              size='sm'
-                              type='button'
-                              data-focus-target='framing'
-                              disabled={saving || pendingUploads.length > 0 || !src}
-                              aria-label={`Adjust framing for ${title}`}
-                              onClick={() => openFraming(rowId)}
-                            >
-                              <Crop aria-hidden='true' className='size-3.5' />
-                              Adjust framing
-                            </Button>
-                            {frame.framing ? (
-                              <span className='text-[11px] text-muted-foreground'>
-                                Custom framing
-                              </span>
-                            ) : null}
-                          </div>
-                        </div>
-                        <div className='flex shrink-0 items-center gap-0.5'>
-                          <Button
-                            variant='ghost'
-                            size='icon-sm'
-                            type='button'
-                            disabled={saving || atTop}
-                            data-focus-target='up'
-                            aria-label={`Move ${title} up`}
-                            onClick={() => moveBy(rowId, -1)}
-                          >
-                            <ChevronUp aria-hidden='true' />
-                          </Button>
-                          <Button
-                            variant='ghost'
-                            size='icon-sm'
-                            type='button'
-                            disabled={saving || atBottom}
-                            data-focus-target='down'
-                            aria-label={`Move ${title} down`}
-                            onClick={() => moveBy(rowId, 1)}
-                          >
-                            <ChevronDown aria-hidden='true' />
-                          </Button>
-                          <Button
-                            variant='ghost'
-                            size='icon-sm'
-                            type='button'
-                            disabled={saving}
-                            data-focus-target='remove'
-                            aria-label={`Remove ${title} from the reel`}
-                            onClick={() => removeRow(rowId, index)}
-                          >
-                            <X aria-hidden='true' />
-                          </Button>
-                        </div>
-                      </SortableReelRow>
-                    );
-                  })}
-                  {pendingUploads.map((pending) => {
-                    const status = pending.status;
-                    const statusLine =
-                      status.phase === 'presigning'
-                        ? 'Starting upload…'
-                        : status.phase === 'uploading'
-                          ? `Uploading… ${status.total > 0 ? Math.round((status.sent / status.total) * 100) : 0}%`
-                          : status.phase === 'failed'
-                            ? status.message
-                            : 'Preparing…';
-                    return (
-                      <div
-                        key={pending.id}
-                        className='flex min-w-0 items-start gap-1.5 px-1.5 py-2'
-                      >
-                        <span className='mt-0.5 w-5 shrink-0' aria-hidden='true' />
-                        <span className='grid aspect-[4/3] w-16 shrink-0 place-items-center overflow-hidden rounded-[8px] bg-muted text-muted-foreground ring-1 ring-foreground/10'>
-                          {pending.previewUrl ? (
-                            <img
-                              src={pending.previewUrl}
+                          {src ? (
+                            <FramedReelImage
+                              src={src}
                               alt=''
-                              className='size-full object-cover'
+                              framing={frame.framing}
+                              mode={rowMode}
+                              className={`aspect-[4/3] w-16 shrink-0 rounded-[8px] bg-muted ring-1 ring-foreground/10 ${
+                                !isPublic ? 'brightness-[0.72] saturate-[0.45]' : ''
+                              }`}
                             />
                           ) : (
-                            <ImageIcon className='size-5' aria-hidden='true' />
-                          )}
-                        </span>
-                        <div className='min-w-0 flex-1'>
-                          <div className='flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'>
-                            <span className='min-w-0 truncate font-medium text-[13px]'>
-                              {pending.alt}
+                            <span className='relative block aspect-[4/3] w-16 shrink-0 overflow-hidden rounded-[8px] bg-muted ring-1 ring-foreground/10'>
+                              <span
+                                className='grid size-full place-items-center text-muted-foreground'
+                                aria-hidden='true'
+                              >
+                                <ImageIcon className='size-5' />
+                              </span>
                             </span>
-                            <Badge variant='secondary'>Uploading</Badge>
+                          )}
+                          <div className='min-w-0 flex-1'>
+                            <div className='flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'>
+                              <span className='min-w-0 truncate font-medium text-[13px]'>
+                                {title}
+                              </span>
+                              {isLead ? <Badge>Lead</Badge> : null}
+                              {!isGalleryFrame ? (
+                                <Badge variant='secondary'>
+                                  {frame.source === 'reel-upload' ? 'New' : 'Reel photo'}
+                                </Badge>
+                              ) : null}
+                              {!isPublic ? <Badge variant='secondary'>Not public</Badge> : null}
+                            </div>
+                            <p className='truncate text-[11px] text-muted-foreground'>
+                              {isGalleryFrame
+                                ? photo
+                                  ? categoryName(photo)
+                                  : 'Gallery'
+                                : frame.source === 'reel-only'
+                                  ? 'Reel photo'
+                                  : 'New upload: not published until Save'}
+                            </p>
+                            {!isPublic ? (
+                              <p className='mt-0.5 text-[11px] text-muted-foreground'>
+                                {isBlocker
+                                  ? 'This pick is no longer public; remove it: it cannot be saved.'
+                                  : isSaved
+                                    ? 'Not public: keeps its numbered slot and returns automatically if public again.'
+                                    : 'Not public: keeps its numbered slot.'}
+                              </p>
+                            ) : null}
+                            {!isGalleryFrame ? (
+                              <div className='mt-1.5 max-w-xs'>
+                                <Label htmlFor={`reelAlt-${index}`} className='sr-only'>
+                                  Alt description
+                                </Label>
+                                <Input
+                                  id={`reelAlt-${index}`}
+                                  value={frame.alt}
+                                  disabled={saving}
+                                  placeholder='Alt description'
+                                  className='h-8 text-xs'
+                                  onChange={(event) => updateFrameAlt(index, event.target.value)}
+                                />
+                                {!frame.alt.trim() ? (
+                                  <p className='mt-1 text-[11px] text-destructive'>
+                                    Alt description is required.
+                                  </p>
+                                ) : null}
+                              </div>
+                            ) : null}
+                            {/* Outside the drag grip: framing is a separate
+                              keyboard/pointer action from reordering. */}
+                            <div className='mt-1.5 flex flex-wrap items-center gap-2'>
+                              <Button
+                                variant='outline'
+                                size='sm'
+                                type='button'
+                                data-focus-target='framing'
+                                disabled={saving || pendingUploads.length > 0 || !src}
+                                aria-label={`Adjust framing for ${title}`}
+                                onClick={() => openFraming(rowId)}
+                              >
+                                <Crop aria-hidden='true' className='size-3.5' />
+                                Adjust framing
+                              </Button>
+                              {frame.framing ? (
+                                <span className='text-[11px] text-muted-foreground'>
+                                  Custom framing
+                                </span>
+                              ) : null}
+                            </div>
                           </div>
-                          <p
-                            className={`truncate text-[11px] ${
-                              status.phase === 'failed'
-                                ? 'text-destructive'
-                                : 'text-muted-foreground'
-                            }`}
-                            role={status.phase === 'failed' ? 'alert' : undefined}
-                          >
-                            {statusLine}
-                          </p>
-                        </div>
-                        <div className='flex shrink-0 items-center gap-0.5'>
-                          <Button
-                            variant='ghost'
-                            size='icon-sm'
-                            type='button'
-                            disabled={saving}
-                            aria-label={`Remove upload ${pending.alt}`}
-                            onClick={() => removePendingUpload(pending.id)}
-                          >
-                            <X aria-hidden='true' />
-                          </Button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </SortableContext>
-            </DndContext>
-          )}
-        </div>
-
-        {removedRows.length > 0 ? (
-          <div className='mt-3 flex flex-col gap-2'>
-            {removedRows.map((entry) => (
-              <div
-                key={entry.frame.frameId}
-                className='flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg px-3 py-2 ring-1 ring-foreground/10'
-              >
-                {entry.previewUrl ? (
-                  <img
-                    src={entry.previewUrl}
-                    alt=''
-                    loading='lazy'
-                    decoding='async'
-                    className='aspect-[4/3] w-14 shrink-0 rounded-[8px] object-cover ring-1 ring-foreground/10'
-                  />
-                ) : (
-                  <span
-                    className='grid aspect-[4/3] w-14 shrink-0 place-items-center rounded-[8px] bg-muted text-muted-foreground ring-1 ring-foreground/10'
-                    aria-hidden='true'
-                  >
-                    <ImageIcon className='size-5' />
-                  </span>
-                )}
-                <div className='min-w-0 flex-1'>
-                  <p className='min-w-0 text-[13px]'>{REMOVAL_WARNING}</p>
-                  <p className='truncate text-[11px] text-muted-foreground'>
-                    {entry.frame.alt || 'Untitled frame'}
-                  </p>
-                </div>
-                <Button
-                  variant='ghost'
-                  size='sm'
-                  type='button'
-                  disabled={saving || atCap}
-                  aria-label={`Undo removal of ${entry.frame.alt || 'Untitled frame'}`}
-                  onClick={() => undoRemovedRow(entry)}
-                >
-                  Undo removal
-                </Button>
-              </div>
-            ))}
-          </div>
-        ) : null}
-
-        <div className='mt-[18px] min-w-0 border-border border-t pt-4'>
-          <div className='flex min-w-0 flex-col items-start gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3'>
-            <h3 className='font-semibold text-[13px]'>Choose from Gallery</h3>
-            <p className='min-w-0 text-muted-foreground text-xs'>
-              Public photos only{atCap ? ' · reel is full (5 of 5)' : ''}
-            </p>
-          </div>
-
-          {eligible.length === 0 ? (
-            <p className='mt-3 text-[13px] text-muted-foreground'>
-              No public Gallery photos to choose from yet.
-            </p>
-          ) : (
-            <div
-              className={`mt-2.5 grid min-w-0 grid-cols-3 gap-x-2.5 gap-y-3 sm:grid-cols-6 ${saving ? 'pointer-events-none opacity-60' : ''}`}
-            >
-              {eligible.map((photo) => {
-                const position = draftPosition.get(photo.id);
-                const inDraft = position !== undefined;
-                const label = photoLabel(photo);
-                const category = categoryName(photo);
-                return (
-                  <button
-                    key={photo.id}
-                    type='button'
-                    aria-pressed={inDraft}
-                    aria-label={`${label}, ${category}${
-                      inDraft ? `, In reel at position ${position}` : `, Add to reel`
-                    }`}
-                    disabled={saving || inDraft || atCap}
-                    onClick={() => {
-                      if (
-                        inDraft ||
-                        draftRef.current.frames.length + pendingUploadsRef.current.length >=
-                          MAX_FRAMES
-                      ) {
-                        return;
-                      }
-                      const remembered = rememberedReelFraming(
-                        rememberedFramingRef.current,
-                        `gallery:${photo.id}`
+                          <div className='flex shrink-0 items-center gap-0.5'>
+                            <Button
+                              variant='ghost'
+                              size='icon-sm'
+                              type='button'
+                              disabled={saving || atTop}
+                              data-focus-target='up'
+                              aria-label={`Move ${title} up`}
+                              onClick={() => moveBy(rowId, -1)}
+                            >
+                              <ChevronUp aria-hidden='true' />
+                            </Button>
+                            <Button
+                              variant='ghost'
+                              size='icon-sm'
+                              type='button'
+                              disabled={saving || atBottom}
+                              data-focus-target='down'
+                              aria-label={`Move ${title} down`}
+                              onClick={() => moveBy(rowId, 1)}
+                            >
+                              <ChevronDown aria-hidden='true' />
+                            </Button>
+                            <Button
+                              variant='ghost'
+                              size='icon-sm'
+                              type='button'
+                              disabled={saving}
+                              data-focus-target='remove'
+                              aria-label={`Remove ${title} from the reel`}
+                              onClick={() => removeRow(rowId, index)}
+                            >
+                              <X aria-hidden='true' />
+                            </Button>
+                          </div>
+                        </SortableReelRow>
                       );
-                      updateDraft((draft) => ({
-                        ...draft,
-                        frames: [
-                          ...draft.frames,
-                          {
-                            source: 'gallery',
-                            galleryPhotoId: photo.id,
-                            ...(remembered !== undefined ? { framing: remembered } : {}),
-                          },
-                        ],
-                      }));
-                    }}
-                    className='block w-full min-w-0 text-left disabled:cursor-not-allowed'
-                  >
+                    })}
+                    {pendingUploads.map((pending) => {
+                      const status = pending.status;
+                      const statusLine =
+                        status.phase === 'presigning'
+                          ? 'Starting upload…'
+                          : status.phase === 'uploading'
+                            ? `Uploading… ${status.total > 0 ? Math.round((status.sent / status.total) * 100) : 0}%`
+                            : status.phase === 'failed'
+                              ? status.message
+                              : 'Preparing…';
+                      return (
+                        <div
+                          key={pending.id}
+                          className='flex min-w-0 items-start gap-1.5 px-1.5 py-2'
+                        >
+                          <span className='mt-0.5 w-5 shrink-0' aria-hidden='true' />
+                          <span className='grid aspect-[4/3] w-16 shrink-0 place-items-center overflow-hidden rounded-[8px] bg-muted text-muted-foreground ring-1 ring-foreground/10'>
+                            {pending.previewUrl ? (
+                              <img
+                                src={pending.previewUrl}
+                                alt=''
+                                className='size-full object-cover'
+                              />
+                            ) : (
+                              <ImageIcon className='size-5' aria-hidden='true' />
+                            )}
+                          </span>
+                          <div className='min-w-0 flex-1'>
+                            <div className='flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'>
+                              <span className='min-w-0 truncate font-medium text-[13px]'>
+                                {pending.alt}
+                              </span>
+                              <Badge variant='secondary'>Uploading</Badge>
+                            </div>
+                            <p
+                              className={`truncate text-[11px] ${
+                                status.phase === 'failed'
+                                  ? 'text-destructive'
+                                  : 'text-muted-foreground'
+                              }`}
+                              role={status.phase === 'failed' ? 'alert' : undefined}
+                            >
+                              {statusLine}
+                            </p>
+                          </div>
+                          <div className='flex shrink-0 items-center gap-0.5'>
+                            <Button
+                              variant='ghost'
+                              size='icon-sm'
+                              type='button'
+                              disabled={saving}
+                              aria-label={`Remove upload ${pending.alt}`}
+                              onClick={() => removePendingUpload(pending.id)}
+                            >
+                              <X aria-hidden='true' />
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </SortableContext>
+              </DndContext>
+            )}
+          </div>
+
+          {removedRows.length > 0 ? (
+            <div className='mt-3 flex flex-col gap-2'>
+              {removedRows.map((entry) => (
+                <div
+                  key={entry.frame.frameId}
+                  className='flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg px-3 py-2 ring-1 ring-foreground/10'
+                >
+                  {entry.previewUrl ? (
+                    <img
+                      src={entry.previewUrl}
+                      alt=''
+                      loading='lazy'
+                      decoding='async'
+                      className='aspect-[4/3] w-14 shrink-0 rounded-[8px] object-cover ring-1 ring-foreground/10'
+                    />
+                  ) : (
                     <span
-                      className={`relative block aspect-[4/3] overflow-hidden rounded-[10px] bg-muted ring-1 ring-foreground/10 ${
-                        inDraft ? 'shadow-[0_0_0_2px_var(--card),0_0_0_4px_var(--primary)]' : ''
-                      }`}
+                      className='grid aspect-[4/3] w-14 shrink-0 place-items-center rounded-[8px] bg-muted text-muted-foreground ring-1 ring-foreground/10'
+                      aria-hidden='true'
                     >
-                      <img
-                        src={thumbUrl(photo)}
-                        alt=''
-                        loading='lazy'
-                        decoding='async'
-                        className='size-full object-cover'
-                      />
-                      {inDraft ? (
-                        <Badge className='absolute top-2 left-2 max-w-[calc(100%-2rem)] truncate text-[11px]'>
-                          <Check aria-hidden='true' />#{position}
-                        </Badge>
-                      ) : null}
+                      <ImageIcon className='size-5' />
                     </span>
-                    <span className='block min-w-0 px-0.5 pt-1.5'>
-                      <span className='block truncate font-medium text-xs'>{label}</span>
-                      <span className='block truncate text-[11px] text-muted-foreground'>
-                        {category}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
+                  )}
+                  <div className='min-w-0 flex-1'>
+                    <p className='min-w-0 text-[13px]'>{REMOVAL_WARNING}</p>
+                    <p className='truncate text-[11px] text-muted-foreground'>
+                      {entry.frame.alt || 'Untitled frame'}
+                    </p>
+                  </div>
+                  <Button
+                    variant='ghost'
+                    size='sm'
+                    type='button'
+                    disabled={saving || atCap}
+                    aria-label={`Undo removal of ${entry.frame.alt || 'Untitled frame'}`}
+                    onClick={() => undoRemovedRow(entry)}
+                  >
+                    Undo removal
+                  </Button>
+                </div>
+              ))}
             </div>
-          )}
+          ) : null}
 
-          <div className='mt-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground text-xs'>
-            <span className='inline-flex items-center gap-1.5'>
-              <span aria-hidden='true' className='inline-block h-3 w-[18px] rounded bg-primary' />
-              In reel · position shown
-            </span>
-            <span className='min-w-0 sm:ml-auto'>
-              {eligible.length} public {eligible.length === 1 ? 'photo' : 'photos'} · first eligible
-              frame leads
-            </span>
+          <div className='mt-[18px] min-w-0 border-border border-t pt-4'>
+            <div className='flex min-w-0 flex-col items-start gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3'>
+              <h3 className='font-semibold text-[13px]'>Choose from Gallery</h3>
+              <p className='min-w-0 text-muted-foreground text-xs'>
+                Public photos only{atCap ? ' · reel is full (5 of 5)' : ''}
+              </p>
+            </div>
+
+            {eligible.length === 0 ? (
+              <p className='mt-3 text-[13px] text-muted-foreground'>
+                No public Gallery photos to choose from yet.
+              </p>
+            ) : (
+              <div
+                className={`mt-2.5 grid min-w-0 grid-cols-3 gap-x-2.5 gap-y-3 sm:grid-cols-6 ${saving ? 'pointer-events-none opacity-60' : ''}`}
+              >
+                {eligible.map((photo) => {
+                  const position = draftPosition.get(photo.id);
+                  const inDraft = position !== undefined;
+                  const label = photoLabel(photo);
+                  const category = categoryName(photo);
+                  return (
+                    <button
+                      key={photo.id}
+                      type='button'
+                      aria-pressed={inDraft}
+                      aria-label={`${label}, ${category}${
+                        inDraft ? `, In reel at position ${position}` : `, Add to reel`
+                      }`}
+                      disabled={saving || inDraft || atCap}
+                      onClick={() => {
+                        if (
+                          inDraft ||
+                          draftRef.current.frames.length + pendingUploadsRef.current.length >=
+                            MAX_FRAMES
+                        ) {
+                          return;
+                        }
+                        const remembered = rememberedReelFraming(
+                          rememberedFramingRef.current,
+                          `gallery:${photo.id}`
+                        );
+                        updateDraft((draft) => ({
+                          ...draft,
+                          frames: [
+                            ...draft.frames,
+                            {
+                              source: 'gallery',
+                              galleryPhotoId: photo.id,
+                              ...(remembered !== undefined ? { framing: remembered } : {}),
+                            },
+                          ],
+                        }));
+                      }}
+                      className='block w-full min-w-0 text-left disabled:cursor-not-allowed'
+                    >
+                      <span
+                        className={`relative block aspect-[4/3] overflow-hidden rounded-[10px] bg-muted ring-1 ring-foreground/10 ${
+                          inDraft ? 'shadow-[0_0_0_2px_var(--card),0_0_0_4px_var(--primary)]' : ''
+                        }`}
+                      >
+                        <img
+                          src={thumbUrl(photo)}
+                          alt=''
+                          loading='lazy'
+                          decoding='async'
+                          className='size-full object-cover'
+                        />
+                        {inDraft ? (
+                          <Badge className='absolute top-2 left-2 max-w-[calc(100%-2rem)] truncate text-[11px]'>
+                            <Check aria-hidden='true' />#{position}
+                          </Badge>
+                        ) : null}
+                      </span>
+                      <span className='block min-w-0 px-0.5 pt-1.5'>
+                        <span className='block truncate font-medium text-xs'>{label}</span>
+                        <span className='block truncate text-[11px] text-muted-foreground'>
+                          {category}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className='mt-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground text-xs'>
+              <span className='inline-flex items-center gap-1.5'>
+                <span aria-hidden='true' className='inline-block h-3 w-[18px] rounded bg-primary' />
+                In reel · position shown
+              </span>
+              <span className='min-w-0 sm:ml-auto'>
+                {eligible.length} public {eligible.length === 1 ? 'photo' : 'photos'} · first
+                eligible frame leads
+              </span>
+            </div>
           </div>
-        </div>
 
-        <div className='mt-[18px] min-w-0 border-border border-t pt-4'>
-          <div className='flex min-w-0 flex-col items-start gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3'>
-            <h3 className='font-semibold text-[13px]'>Upload to Reel</h3>
-            <p className='min-w-0 text-muted-foreground text-xs'>
-              {atCap
-                ? 'Reel is full (5 of 5)'
-                : `${MAX_FRAMES - slotsUsed} slot${MAX_FRAMES - slotsUsed === 1 ? '' : 's'} available`}
+          <div className='mt-[18px] min-w-0 border-border border-t pt-4'>
+            <div className='flex min-w-0 flex-col items-start gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3'>
+              <h3 className='font-semibold text-[13px]'>Upload to Reel</h3>
+              <p className='min-w-0 text-muted-foreground text-xs'>
+                {atCap
+                  ? 'Reel is full (5 of 5)'
+                  : `${MAX_FRAMES - slotsUsed} slot${MAX_FRAMES - slotsUsed === 1 ? '' : 's'} available`}
+              </p>
+            </div>
+            <p className='mt-1.5 max-w-xl text-[13px] text-muted-foreground'>
+              Upload a photo that lives only in the reel (it never joins the Gallery). Alt
+              description is required, and nothing publishes until you Save.
             </p>
-          </div>
-          <p className='mt-1.5 max-w-xl text-[13px] text-muted-foreground'>
-            Upload a photo that lives only in the reel (it never joins the Gallery). Alt description
-            is required, and nothing publishes until you Save.
-          </p>
-          <div className='mt-3 flex min-w-0 flex-wrap items-end gap-3'>
-            <div className='min-w-0'>
-              <Label htmlFor='reelUploadAlt' className='text-[13px]'>
-                Alt description
-              </Label>
-              <Input
-                id='reelUploadAlt'
-                value={uploadAlt}
-                disabled={saving}
-                placeholder='Describe this photo'
-                className='mt-1 w-64 max-w-full'
-                onChange={(event) => setUploadAlt(event.target.value)}
+            <div className='mt-3 flex min-w-0 flex-wrap items-end gap-3'>
+              <div className='min-w-0'>
+                <Label htmlFor='reelUploadAlt' className='text-[13px]'>
+                  Alt description
+                </Label>
+                <Input
+                  id='reelUploadAlt'
+                  value={uploadAlt}
+                  disabled={saving}
+                  placeholder='Describe this photo'
+                  className='mt-1 w-64 max-w-full'
+                  onChange={(event) => setUploadAlt(event.target.value)}
+                />
+              </div>
+              <Button
+                type='button'
+                disabled={saving || atCap || uploadAlt.trim() === ''}
+                onClick={() => uploadFileRef.current?.click()}
+              >
+                Upload to Reel
+              </Button>
+              <input
+                ref={uploadFileRef}
+                type='file'
+                accept='image/jpeg'
+                className='sr-only'
+                aria-label='Choose a photo to upload to the reel'
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  if (file) {
+                    void startReelUpload(file);
+                  }
+                }}
               />
             </div>
-            <Button
-              type='button'
-              disabled={saving || atCap || uploadAlt.trim() === ''}
-              onClick={() => uploadFileRef.current?.click()}
-            >
-              Upload to Reel
-            </Button>
-            <input
-              ref={uploadFileRef}
-              type='file'
-              accept='image/jpeg'
-              className='sr-only'
-              aria-label='Choose a photo to upload to the reel'
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                event.target.value = '';
-                if (file) {
-                  void startReelUpload(file);
-                }
-              }}
-            />
+            {uploadAlt.trim() === '' ? (
+              <p className='mt-2 text-xs text-muted-foreground'>
+                Alt description is required before uploading.
+              </p>
+            ) : null}
+            {atCap ? (
+              <p className='mt-2 text-xs text-muted-foreground'>Remove a frame to free a slot.</p>
+            ) : null}
           </div>
-          {uploadAlt.trim() === '' ? (
-            <p className='mt-2 text-xs text-muted-foreground'>
-              Alt description is required before uploading.
+
+          {pendingUploads.length > 0 ? (
+            <p className='mt-3 text-xs text-muted-foreground'>
+              An upload is in progress; Save unlocks when it is ready or removed.
             </p>
           ) : null}
-          {atCap ? (
-            <p className='mt-2 text-xs text-muted-foreground'>Remove a frame to free a slot.</p>
+          {hasBlankAlt ? (
+            <p role='alert' className='mt-3 text-destructive text-xs'>
+              Alt description is required for every reel photo.
+            </p>
           ) : null}
-        </div>
+          {cleanupWarning ? (
+            <p role='alert' className='mt-3 text-[13px]'>
+              {CLEANUP_WARNING}
+            </p>
+          ) : null}
+          {hasBlocker ? (
+            <p role='alert' className='mt-3 text-destructive text-xs'>
+              A newly added pick is no longer public. Remove it before saving.
+            </p>
+          ) : null}
+          {stagingError ? (
+            <p role='alert' className='mt-3 text-destructive text-xs'>
+              {stagingError}
+            </p>
+          ) : null}
+          {fieldErrors.frames ? (
+            <p role='alert' className='mt-3 text-destructive text-xs'>
+              {fieldErrors.frames}
+            </p>
+          ) : null}
+          {fieldErrors.rotationEnabled ? (
+            <p role='alert' className='mt-3 text-destructive text-xs'>
+              {fieldErrors.rotationEnabled}
+            </p>
+          ) : null}
 
-        {pendingUploads.length > 0 ? (
-          <p className='mt-3 text-xs text-muted-foreground'>
-            An upload is in progress; Save unlocks when it is ready or removed.
-          </p>
-        ) : null}
-        {hasBlankAlt ? (
-          <p role='alert' className='mt-3 text-destructive text-xs'>
-            Alt description is required for every reel photo.
-          </p>
-        ) : null}
-        {cleanupWarning ? (
-          <p role='alert' className='mt-3 text-[13px]'>
-            {CLEANUP_WARNING}
-          </p>
-        ) : null}
-        {hasBlocker ? (
-          <p role='alert' className='mt-3 text-destructive text-xs'>
-            A newly added pick is no longer public. Remove it before saving.
-          </p>
-        ) : null}
-        {stagingError ? (
-          <p role='alert' className='mt-3 text-destructive text-xs'>
-            {stagingError}
-          </p>
-        ) : null}
-        {fieldErrors.frames ? (
-          <p role='alert' className='mt-3 text-destructive text-xs'>
-            {fieldErrors.frames}
-          </p>
-        ) : null}
-        {fieldErrors.rotationEnabled ? (
-          <p role='alert' className='mt-3 text-destructive text-xs'>
-            {fieldErrors.rotationEnabled}
-          </p>
-        ) : null}
-
-        {activeFramingRowId && framingFrame && framingSrc ? (
-          <ReelFramingDialog
-            key={activeFramingRowId}
-            src={framingSrc}
-            alt={framingTitle}
-            initial={framingSessionRef.current?.initial ?? framingFrame.framing ?? null}
-            mode={reelFramingMode(draft, allPhotos, activeFramingRowId)}
-            inactiveReason={
-              framingFrame.source !== 'gallery' || isCurrentlyPublic(framingGalleryId ?? '')
-                ? 'not-shown'
-                : 'hidden'
-            }
-            onApply={(next) => {
-              updateDraft((current) => applyReelFraming(current, activeFramingRowId, next));
-              closeFraming();
-            }}
-            onCancel={closeFraming}
-          />
-        ) : null}
-
-        <div className='mt-4 flex min-w-0 flex-col gap-3 border-border border-t pt-4 sm:flex-row sm:items-center sm:justify-between'>
-          <p className='min-w-0 text-muted-foreground text-xs'>
-            {dirty
-              ? 'Nothing publishes until you Save · Saves separately from Site settings'
-              : 'Saves separately from Site settings above · neither Save touches the other'}
-          </p>
-          <div className='flex shrink-0 items-center justify-end gap-2'>
-            <Button
-              type='button'
-              disabled={!dirty || saving || hasBlocker || hasBlankAlt || pendingUploads.length > 0}
-              aria-busy={saving}
-              onClick={() => {
-                setFieldErrors({});
-                // #383: only framing DIFFERENCES ride the Save, compared
-                // against the SEEDED baseline (not the latest refetch): an
-                // older tab's unchanged framing must be omitted so a newer
-                // server crop survives.
-                save.mutate(reelSaveInput(draft, prevSaved ?? savedDraft));
+          {activeFramingRowId && framingFrame && framingSrc ? (
+            <ReelFramingDialog
+              key={activeFramingRowId}
+              src={framingSrc}
+              alt={framingTitle}
+              initial={framingSessionRef.current?.initial ?? framingFrame.framing ?? null}
+              mode={reelFramingMode(draft, allPhotos, activeFramingRowId)}
+              inactiveReason={
+                framingFrame.source !== 'gallery' || isCurrentlyPublic(framingGalleryId ?? '')
+                  ? 'not-shown'
+                  : 'hidden'
+              }
+              onApply={(next) => {
+                updateDraft((current) => applyReelFraming(current, activeFramingRowId, next));
+                closeFraming();
               }}
-            >
-              {saving ? <PendingSpinner /> : null}
-              {saving ? SAVING_LABEL : 'Save'}
-            </Button>
-          </div>
-        </div>
-      </CardContent>
-    </Card>
+              onCancel={closeFraming}
+            />
+          ) : null}
+        </CardContent>
+      </Card>
+    </section>
   );
 }

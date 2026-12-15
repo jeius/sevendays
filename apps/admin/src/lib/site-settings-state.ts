@@ -125,6 +125,36 @@ export function buildSiteSettingsSavePayload(
   return payload;
 }
 
+/**
+ * #394: effective dirty comparison for the Site editor. Two states are the
+ * same draft when their Save payloads are identical: trimmed text ('' and
+ * all-whitespace both become null), the banner switch, and the logo
+ * tri-state (absent key = keep, null = explicit remove, string = staged
+ * replace). Transient upload progress is unfinished work tracked separately
+ * by the editor, never part of this comparison.
+ */
+export function isSiteSettingsDirty(
+  draft: SiteSettingsEditorState,
+  baseline: SiteSettingsEditorState
+): boolean {
+  const draftPayload = buildSiteSettingsSavePayload(draft);
+  const baselinePayload = buildSiteSettingsSavePayload(baseline);
+  if (draftPayload.bannerIsActive !== baselinePayload.bannerIsActive) {
+    return true;
+  }
+  for (const field of TEXT_FIELDS) {
+    if (draftPayload[field] !== baselinePayload[field]) {
+      return true;
+    }
+  }
+  const draftHasLogoKey = 'logoImageKey' in draftPayload;
+  const baselineHasLogoKey = 'logoImageKey' in baselinePayload;
+  if (draftHasLogoKey !== baselineHasLogoKey) {
+    return true;
+  }
+  return draftHasLogoKey && draftPayload.logoImageKey !== baselinePayload.logoImageKey;
+}
+
 /** The two format pre-flights the API schema enforces (socials are URLs,
  * contact is an email), surfaced inline BEFORE the save; everything else
  * (length caps) the API owns, its 400 details landing via

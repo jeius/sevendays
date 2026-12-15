@@ -150,11 +150,35 @@ const CLEANUP_WARNING = 'The reel was updated, but photo cleanup couldn’t be c
 const REMOVAL_WARNING =
   'If you save this removal, you’ll need to upload this photo again to add it back to the reel.';
 
+// #394: a releasable hold for one browser-direct media PUT, so a target
+// case can confirm Discard while the upload is still in flight and release
+// the completion only afterwards.
+function mediaPutGate() {
+  let release;
+  const promise = new Promise((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
 // Mutable fixture state. `saveMode`: 'complete' | 'unconfirmed' publish;
 // 'fail' answers a pre-commit 400 and publishes nothing.
 const state = {
   staffReel: { rotationEnabled: false, frames: [] },
   saveMode: 'complete',
+  // #394 Site fixture write/read state and independent counters. Site reads
+  // are public; Site saves are the one additional allowed admin write.
+  siteSettings: { ...EMPTY_SITE_SETTINGS },
+  siteSaveMode: 'complete',
+  siteReadDelayMs: 0,
+  siteSaveDelayMs: 0,
+  siteSettingsReads: 0,
+  siteSettingsPuts: [],
+  siteSettingsSaves: [],
+  siteSettingsWrites: 0,
+  reelReads: 0,
+  reelPuts: 0,
+  mediaPutGate: null,
   // #383 framing phase controls: the asymmetric JPEG, the mutable Gallery
   // read (hidden retained picks), and short delays that make "pending" and
   // "saving" states observable instead of racy.
@@ -162,6 +186,7 @@ const state = {
   galleryPhotos: [GALLERY_PHOTO],
   presignDelayMs: 0,
   saveDelayMs: 0,
+  reelReadDelayMs: 0,
   // #383 final-review controls: delayed/broken image sources and a failing
   // background reel read, so loading, error and retry states are observable.
   imageDelayMs: 0,
@@ -300,8 +325,13 @@ const fixture = createServer((req, res) => {
           contentType: req.headers['content-type'] ?? null,
           bytes: bodyBuf,
         });
-        res.writeHead(200, cors);
-        res.end();
+        if (state.mediaPutGate) {
+          await state.mediaPutGate.promise;
+        }
+        if (!res.destroyed) {
+          res.writeHead(200, cors);
+          res.end();
+        }
         return;
       }
       if (path.startsWith('/images/')) {
@@ -350,13 +380,54 @@ const fixture = createServer((req, res) => {
         return;
       }
       if (path === '/api/v1/admin/home-reel' && req.method === 'GET') {
+        state.reelReads += 1;
         recordStaffRead();
+        if (state.reelReadDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, state.reelReadDelayMs));
+        }
         if (state.reelReadMode === 'fail') {
           return json(500, { error: 'Fixture forced background read failure.' });
         }
         return json(200, state.staffReel);
       }
+      if (path === '/api/v1/admin/site-settings' && req.method === 'PUT') {
+        state.siteSettingsWrites += 1;
+        state.siteSettingsPuts.push({ body: parsed, hasAuth });
+        if (state.siteSaveDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, state.siteSaveDelayMs));
+        }
+        if (state.siteSaveMode === 'fail') {
+          const failure = {
+            error: 'Fixture forced Site save failure.',
+            details: [{ path: ['brandName'], message: 'Fixture rejected brand name.' }],
+          };
+          state.siteSettingsSaves.push({
+            body: parsed,
+            hasAuth,
+            responseBody: null,
+            mode: 'fail',
+          });
+          return json(400, failure);
+        }
+        const { logoImageKey, ...siteFields } = parsed ?? {};
+        const next = { ...state.siteSettings, ...siteFields };
+        if (logoImageKey === null) {
+          next.logoImageUrl = null;
+        } else if (typeof logoImageKey === 'string') {
+          next.logoImageUrl = `${fixtureOrigin}/images/site-logo-${encodeURIComponent(logoImageKey)}.jpg`;
+        }
+        state.siteSettings = next;
+        const responseBody = { ...state.siteSettings };
+        state.siteSettingsSaves.push({
+          body: parsed,
+          hasAuth,
+          responseBody,
+          mode: 'complete',
+        });
+        return json(200, responseBody);
+      }
       if (path === '/api/v1/admin/home-reel' && req.method === 'PUT') {
+        state.reelPuts += 1;
         if (state.saveDelayMs > 0) {
           await new Promise((resolve) => setTimeout(resolve, state.saveDelayMs));
         }
@@ -406,8 +477,13 @@ const fixture = createServer((req, res) => {
       }
       if (req.method === 'GET') {
         switch (path) {
-          case '/api/v1/site-settings':
-            return json(200, EMPTY_SITE_SETTINGS);
+          case '/api/v1/site-settings': {
+            state.siteSettingsReads += 1;
+            if (state.siteReadDelayMs > 0) {
+              await new Promise((resolve) => setTimeout(resolve, state.siteReadDelayMs));
+            }
+            return json(200, state.siteSettings);
+          }
           case '/api/v1/home-reel':
             return json(200, publicReel());
           case '/api/v1/admin/gallery-categories':
@@ -666,6 +742,139 @@ const rowOrder = (page) =>
     [...document.querySelectorAll('[data-reel-row]')].map((el) => el.getAttribute('data-reel-row'))
   );
 
+// --- #394 section actions / independent drafts ---------------------------
+async function waitUntil(predicate, timeoutMs = 10_000) {
+  const evaluate = () =>
+    Promise.resolve()
+      .then(predicate)
+      .catch(() => false);
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await evaluate()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+  return Boolean(await evaluate());
+}
+
+const section = (page, key) => page.locator(`section[data-settings-section="${key}"]`);
+const sectionButton = (page, key, name) =>
+  section(page, key).getByRole('button', { name, exact: true });
+
+async function clickSectionButton(page, key, name) {
+  const button = sectionButton(page, key, name);
+  if ((await button.count()) === 0) return false;
+  if (!(await button.first().isEnabled())) return false;
+  await button.first().click();
+  return true;
+}
+
+async function reloadSettings(page) {
+  // Let an in-flight request from the previous fixture state settle before
+  // navigating, so the dev server does not reset an aborted fetch.
+  await page.waitForLoadState('networkidle').catch(() => undefined);
+  await page.waitForTimeout(250);
+  let rendered = false;
+  for (let attempt = 0; attempt < 2 && !rendered; attempt += 1) {
+    await page.reload({ waitUntil: 'networkidle', timeout: 60_000 });
+    await selectSiteTab(page);
+    rendered = await page
+      .getByRole('heading', { name: 'Upload to Reel' })
+      .waitFor({ timeout: 12_000 })
+      .then(() => true)
+      .catch(() => false);
+  }
+  if (!rendered) {
+    throw new Error('settings screen did not render after reload');
+  }
+}
+
+function reset394Fixture() {
+  state.mediaPutGate?.release?.();
+  state.mediaPutGate = null;
+  state.staffReel = { rotationEnabled: false, frames: [] };
+  state.siteSettings = {
+    ...EMPTY_SITE_SETTINGS,
+    brandName: 'Sevendays Studio',
+    homeTitle: 'Baseline headline',
+    contactPhone: '+63 917 000 0000',
+  };
+  state.siteSaveMode = 'complete';
+  state.siteReadDelayMs = 0;
+  state.siteSaveDelayMs = 0;
+  state.reelReadDelayMs = 0;
+  state.saveMode = 'complete';
+  state.saveDelayMs = 0;
+  state.presignDelayMs = 0;
+  state.reelReadMode = 'ok';
+  state.galleryPhotos = [GALLERY_PHOTO, GALLERY_PHOTO_2];
+}
+
+async function dirtySite(page, value = 'Task 2 Site edit') {
+  const input = section(page, 'site').getByLabel('Brand name', { exact: true });
+  if ((await input.count()) !== 1 || !(await input.isEnabled())) return false;
+  await input.fill(value);
+  return true;
+}
+
+async function addGalleryPhotoTwo(page) {
+  const add = page.getByRole('button', {
+    name: 'Gallery portrait two, Portraits, Add to reel',
+    exact: true,
+  });
+  if ((await add.count()) === 0 || !(await add.first().isEnabled())) return false;
+  await add.first().click();
+  return true;
+}
+
+async function openDiscardDialog(page, key) {
+  if (!(await clickSectionButton(page, key, 'Discard'))) return false;
+  return page
+    .getByRole('alertdialog')
+    .waitFor({ timeout: 5_000 })
+    .then(() => true)
+    .catch(() => false);
+}
+
+async function discardWithConfirm(page, key) {
+  if (!(await openDiscardDialog(page, key))) return false;
+  const confirm = page.getByRole('button', { name: 'Discard changes', exact: true });
+  if ((await confirm.count()) === 0) return false;
+  await confirm.first().click();
+  return page
+    .getByRole('alertdialog')
+    .waitFor({ state: 'detached', timeout: 10_000 })
+    .then(() => true)
+    .catch(() => false);
+}
+
+const sectionStatus = async (page, key) => {
+  const status = section(page, key).getByRole('status');
+  return (await status.count()) > 0 ? ((await status.first().textContent()) ?? '').trim() : null;
+};
+
+async function stickySnapshot(page) {
+  return page.evaluate(() => {
+    const topbar = document.querySelector('header.sticky.top-0');
+    const headers = [...document.querySelectorAll('[data-section-actions]')].map((header) => {
+      const box = header.getBoundingClientRect();
+      const owner = header.closest('section');
+      const ownerBox = owner?.getBoundingClientRect();
+      return {
+        title: header.getAttribute('data-section-title'),
+        top: Math.round(box.top),
+        bottom: Math.round(box.bottom),
+        ownerTop: ownerBox ? Math.round(ownerBox.top) : null,
+        ownerBottom: ownerBox ? Math.round(ownerBox.bottom) : null,
+      };
+    });
+    return {
+      topbarBottom: topbar ? Math.round(topbar.getBoundingClientRect().bottom) : null,
+      headers,
+      scrollY: Math.round(window.scrollY),
+    };
+  });
+}
+
 async function dragCropper(page, dx, dy) {
   const box = await page.getByTestId('reel-framing-box').boundingBox();
   if (!box) return false;
@@ -815,7 +1024,14 @@ try {
       }
       return route.fulfill({ response });
     } catch (err) {
-      state.routeErrors.push((err instanceof Error ? err.message : String(err)).split('\n')[0]);
+      let routeLabel = route.request().url();
+      try {
+        const parsed = new URL(routeLabel);
+        routeLabel = `${route.request().method()} ${parsed.origin}${parsed.pathname}`;
+      } catch {}
+      state.routeErrors.push(
+        `${routeLabel}: ${(err instanceof Error ? err.message : String(err)).split('\n')[0]}`
+      );
       return route.abort();
     }
   });
@@ -2031,6 +2247,531 @@ try {
     `refetched=${c1Refetched} saved=${c1Saved} omitGallery=${c1OmitsGallery} omitRetained=${c1OmitsRetained} serverSurvived=${c1ServerSurvived} reopenedGallery=${JSON.stringify(c1ReopenedGallery)} reopenedRetained=${JSON.stringify(c1ReopenedRetained)} body=${JSON.stringify(c1Body?.frames)}`
   );
 
+  // ================= #394 independent section actions and drafts =================
+  // Same context, fixture and sign-in. Fresh state per case; independent
+  // Site/Reel read and write counters make a cross-form write visible.
+  reset394Fixture();
+  await reloadSettings(page);
+
+  // Case: the compact sticky action headers hand off at the section
+  // boundary, one active at a time, in both scroll directions.
+  const sectionGeometry = await page
+    .evaluate(() => {
+      const site = document.querySelector('section[data-settings-section="site"]');
+      const reel = document.querySelector('section[data-settings-section="homepage-reel"]');
+      if (!site || !reel) return null;
+      return {
+        siteTop: site.getBoundingClientRect().top + window.scrollY,
+        reelTop: reel.getBoundingClientRect().top + window.scrollY,
+      };
+    })
+    .catch(() => null);
+  const stickyAt = async (scrollY) => {
+    await page.evaluate((y) => window.scrollTo(0, y), scrollY);
+    await page.waitForTimeout(250);
+    return stickySnapshot(page);
+  };
+  const activeTitle = (snapshot) => {
+    if (!snapshot || snapshot.topbarBottom === null) return null;
+    const active = snapshot.headers.filter(
+      (header) => Math.abs(header.top - snapshot.topbarBottom) <= 1
+    );
+    return active.length === 1 ? active[0].title : null;
+  };
+  let stickySite = null;
+  let stickyReel = null;
+  let stickyBack = null;
+  if (sectionGeometry) {
+    stickySite = await stickyAt(sectionGeometry.siteTop + 160);
+    stickyReel = await stickyAt(sectionGeometry.reelTop + 160);
+    stickyBack = await stickyAt(sectionGeometry.siteTop + 160);
+  }
+  check(
+    'section-actions-sticky-handoff',
+    activeTitle(stickySite) === 'Site' &&
+      activeTitle(stickyReel) === 'Homepage Reel' &&
+      activeTitle(stickyBack) === 'Site' &&
+      stickySite?.headers.length === 2 &&
+      stickyReel?.headers.length === 2,
+    `siteActive=${activeTitle(stickySite)} reelActive=${activeTitle(stickyReel)} backActive=${activeTitle(stickyBack)} headers=${JSON.stringify((stickySite?.headers ?? []).map((h) => `${h.title}@${h.top}`))}`
+  );
+  await page.evaluate(() => window.scrollTo(0, 0));
+
+  // Case: both sections dirty, Site Save writes exactly one Site PUT and
+  // no Reel PUT; the Reel draft and dirty status stay untouched.
+  const sitePutsBeforeA = state.siteSettingsPuts.length;
+  const reelPutsBeforeA = state.reelPuts;
+  const siteDirtyA = await dirtySite(page, 'Task 2 Site save');
+  const reelDirtyA = await addGalleryPhotoTwo(page);
+  await page.waitForTimeout(200);
+  const reelOrderA = await rowOrder(page);
+  const bothDirtyA =
+    (await sectionStatus(page, 'site')) === 'Unsaved changes' &&
+    (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes';
+  const siteSaveClickedA = await clickSectionButton(page, 'site', 'Save');
+  const sitePutA = await waitUntil(() => state.siteSettingsPuts.length === sitePutsBeforeA + 1);
+  await page.waitForTimeout(400);
+  const siteSaveBodyA = state.siteSettingsPuts[sitePutsBeforeA];
+  check(
+    'section-actions-site-save-isolated',
+    siteDirtyA &&
+      reelDirtyA &&
+      bothDirtyA &&
+      siteSaveClickedA &&
+      sitePutA &&
+      state.reelPuts === reelPutsBeforeA &&
+      siteSaveBodyA?.hasAuth === true &&
+      siteSaveBodyA?.body?.brandName === 'Task 2 Site save' &&
+      (await sectionStatus(page, 'site')) === 'Saved' &&
+      (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes' &&
+      deepEq(await rowOrder(page), reelOrderA),
+    `siteDirty=${siteDirtyA} reelDirty=${reelDirtyA} bothDirty=${bothDirtyA} sitePut=${sitePutA} sitePuts=${state.siteSettingsPuts.length - sitePutsBeforeA} reelPuts=${state.reelPuts - reelPutsBeforeA} auth=${siteSaveBodyA?.hasAuth} brand=${siteSaveBodyA?.body?.brandName} siteStatus=${await sectionStatus(page, 'site')} reelStatus=${await sectionStatus(page, 'homepage-reel')} reelOrder=${JSON.stringify(await rowOrder(page))}`
+  );
+
+  // Case: the reverse from a fresh fixture. Reel Save writes exactly one
+  // Reel PUT and no Site PUT; the Site draft and dirty status stay.
+  reset394Fixture();
+  await reloadSettings(page);
+  const sitePutsBeforeB = state.siteSettingsPuts.length;
+  const reelPutsBeforeB = state.reelPuts;
+  const siteDirtyB = await dirtySite(page, 'Task 2 reverse Site');
+  const reelDirtyB = await addGalleryPhotoTwo(page);
+  await page.waitForTimeout(200);
+  const siteValueB = await section(page, 'site')
+    .getByLabel('Brand name', { exact: true })
+    .inputValue()
+    .catch(() => null);
+  const reelSaveClickedB = await clickSectionButton(page, 'homepage-reel', 'Save');
+  const reelPutB = await waitUntil(() => state.reelPuts === reelPutsBeforeB + 1);
+  await page.waitForTimeout(400);
+  const reelSaveB = state.saves[state.saves.length - 1];
+  check(
+    'section-actions-reel-save-isolated',
+    siteDirtyB &&
+      reelDirtyB &&
+      reelSaveClickedB &&
+      reelPutB &&
+      state.siteSettingsPuts.length === sitePutsBeforeB &&
+      deepEq(reelSaveB?.body?.frames, [
+        { source: 'gallery', galleryPhotoId: GALLERY_PHOTO_2_ID },
+      ]) &&
+      reelSaveB?.hasAuth === true &&
+      (await sectionStatus(page, 'homepage-reel')) === 'Saved' &&
+      (await sectionStatus(page, 'site')) === 'Unsaved changes' &&
+      (await section(page, 'site')
+        .getByLabel('Brand name', { exact: true })
+        .inputValue()
+        .catch(() => null)) === siteValueB,
+    `siteDirty=${siteDirtyB} reelDirty=${reelDirtyB} reelPut=${reelPutB} sitePuts=${state.siteSettingsPuts.length - sitePutsBeforeB} reelPuts=${state.reelPuts - reelPutsBeforeB} siteStatus=${await sectionStatus(page, 'site')} reelStatus=${await sectionStatus(page, 'homepage-reel')} siteValue="${siteValueB}" frames=${JSON.stringify(reelSaveB?.body?.frames)}`
+  );
+
+  // Case: Keep editing and Escape close the confirmation without writing,
+  // clearing or publishing either draft.
+  reset394Fixture();
+  await reloadSettings(page);
+  const sitePutsBeforeC = state.siteSettingsPuts.length;
+  const reelPutsBeforeC = state.reelPuts;
+  const siteDirtyC = await dirtySite(page, 'Task 2 cancel edit');
+  const reelDirtyC = await addGalleryPhotoTwo(page);
+  await page.waitForTimeout(200);
+  const reelOrderC = await rowOrder(page);
+  const siteDialogC = await openDiscardDialog(page, 'site');
+  const siteDialogTitleC =
+    (await page
+      .getByRole('alertdialog')
+      .getByRole('heading')
+      .textContent()
+      .catch(() => '')) ?? '';
+  const keepEditingC = await page
+    .getByRole('button', { name: 'Keep editing', exact: true })
+    .click()
+    .then(() => true)
+    .catch(() => false);
+  await page
+    .getByRole('alertdialog')
+    .waitFor({ state: 'detached', timeout: 10_000 })
+    .catch(() => undefined);
+  const reelDialogC = await openDiscardDialog(page, 'homepage-reel');
+  await page.keyboard.press('Escape');
+  await page
+    .getByRole('alertdialog')
+    .waitFor({ state: 'detached', timeout: 10_000 })
+    .catch(() => undefined);
+  const draftsHeldC =
+    (await section(page, 'site')
+      .getByLabel('Brand name', { exact: true })
+      .inputValue()
+      .catch(() => null)) === 'Task 2 cancel edit' &&
+    deepEq(await rowOrder(page), reelOrderC) &&
+    (await sectionStatus(page, 'site')) === 'Unsaved changes' &&
+    (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes';
+  const focusAfterCancelC = await waitUntil(
+    () =>
+      sectionButton(page, 'homepage-reel', 'Discard').evaluate(
+        (el) => el === document.activeElement
+      ),
+    3_000
+  );
+  check(
+    'section-actions-keep-editing-and-escape',
+    siteDirtyC &&
+      reelDirtyC &&
+      siteDialogC &&
+      siteDialogTitleC.includes('Discard Site changes?') &&
+      keepEditingC &&
+      reelDialogC &&
+      draftsHeldC &&
+      focusAfterCancelC &&
+      state.siteSettingsPuts.length === sitePutsBeforeC &&
+      state.reelPuts === reelPutsBeforeC,
+    `siteDirty=${siteDirtyC} reelDirty=${reelDirtyC} siteDialog=${siteDialogC} title="${siteDialogTitleC}" keepEditing=${keepEditingC} reelDialog=${reelDialogC} held=${draftsHeldC} focusBack=${focusAfterCancelC} sitePuts=${state.siteSettingsPuts.length - sitePutsBeforeC} reelPuts=${state.reelPuts - reelPutsBeforeC}`
+  );
+
+  // Case: confirmed Discard restores only Site from the latest saved read,
+  // then a double-clicked Reel Save still writes exactly once.
+  const sitePutsBeforeD = state.siteSettingsPuts.length;
+  const reelPutsBeforeD = state.reelPuts;
+  const siteDiscardD = await discardWithConfirm(page, 'site');
+  await page.waitForTimeout(400);
+  const siteDiscardIsolated =
+    (await sectionStatus(page, 'site')) === 'Saved' &&
+    (await section(page, 'site')
+      .getByLabel('Brand name', { exact: true })
+      .inputValue()
+      .catch(() => null)) === 'Sevendays Studio' &&
+    (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes' &&
+    deepEq(await rowOrder(page), reelOrderC) &&
+    state.siteSettingsPuts.length === sitePutsBeforeD &&
+    state.reelPuts === reelPutsBeforeD;
+  const focusAfterDiscardD = await waitUntil(
+    () => page.evaluate(() => document.activeElement?.id === 'site-section-heading'),
+    3_000
+  );
+  state.saveDelayMs = 500;
+  const reelSaveD = section(page, 'homepage-reel').getByRole('button', {
+    name: 'Save',
+    exact: true,
+  });
+  const doubleClickedD =
+    (await reelSaveD.count()) === 1
+      ? await reelSaveD
+          .evaluate((el) => {
+            el.click();
+            el.click();
+          })
+          .then(() => true)
+          .catch(() => false)
+      : false;
+  const reelPutD = await waitUntil(() => state.reelPuts === reelPutsBeforeD + 1);
+  await page.waitForTimeout(900);
+  state.saveDelayMs = 0;
+  check(
+    'section-actions-discard-isolated-and-double-click',
+    siteDiscardD &&
+      siteDiscardIsolated &&
+      focusAfterDiscardD &&
+      doubleClickedD &&
+      reelPutD &&
+      state.siteSettingsPuts.length === sitePutsBeforeD &&
+      state.reelPuts === reelPutsBeforeD + 1 &&
+      (await sectionStatus(page, 'homepage-reel')) === 'Saved',
+    `siteDiscard=${siteDiscardD} isolated=${siteDiscardIsolated} focusHeading=${focusAfterDiscardD} doubleClicked=${doubleClickedD} reelPut=${reelPutD} sitePuts=${state.siteSettingsPuts.length - sitePutsBeforeD} reelPuts=${state.reelPuts - reelPutsBeforeD} siteStatus=${await sectionStatus(page, 'site')} reelStatus=${await sectionStatus(page, 'homepage-reel')}`
+  );
+
+  // Case: a rejected Site Save keeps both drafts and emits one PUT even on
+  // a double click; a rejected Reel Save keeps both drafts too.
+  reset394Fixture();
+  await reloadSettings(page);
+  const sitePutsBeforeE = state.siteSettingsPuts.length;
+  const reelPutsBeforeE = state.reelPuts;
+  await dirtySite(page, 'Task 2 rejected Site');
+  await addGalleryPhotoTwo(page);
+  await page.waitForTimeout(200);
+  const reelOrderE = await rowOrder(page);
+  state.siteSaveMode = 'fail';
+  state.siteSaveDelayMs = 150;
+  const siteSaveE = section(page, 'site').getByRole('button', { name: 'Save', exact: true });
+  const siteDoubleClickedE =
+    (await siteSaveE.count()) === 1
+      ? await siteSaveE
+          .evaluate((el) => {
+            el.click();
+            el.click();
+          })
+          .then(() => true)
+          .catch(() => false)
+      : false;
+  const sitePutE = await waitUntil(() => state.siteSettingsPuts.length === sitePutsBeforeE + 1);
+  const siteFailureE = await waitForBodyText(page, 'Fixture rejected brand name.');
+  await page.waitForTimeout(300);
+  state.siteSaveMode = 'complete';
+  state.siteSaveDelayMs = 0;
+  const siteKeptE =
+    (await section(page, 'site')
+      .getByLabel('Brand name', { exact: true })
+      .inputValue()
+      .catch(() => null)) === 'Task 2 rejected Site' &&
+    (await sectionStatus(page, 'site')) === 'Unsaved changes' &&
+    (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes' &&
+    deepEq(await rowOrder(page), reelOrderE);
+  const staleCountsAfterSiteFail =
+    state.siteSettingsPuts.length === sitePutsBeforeE + 1 && state.reelPuts === reelPutsBeforeE;
+  const reelOrderE2 = await rowOrder(page);
+  state.saveMode = 'fail';
+  const reelSaveClickedE = await clickSectionButton(page, 'homepage-reel', 'Save');
+  const reelPutE = await waitUntil(() => state.reelPuts === reelPutsBeforeE + 1);
+  const reelFailureE = await waitForBodyText(page, 'Fixture forced pre-commit failure.');
+  state.saveMode = 'complete';
+  await page.waitForTimeout(300);
+  const reelKeptE =
+    deepEq(await rowOrder(page), reelOrderE2) &&
+    (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes' &&
+    (await section(page, 'site')
+      .getByLabel('Brand name', { exact: true })
+      .inputValue()
+      .catch(() => null)) === 'Task 2 rejected Site';
+  check(
+    'section-actions-failed-save-preserves',
+    siteDoubleClickedE &&
+      sitePutE &&
+      siteFailureE &&
+      staleCountsAfterSiteFail &&
+      siteKeptE &&
+      reelSaveClickedE &&
+      reelPutE &&
+      reelFailureE &&
+      state.reelPuts === reelPutsBeforeE + 1 &&
+      state.siteSettingsPuts.length === sitePutsBeforeE + 1 &&
+      reelKeptE,
+    `siteDoubleClicked=${siteDoubleClickedE} sitePut=${sitePutE} siteFailure=${siteFailureE} sitePuts=${state.siteSettingsPuts.length - sitePutsBeforeE} siteKept=${siteKeptE} reelSave=${reelSaveClickedE} reelPut=${reelPutE} reelFailure=${reelFailureE} reelPuts=${state.reelPuts - reelPutsBeforeE} reelKept=${reelKeptE}`
+  );
+
+  // Case: a newer read while both drafts are dirty changes neither field
+  // nor order; confirmed Discard restores each from the newest read,
+  // including saved framing and a hidden retained row. An unrelated Reel
+  // Save after that discard emits no phantom framing.
+  reset394Fixture();
+  await reloadSettings(page);
+  const sitePutsBeforeF = state.siteSettingsPuts.length;
+  const reelPutsBeforeF = state.reelPuts;
+  await dirtySite(page, 'Task 2 local Site');
+  await addGalleryPhotoTwo(page);
+  await page.waitForTimeout(200);
+  const localOrderF = await rowOrder(page);
+  state.siteSettings = {
+    ...state.siteSettings,
+    brandName: 'Externally updated Site',
+    homeTitle: 'Externally updated headline',
+  };
+  state.galleryPhotos = [{ ...GALLERY_PHOTO, isActive: false }, GALLERY_PHOTO_2];
+  state.staffReel = {
+    rotationEnabled: true,
+    frames: [
+      {
+        id: GALLERY_PHOTO_2_ID,
+        photoUrl: GALLERY_PHOTO_2.photoUrl,
+        title: GALLERY_PHOTO_2.title,
+        galleryPhotoId: GALLERY_PHOTO_2_ID,
+        isPublic: true,
+        source: 'gallery',
+        framing: { x: 0.25, y: 0.4, zoom: 1.5 },
+      },
+      {
+        id: GALLERY_PHOTO_ID,
+        photoUrl: GALLERY_PHOTO.photoUrl,
+        title: GALLERY_PHOTO.title,
+        galleryPhotoId: GALLERY_PHOTO_ID,
+        isPublic: false,
+        source: 'gallery',
+        framing: { x: 0.8, y: 0.2, zoom: 2 },
+      },
+    ],
+  };
+  const siteReadsBeforeF = state.siteSettingsReads;
+  const reelReadsBeforeF = state.reelReads;
+  state.siteReadDelayMs = 250;
+  state.reelReadDelayMs = 250;
+  // Site's refetchOnWindowFocus refreshes only a stale query (the shared
+  // 5-minute staleness window). Shift the browser clock past that window
+  // for the focus event, then restore it once both delayed reads land.
+  await page.evaluate(() => {
+    const realNow = Date.now.bind(Date);
+    globalThis.__probeRealNow = realNow;
+    Date.now = () => realNow() + 6 * 60 * 1000;
+    window.dispatchEvent(new Event('visibilitychange'));
+  });
+  const refetchedF = await waitUntil(
+    () => state.siteSettingsReads > siteReadsBeforeF && state.reelReads > reelReadsBeforeF,
+    15_000
+  );
+  await page.waitForTimeout(700);
+  await page.evaluate(() => {
+    if (globalThis.__probeRealNow) {
+      Date.now = globalThis.__probeRealNow;
+      delete globalThis.__probeRealNow;
+    }
+  });
+  state.siteReadDelayMs = 0;
+  state.reelReadDelayMs = 0;
+  const newerReadHeldF =
+    (await section(page, 'site')
+      .getByLabel('Brand name', { exact: true })
+      .inputValue()
+      .catch(() => null)) === 'Task 2 local Site' &&
+    deepEq(await rowOrder(page), localOrderF) &&
+    (await sectionStatus(page, 'site')) === 'Unsaved changes' &&
+    (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes';
+  const siteDiscardF = await discardWithConfirm(page, 'site');
+  await page.waitForTimeout(400);
+  const siteRestoredF =
+    (await section(page, 'site')
+      .getByLabel('Brand name', { exact: true })
+      .inputValue()
+      .catch(() => null)) === 'Externally updated Site' &&
+    (await sectionStatus(page, 'site')) === 'Saved' &&
+    (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes' &&
+    deepEq(await rowOrder(page), localOrderF);
+  const reelDiscardF = await discardWithConfirm(page, 'homepage-reel');
+  await page.waitForTimeout(500);
+  const restoredOrderF = await rowOrder(page);
+  const reelRestoredF =
+    (await sectionStatus(page, 'homepage-reel')) === 'Saved' &&
+    deepEq(restoredOrderF, [`gallery:${GALLERY_PHOTO_2_ID}`, `gallery:${GALLERY_PHOTO_ID}`]) &&
+    (await section(page, 'homepage-reel').getByText('Not public', { exact: true }).count()) === 1 &&
+    state.siteSettingsPuts.length === sitePutsBeforeF &&
+    state.reelPuts === reelPutsBeforeF;
+  let restoredFramingF = false;
+  try {
+    await openFraming(page, 'Gallery portrait two');
+    restoredFramingF = deepEq(framingOf(await readCanonical(page)), {
+      x: 0.25,
+      y: 0.4,
+      zoom: 1.5,
+    });
+    await page.getByRole('button', { name: 'Cancel' }).click();
+  } catch {
+    restoredFramingF = false;
+  }
+  // Unrelated edit + Save after Discard: no phantom framing for unchanged
+  // rows, and the hidden retained row keeps its slot.
+  await page.locator('label[for="homeReelRotation-input"]').click();
+  const reelSaveF = await clickSectionButton(page, 'homepage-reel', 'Save');
+  const reelPutF = await waitUntil(() => state.reelPuts === reelPutsBeforeF + 1);
+  await page.waitForTimeout(400);
+  const saveBodyF = state.saves[state.saves.length - 1]?.body;
+  const phantomFreeF =
+    reelSaveF &&
+    reelPutF &&
+    deepEq(saveBodyF?.frames, [
+      { source: 'gallery', galleryPhotoId: GALLERY_PHOTO_2_ID },
+      { source: 'gallery', galleryPhotoId: GALLERY_PHOTO_ID },
+    ]) &&
+    saveBodyF?.frames.every((frame) => !('framing' in frame));
+  check(
+    'section-actions-newer-read-holds-until-discard',
+    refetchedF &&
+      newerReadHeldF &&
+      siteDiscardF &&
+      siteRestoredF &&
+      reelDiscardF &&
+      reelRestoredF &&
+      restoredFramingF &&
+      phantomFreeF,
+    `refetched=${refetchedF} reads=${state.siteSettingsReads - siteReadsBeforeF}/${state.reelReads - reelReadsBeforeF} held=${newerReadHeldF} siteDiscard=${siteDiscardF} siteRestored=${siteRestoredF} siteValue="${await section(
+      page,
+      'site'
+    )
+      .getByLabel('Brand name', { exact: true })
+      .inputValue()
+      .catch(
+        () => null
+      )}" siteStatus=${await sectionStatus(page, 'site')} reelDiscard=${reelDiscardF} reelRestored=${reelRestoredF} framing=${restoredFramingF} phantomFree=${phantomFreeF} order=${JSON.stringify(restoredOrderF)} body=${JSON.stringify(saveBodyF?.frames)}`
+  );
+
+  // Case: confirmed Discard aborts a Reel upload, and its late completion
+  // cannot resurrect the discarded row; the Site form is untouched.
+  reset394Fixture();
+  await reloadSettings(page);
+  const sitePutsBeforeG = state.siteSettingsPuts.length;
+  const reelPutsBeforeG = state.reelPuts;
+  await addGalleryPhotoTwo(page);
+  await page.locator('#reelUploadAlt').fill('Late reel upload');
+  state.mediaPutGate = mediaPutGate();
+  const mediaPutsBeforeG = state.mediaPuts.length;
+  await page
+    .locator('input[type="file"][aria-label="Choose a photo to upload to the reel"]')
+    .setInputFiles({ name: 'late-reel.jpg', mimeType: 'image/jpeg', buffer: JPEG });
+  const latePutStartedG = await waitUntil(() => state.mediaPuts.length > mediaPutsBeforeG);
+  const reelDiscardG = await discardWithConfirm(page, 'homepage-reel');
+  const discardedG = await waitUntil(
+    async () => (await sectionStatus(page, 'homepage-reel')) === 'Saved'
+  );
+  const orderAfterDiscardG = await rowOrder(page);
+  state.mediaPutGate.release();
+  state.mediaPutGate = null;
+  await page.waitForTimeout(900);
+  check(
+    'section-actions-discard-aborts-reel-upload',
+    latePutStartedG &&
+      reelDiscardG &&
+      discardedG &&
+      deepEq(orderAfterDiscardG, []) &&
+      (await page.getByText('Late reel upload').count()) === 0 &&
+      (await sectionStatus(page, 'homepage-reel')) === 'Saved' &&
+      state.reelPuts === reelPutsBeforeG &&
+      state.siteSettingsPuts.length === sitePutsBeforeG,
+    `putStarted=${latePutStartedG} discard=${reelDiscardG} clean=${discardedG} order=${JSON.stringify(orderAfterDiscardG)} lateRows=${await page.getByText('Late reel upload').count()} status=${await sectionStatus(page, 'homepage-reel')} reelPuts=${state.reelPuts - reelPutsBeforeG} sitePuts=${state.siteSettingsPuts.length - sitePutsBeforeG}`
+  );
+
+  // Case: a logo upload is unfinished work (Discard enabled, Save not),
+  // and confirmed Discard cancels it; the late completion cannot resurrect
+  // or dirty the Site editor.
+  reset394Fixture();
+  await reloadSettings(page);
+  const sitePutsBeforeH = state.siteSettingsPuts.length;
+  const reelPutsBeforeH = state.reelPuts;
+  state.mediaPutGate = mediaPutGate();
+  const mediaPutsBeforeH = state.mediaPuts.length;
+  await page
+    .locator('input[type="file"][accept="image/jpeg,image/png"]')
+    .setInputFiles({ name: 'late-logo.jpg', mimeType: 'image/jpeg', buffer: JPEG });
+  const logoPutStartedH = await waitUntil(() => state.mediaPuts.length > mediaPutsBeforeH);
+  await page.waitForTimeout(300);
+  const unfinishedH =
+    (await sectionStatus(page, 'site')) === 'Unsaved changes' &&
+    (await sectionButton(page, 'site', 'Discard')
+      .isEnabled()
+      .catch(() => false)) &&
+    !(await sectionButton(page, 'site', 'Save')
+      .isEnabled()
+      .catch(() => false));
+  const siteDiscardH = await discardWithConfirm(page, 'site');
+  const logoDiscardedH = await waitUntil(
+    async () =>
+      (await sectionStatus(page, 'site')) === 'Saved' &&
+      (await page.getByText('Logo ready: save to bind it.').count()) === 0
+  );
+  state.mediaPutGate.release();
+  state.mediaPutGate = null;
+  await page.waitForTimeout(900);
+  check(
+    'section-actions-discard-cancels-site-logo',
+    logoPutStartedH &&
+      unfinishedH &&
+      siteDiscardH &&
+      logoDiscardedH &&
+      (await page.getByText('Logo ready: save to bind it.').count()) === 0 &&
+      (await page.getByText('Upload failed:').count()) === 0 &&
+      (await section(page, 'site')
+        .getByLabel('Brand name', { exact: true })
+        .inputValue()
+        .catch(() => null)) === 'Sevendays Studio' &&
+      (await sectionStatus(page, 'site')) === 'Saved' &&
+      state.siteSettingsPuts.length === sitePutsBeforeH &&
+      state.reelPuts === reelPutsBeforeH,
+    `putStarted=${logoPutStartedH} unfinished=${unfinishedH} discard=${siteDiscardH} clean=${logoDiscardedH} bound=${await page.getByText('Logo ready: save to bind it.').count()} failed=${await page.getByText('Upload failed:').count()} sitePuts=${state.siteSettingsPuts.length - sitePutsBeforeH} reelPuts=${state.reelPuts - reelPutsBeforeH}`
+  );
+
   await context.close();
   check(
     'framing-no-unexpected-writes',
@@ -2060,6 +2801,11 @@ console.log(
       presigns: state.presigns.length,
       mediaPuts: state.mediaPuts.length,
       saves: state.saves.length,
+      siteSettingsReads: state.siteSettingsReads,
+      siteSettingsPuts: state.siteSettingsPuts.length,
+      siteSettingsWrites: state.siteSettingsWrites,
+      reelReads: state.reelReads,
+      reelPuts: state.reelPuts,
       galleryWrites: state.galleryWrites,
       unexpectedWrites: state.unexpectedWrites,
       unexpectedGets: state.unexpectedGets,

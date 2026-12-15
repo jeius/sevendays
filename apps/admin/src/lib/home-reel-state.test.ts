@@ -95,6 +95,46 @@ describe('draftFromReel (read → draft)', () => {
   });
 });
 
+describe('discardReelEdits (confirmed Discard restores the newest saved reel)', () => {
+  it('Discard restores the newest reel, not edited order', () => {
+    const latest = adminHomeReelSchema.parse({
+      rotationEnabled: false,
+      frames: [
+        { ...galleryFrame(3, idC, true), framing: { x: 0.25, y: 0.4, zoom: 1.5 } },
+        { ...reelOnlyFrame(), framing: { x: 0.8, y: 0.2, zoom: 2 } },
+        { ...galleryFrame(1, idA, true), framing: { x: 0.5, y: 0.5, zoom: 1 } },
+      ],
+    });
+    const reset = seam.discardReelEdits(latest);
+    expect(reset.draft).toEqual(seam.draftFromReel(latest));
+    expect(reset.pending).toHaveLength(0);
+    expect(Object.keys(reset.previews)).toHaveLength(0);
+
+    // Re-saving an unrelated edit after Discard compares against the
+    // restored baseline and must not emit phantom framing changes.
+    const toggled = seam.setReelRotationEnabled(reset.draft, true);
+    expect(
+      seam.reelSaveInput(toggled, reset.draft).frames.every((frame) => !('framing' in frame))
+    ).toBe(true);
+    const reordered = seam.reorderHomeReelDraft(
+      reset.draft,
+      rowId(reset.draft.frames[2] as seam.HomeReelDraft['frames'][number]),
+      rowId(reset.draft.frames[0] as seam.HomeReelDraft['frames'][number])
+    );
+    expect(
+      seam.reelSaveInput(reordered, reset.draft).frames.every((frame) => !('framing' in frame))
+    ).toBe(true);
+  });
+
+  it('a fresh empty reel discards to an empty editor state', () => {
+    expect(seam.discardReelEdits(emptyReel)).toEqual({
+      draft: seam.draftFromReel(emptyReel),
+      pending: [],
+      previews: {},
+    });
+  });
+});
+
 describe('reorderHomeReelDraft (namespaced row ids)', () => {
   const draft: seam.HomeReelDraft = {
     rotationEnabled: true,

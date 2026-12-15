@@ -345,6 +345,21 @@ export type ReelEditorState = {
   previews: Record<string, string>;
 };
 
+/**
+ * #394: confirmed Discard rebuilds the whole editor state from the newest
+ * accepted saved read: a fresh draft seeded from that read (saved framing
+ * included), no pending upload rows and no local preview URLs. Keeping the
+ * returned draft as the new baseline lets a later unrelated Save emit only
+ * genuine differences (no phantom framing changes).
+ */
+export function discardReelEdits(latest: AdminHomeReel): ReelEditorState {
+  return {
+    draft: draftFromReel(latest),
+    pending: [],
+    previews: {},
+  };
+}
+
 export type BindReelUploadInput = {
   pendingId: string;
   stagingKey: string;
