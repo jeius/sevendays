@@ -3657,6 +3657,18 @@ try {
       return { ok: false, detail: 'missing See more dialog (resumable selection case)' };
     }
     const loaded24 = await loadGalleryPagesUntil(24);
+    // Focus may have fallen to body when the paging button disabled during
+    // the last fetch; start the containment walk from inside the dialog.
+    const dialogFocusReady = await waitUntil(
+      () =>
+        page.evaluate(() =>
+          Boolean(document.activeElement?.closest('[data-testid="reel-gallery-dialog"]'))
+        ),
+      1500
+    );
+    if (!dialogFocusReady) {
+      await galleryDialog().getByRole('button', { name: 'Close Gallery', exact: true }).focus();
+    }
     // Keyboard focus containment inside the dialog.
     let trapped = true;
     for (let i = 0; i < 18; i += 1) {
@@ -5119,6 +5131,1051 @@ try {
       detail: `put=${putStarted} active=${activeTransfer} dialog=${dialogOpened} keep=${keepEditing}/${transferHeld} bound=${keepBound} alt="${keepAlt}" noSave=${keepNoSave} error=${errorStateActive} cleared=${clearedAfterDiscard} revoked=${allUrlsRevokedAfterDiscard} noWrites=${discardNoWrites} memoryCleared=${memoryCleared} reAdded=${JSON.stringify(reAddedFraming)} old=${JSON.stringify(gallery2Framing)}`,
     };
   });
+
+  // ================= #394 settled verification matrix =================
+  // 320 / 390 / desktop widths in light and dark, all seven scenarios,
+  // keyboard-only actions, focus/label/scroll/overflow/framing audits and
+  // representative screenshots into the fresh evidence directory.
+  const MATRIX_CONFIGS = [
+    { id: '320-light', width: 320, height: 720, theme: 'light' },
+    { id: '320-dark', width: 320, height: 720, theme: 'dark' },
+    { id: '390-light', width: 390, height: 844, theme: 'light' },
+    { id: '390-dark', width: 390, height: 844, theme: 'dark' },
+    { id: 'desktop-light', width: 1280, height: 900, theme: 'light' },
+    { id: 'desktop-dark', width: 1280, height: 900, theme: 'dark' },
+  ];
+  const matrixActive = () =>
+    page.evaluate(() => {
+      const el = document.activeElement;
+      if (!el) return null;
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      const dialog = el.closest('[role="dialog"],[role="alertdialog"]');
+      const guard =
+        el.hasAttribute('data-base-ui-focus-guard') ||
+        Boolean(el.closest('[data-base-ui-focus-guard]'));
+      return {
+        tag: el.tagName,
+        id: el.id || null,
+        name: (el.getAttribute('aria-label') ?? el.textContent ?? '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 120),
+        inDialog: Boolean(dialog) || guard,
+        visible: rect.width > 0 && rect.height > 0,
+        focusRing:
+          (style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) >= 1) ||
+          (style.boxShadow !== 'none' && style.boxShadow.length > 0),
+      };
+    });
+  const matrixLayoutAudit = () =>
+    page.evaluate(() => {
+      const doc = document.documentElement;
+      const topbar = document.querySelector('header.sticky.top-0');
+      const sections = [...document.querySelectorAll('section[data-settings-section]')].map(
+        (el) => {
+          const rect = el.getBoundingClientRect();
+          return {
+            key: el.getAttribute('data-settings-section'),
+            left: Math.round(rect.left),
+            right: Math.round(rect.right),
+          };
+        }
+      );
+      return {
+        innerWidth: window.innerWidth,
+        scrollWidth: doc.scrollWidth,
+        bodyScrollWidth: document.body.scrollWidth,
+        noHorizontalOverflow:
+          doc.scrollWidth <= window.innerWidth + 1 &&
+          document.body.scrollWidth <= window.innerWidth + 1,
+        sectionsFit:
+          sections.length === 2 &&
+          sections.every((s) => s.left >= -1 && s.right <= window.innerWidth + 1),
+        dark: doc.classList.contains('dark'),
+        topbarBottom: topbar ? Math.round(topbar.getBoundingClientRect().bottom) : null,
+        bodyBg: getComputedStyle(document.body).backgroundColor,
+      };
+    });
+  const matrixLabelsOk = async () => {
+    const checks = [
+      section(page, 'site').getByRole('heading', { name: 'Site', exact: true }),
+      section(page, 'homepage-reel').getByRole('heading', {
+        name: 'Homepage Reel',
+        exact: true,
+      }),
+      page.getByLabel('Brand name', { exact: true }),
+      page.getByRole('heading', { name: 'Upload to Reel', exact: true }),
+      page.getByRole('heading', { name: 'Choose from Gallery', exact: true }),
+      sectionButton(page, 'site', 'Save'),
+      sectionButton(page, 'site', 'Discard'),
+      sectionButton(page, 'homepage-reel', 'Save'),
+      sectionButton(page, 'homepage-reel', 'Discard'),
+    ];
+    for (const locator of checks) {
+      if ((await locator.count()) === 0) return false;
+      if (!(await locator.first().isVisible())) return false;
+    }
+    return true;
+  };
+  const matrixKeyboardPress = async (locator, key = 'Enter') => {
+    if ((await locator.count()) === 0) return false;
+    const target = locator.first();
+    await target.focus();
+    await page.waitForTimeout(30);
+    await page.keyboard.press(key);
+    return true;
+  };
+  const matrixKeyboardType = async (locator, text) => {
+    if ((await locator.count()) === 0) return false;
+    await locator.first().focus();
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type(text);
+    return true;
+  };
+  const matrixChooseFileKeyboard = async (trigger, file) => {
+    if ((await trigger.count()) === 0) return false;
+    for (const key of ['Enter', 'Space']) {
+      await trigger.first().focus();
+      await page.waitForTimeout(80);
+      const focused = await trigger
+        .first()
+        .evaluate((el) => el === document.activeElement)
+        .catch(() => false);
+      if (!focused) continue;
+      try {
+        const [chooser] = await Promise.all([
+          page.waitForEvent('filechooser', { timeout: 3000 }),
+          page.keyboard.press(key),
+        ]);
+        await chooser.setFiles(file);
+        return true;
+      } catch {
+        await page.waitForTimeout(200);
+      }
+    }
+    return false;
+  };
+  const matrixSelectSiteTabKeyboard = async () => {
+    const tab = page
+      .getByRole('group', { name: 'Settings sections' })
+      .getByRole('button', { name: 'Site', exact: true });
+    await tab.focus();
+    await page.keyboard.press('Enter');
+  };
+  const matrixReload = async (config) => {
+    await page.waitForLoadState('networkidle').catch(() => undefined);
+    await page.waitForTimeout(150);
+    let rendered = false;
+    for (let attempt = 0; attempt < 2 && !rendered; attempt += 1) {
+      await page.reload({ waitUntil: 'networkidle', timeout: 60_000 });
+      await page.waitForTimeout(200);
+      await matrixSelectSiteTabKeyboard().catch(() => undefined);
+      rendered = await page
+        .getByRole('heading', { name: 'Upload to Reel' })
+        .waitFor({ timeout: 12_000 })
+        .then(() => true)
+        .catch(() => false);
+    }
+    if (!rendered) throw new Error('matrix settings screen did not render after reload');
+    await page
+      .waitForFunction(
+        () => {
+          const picker = document.querySelector('[data-testid="reel-gallery-picker"]');
+          return picker && !(picker.textContent ?? '').includes('Loading Gallery photos…');
+        },
+        undefined,
+        { timeout: 12_000 }
+      )
+      .catch(() => undefined);
+    await page.waitForLoadState('networkidle').catch(() => undefined);
+    await page.waitForTimeout(250);
+    const isDark = () => page.evaluate(() => document.documentElement.classList.contains('dark'));
+    if ((await isDark()) !== (config.theme === 'dark')) {
+      const toggle = page.getByRole('button', { name: 'Toggle theme', exact: true });
+      await toggle.focus();
+      await page.keyboard.press('Enter');
+      await waitUntil(async () => (await isDark()) === (config.theme === 'dark'), 4000);
+      await page.waitForTimeout(120);
+    }
+    return { dark: await isDark(), themeOk: (await isDark()) === (config.theme === 'dark') };
+  };
+  const matrixStart = async (config, setup) => {
+    await page.setViewportSize({ width: config.width, height: config.height });
+    reset394Fixture();
+    if (setup) setup();
+    const theme = await matrixReload(config);
+    return { ...theme, audit: await matrixLayoutAudit() };
+  };
+  const matrixReadFraming = async (title) => {
+    const trigger = page.getByRole('button', {
+      name: `Adjust framing for ${title}`,
+      exact: true,
+    });
+    await trigger.focus();
+    await page.keyboard.press('Enter');
+    await page.getByTestId('reel-framing-dialog').waitFor({ timeout: 10_000 });
+    await page.locator('#reel-framing-cropper').waitFor({ timeout: 10_000 });
+    const canonical = await readCanonical(page);
+    await page.keyboard.press('Escape');
+    await page
+      .getByTestId('reel-framing-dialog')
+      .waitFor({ state: 'detached', timeout: 10_000 })
+      .catch(() => undefined);
+    return canonical;
+  };
+  const matrixDialogGeometry = (testId) =>
+    page.evaluate((tid) => {
+      const el = document.querySelector(`[data-testid="${tid}"]`);
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      const grid = el.querySelector('[data-testid="reel-gallery-grid"]');
+      const gridStyle = grid ? getComputedStyle(grid) : null;
+      return {
+        inViewport:
+          r.left >= -1 &&
+          r.top >= -1 &&
+          r.right <= window.innerWidth + 1 &&
+          r.bottom <= window.innerHeight + 1,
+        rect: {
+          left: Math.round(r.left),
+          top: Math.round(r.top),
+          right: Math.round(r.right),
+          bottom: Math.round(r.bottom),
+        },
+        gridScrollable: grid ? grid.scrollHeight > grid.clientHeight + 1 : false,
+        gridOverflowY: gridStyle?.overflowY ?? null,
+        gridOverscroll: gridStyle?.overscrollBehaviorY ?? null,
+        gridScrollHeight: grid?.scrollHeight ?? 0,
+        gridClientHeight: grid?.clientHeight ?? 0,
+        windowScrollY: Math.round(window.scrollY),
+      };
+    }, testId);
+  const matrixAlertGeometry = () =>
+    page.evaluate(() => {
+      const el = [...document.querySelectorAll('[role="alertdialog"]')].find(
+        (candidate) => candidate.getBoundingClientRect().width > 0
+      );
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return {
+        inViewport:
+          r.left >= -1 &&
+          r.top >= -1 &&
+          r.right <= window.innerWidth + 1 &&
+          r.bottom <= window.innerHeight + 1,
+        buttons: [...el.querySelectorAll('button')]
+          .filter((button) => button.getBoundingClientRect().width > 0)
+          .map((button) => (button.textContent ?? '').trim()),
+      };
+    });
+  const matrixScrollGridKeyboard = async () => {
+    const grid = galleryDialog().getByTestId('reel-gallery-grid');
+    await grid.focus();
+    await page.waitForTimeout(100);
+    for (let attempt = 0; attempt < 8 && (await galleryGridScrollTop()) <= 1; attempt += 1) {
+      await page.keyboard.press('PageDown');
+      await page.waitForTimeout(150);
+    }
+    for (let attempt = 0; attempt < 20 && (await galleryGridScrollTop()) <= 1; attempt += 1) {
+      await page.keyboard.press('ArrowDown');
+      await page.waitForTimeout(50);
+    }
+    let previous = await galleryGridScrollTop();
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      await page.waitForTimeout(120);
+      const current = await galleryGridScrollTop();
+      if (current === previous) return current;
+      previous = current;
+    }
+    return previous;
+  };
+  const dispatchReelDropSized = (specs) =>
+    page.evaluate((payload) => {
+      const drop = document.querySelector('[data-testid="reel-upload-drop"]');
+      if (!drop) return false;
+      const dt = new DataTransfer();
+      for (const item of payload) {
+        let bytes;
+        if (item.base64) {
+          const raw = Uint8Array.from(atob(item.base64), (ch) => ch.charCodeAt(0));
+          const total = item.size ?? raw.length;
+          bytes = new Uint8Array(total);
+          bytes.set(raw.subarray(0, Math.min(raw.length, total)));
+        } else {
+          bytes = new Uint8Array(item.size ?? 0);
+        }
+        dt.items.add(new File([bytes], item.name, { type: item.mimeType }));
+      }
+      drop.dispatchEvent(
+        new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt })
+      );
+      drop.dispatchEvent(
+        new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt })
+      );
+      return true;
+    }, specs);
+
+  for (const config of MATRIX_CONFIGS) {
+    await runGalleryCase(
+      `matrix-${config.id}-keyboard-sticky-independent-reset-framing`,
+      async () => {
+        const framedGallery = { x: 0.25, y: 0.4, zoom: 1.5 };
+        const framedReel = { x: 0.8, y: 0.2, zoom: 2 };
+        const MATRIX_REEL_ID = '00000000-0000-4000-8000-0000000f9001';
+        const start = await matrixStart(config, () => {
+          state.galleryPhotos = [GALLERY_PHOTO, GALLERY_PHOTO_2];
+          state.staffReel = {
+            rotationEnabled: false,
+            frames: [
+              { ...galleryReelFrame(GALLERY_PHOTO), framing: framedGallery },
+              {
+                id: MATRIX_REEL_ID,
+                photoUrl: `${fixtureOrigin}/images/reel-matrix.jpg`,
+                title: 'Matrix reel photo',
+                isPublic: true,
+                source: 'reel-only',
+                framing: framedReel,
+              },
+            ],
+          };
+        });
+        const initialAudit = await matrixLayoutAudit();
+        const labelsInitial = await matrixLabelsOk();
+
+        // Scenario 1: sticky handoff; Site-only dirty keeps Reel clean, and the
+        // Site draft/indicator survives scrolling to Reel and back.
+        const brand = section(page, 'site').getByLabel('Brand name', { exact: true });
+        await matrixKeyboardType(brand, `Matrix ${config.id} Site`);
+        const siteDirty = (await sectionStatus(page, 'site')) === 'Unsaved changes';
+        const reelClean = (await sectionStatus(page, 'homepage-reel')) === 'Saved';
+        const reelSaveDisabled = await sectionButton(page, 'homepage-reel', 'Save').isDisabled();
+        const reelDiscardDisabled = await sectionButton(
+          page,
+          'homepage-reel',
+          'Discard'
+        ).isDisabled();
+        const geometry = await page.evaluate(() => {
+          const site = document.querySelector('section[data-settings-section="site"]');
+          const reel = document.querySelector('section[data-settings-section="homepage-reel"]');
+          if (!site || !reel) return null;
+          return {
+            siteTop: site.getBoundingClientRect().top + window.scrollY,
+            reelTop: reel.getBoundingClientRect().top + window.scrollY,
+          };
+        });
+        const stickySite = geometry ? await stickyAt(geometry.siteTop + 140) : null;
+        const stickyReel = geometry ? await stickyAt(geometry.reelTop + 140) : null;
+        await capture(page, `matrix-${config.id}-sticky.png`);
+        const stickyBack = geometry ? await stickyAt(geometry.siteTop + 140) : null;
+        const stickyOk =
+          activeTitle(stickySite) === 'Site' &&
+          activeTitle(stickyReel) === 'Homepage Reel' &&
+          activeTitle(stickyBack) === 'Site' &&
+          stickySite?.headers.length === 2 &&
+          stickyReel?.headers.length === 2;
+        const brandAfterScroll = await brand.inputValue().catch(() => null);
+        const siteDraftHeld =
+          brandAfterScroll === `Matrix ${config.id} Site` &&
+          (await sectionStatus(page, 'site')) === 'Unsaved changes' &&
+          (await sectionStatus(page, 'homepage-reel')) === 'Saved' &&
+          reelSaveDisabled &&
+          reelDiscardDisabled;
+        const auditSticky = await matrixLayoutAudit();
+
+        // Scenario 2: dirty both, save Site only (Reel edits/indicator stay),
+        // then reorder and a failed Reel Save preserves draft/order/framing.
+        await matrixKeyboardPress(
+          page.getByRole('button', {
+            name: 'Gallery portrait two, Portraits, Add to reel',
+            exact: true,
+          })
+        );
+        const reelAdded = await waitUntil(
+          async () => (await rowOrder(page)).includes(`gallery:${GALLERY_PHOTO_2_ID}`),
+          5000
+        );
+        const bothDirty =
+          reelAdded &&
+          (await sectionStatus(page, 'site')) === 'Unsaved changes' &&
+          (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes';
+        const sitePutsBefore = state.siteSettingsPuts.length;
+        const reelPutsBefore = state.reelPuts;
+        const siteSavePressed = await matrixKeyboardPress(sectionButton(page, 'site', 'Save'));
+        const siteSaved = await waitUntil(
+          () => state.siteSettingsPuts.length === sitePutsBefore + 1,
+          6000
+        );
+        await page.waitForTimeout(250);
+        const independentSaveOk =
+          siteSavePressed &&
+          siteSaved &&
+          state.reelPuts === reelPutsBefore &&
+          (await sectionStatus(page, 'site')) === 'Saved' &&
+          (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes' &&
+          (await rowOrder(page)).includes(`gallery:${GALLERY_PHOTO_2_ID}`);
+        const framedGalleryBefore = await matrixReadFraming('Gallery portrait');
+        const framedReelBefore = await matrixReadFraming('Matrix reel photo');
+        const orderBeforeMove = await rowOrder(page);
+        await matrixKeyboardPress(
+          page.getByRole('button', { name: 'Move Gallery portrait down', exact: true })
+        );
+        const moved = await waitUntil(
+          async () => !deepEq(await rowOrder(page), orderBeforeMove),
+          4000
+        );
+        const orderAfterMove = await rowOrder(page);
+        const framedGalleryMove = await matrixReadFraming('Gallery portrait');
+        const framedReelMove = await matrixReadFraming('Matrix reel photo');
+        const framingReorderOk =
+          moved &&
+          sameCanonical(framedGalleryBefore, framedGalleryMove) &&
+          sameCanonical(framedReelBefore, framedReelMove);
+        const publicBeforeFail = await fixtureJson('/api/v1/home-reel');
+        const reelPutsBeforeFail = state.reelPuts;
+        state.saveMode = 'fail';
+        await matrixKeyboardPress(sectionButton(page, 'homepage-reel', 'Save'));
+        const failedSaveAnswered = await waitUntil(
+          async () =>
+            state.reelPuts === reelPutsBeforeFail + 1 &&
+            (await waitForBodyText(page, 'Fixture forced pre-commit failure.', 5000)),
+          7000
+        );
+        const publicAfterFail = await fixtureJson('/api/v1/home-reel');
+        const failDraftOk =
+          failedSaveAnswered &&
+          deepEq(await rowOrder(page), orderAfterMove) &&
+          (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes' &&
+          (await sectionStatus(page, 'site')) === 'Saved' &&
+          deepEq(publicAfterFail, publicBeforeFail);
+        const framedGalleryFail = await matrixReadFraming('Gallery portrait');
+        const framedReelFail = await matrixReadFraming('Matrix reel photo');
+        const framingFailOk =
+          sameCanonical(framedGalleryBefore, framedGalleryFail) &&
+          sameCanonical(framedReelBefore, framedReelFail);
+        state.saveMode = 'complete';
+
+        // Scenario 3: a failed upload preview/error is active; Discard confirm
+        // Keep editing holds draft, confirm restores order/framing and clears
+        // previews/errors without touching Gallery photos.
+        const galleryBeforeDiscard = await gallerySnapshot();
+        const galleryWritesBeforeDiscard = state.galleryWrites;
+        const chooserAtDiscard = await matrixChooseFileKeyboard(
+          reelUpload(page).getByRole('button', { name: 'Choose file', exact: true }),
+          { name: 'matrix-discard.jpg', mimeType: 'image/jpeg', buffer: JPEG }
+        );
+        const previewBeforeDiscard = await waitReelPreview(page);
+        await matrixKeyboardType(page.locator('#reelUploadAlt'), 'Matrix discard error');
+        state.mediaPutStatus = 500;
+        await matrixKeyboardPress(
+          reelUpload(page).getByRole('button', { name: 'Add to reel', exact: true })
+        );
+        const uploadErrorShown = await waitUntil(
+          async () => ((await reelUpload(page).innerText()) ?? '').includes('Upload failed: 500'),
+          8000
+        );
+        state.mediaPutStatus = 200;
+        const draftBeforeDiscard = await rowOrder(page);
+        await matrixKeyboardPress(sectionButton(page, 'homepage-reel', 'Discard'));
+        const discardDialogOpen = await page
+          .getByRole('alertdialog')
+          .waitFor({ timeout: 5000 })
+          .then(() => true)
+          .catch(() => false);
+        await page.waitForTimeout(450);
+        const discardGeometry = await matrixAlertGeometry();
+        const discardFocus = await matrixActive();
+        await capture(page, `matrix-${config.id}-discard-confirm.png`);
+        const keepPressed = await matrixKeyboardPress(
+          page.getByRole('alertdialog').getByRole('button', { name: 'Keep editing', exact: true })
+        );
+        const keptDialogClosed = await page
+          .getByRole('alertdialog')
+          .waitFor({ state: 'detached', timeout: 10_000 })
+          .then(() => true)
+          .catch(() => false);
+        await page.waitForTimeout(200);
+        const keptRowOrder = deepEq(await rowOrder(page), draftBeforeDiscard);
+        const keptStatus = (await sectionStatus(page, 'homepage-reel')) === 'Unsaved changes';
+        const keptPreview = await waitReelPreview(page);
+        const keptError = ((await reelUpload(page).innerText()) ?? '').includes(
+          'Upload failed: 500'
+        );
+        const keptDraft =
+          keptDialogClosed && keptRowOrder && keptStatus && keptPreview && keptError;
+        await matrixKeyboardPress(sectionButton(page, 'homepage-reel', 'Discard'));
+        await page.getByRole('alertdialog').waitFor({ timeout: 5000 });
+        const savesBeforeConfirm = state.saves.length;
+        const reelPutsBeforeConfirm = state.reelPuts;
+        const sitePutsBeforeConfirm = state.siteSettingsPuts.length;
+        const confirmPressed = await matrixKeyboardPress(
+          page
+            .getByRole('alertdialog')
+            .getByRole('button', { name: 'Discard changes', exact: true })
+        );
+        const confirmDialogClosed = await page
+          .getByRole('alertdialog')
+          .waitFor({ state: 'detached', timeout: 10_000 })
+          .then(() => true)
+          .catch(() => false);
+        await page.waitForTimeout(400);
+        const restoredOrder = await rowOrder(page);
+        const focusAfterDiscard = await waitUntil(async () => {
+          const active = await matrixActive();
+          return (
+            active?.id === 'homepage-reel-section-heading' ||
+            Boolean(active?.name.includes('Homepage Reel'))
+          );
+        }, 3000);
+        const galleryAfterDiscard = await gallerySnapshot();
+        const idleAfterDiscard = await waitUploadIdle(page);
+        const discardCleared =
+          idleAfterDiscard &&
+          (await reelUpload(page).locator('img[src^="blob:"]').count()) === 0 &&
+          (await page.locator('#reelUploadAlt').count()) === 0 &&
+          (await reelUpload(page).getByText('Upload failed: 500').count()) === 0 &&
+          (await section(page, 'homepage-reel')
+            .getByText('Fixture forced pre-commit failure.')
+            .count()) === 0 &&
+          (await sectionStatus(page, 'homepage-reel')) === 'Saved' &&
+          deepEq(restoredOrder, [`gallery:${GALLERY_PHOTO_ID}`, `reel-only:${MATRIX_REEL_ID}`]);
+        const discardNoWrites =
+          state.saves.length === savesBeforeConfirm &&
+          state.reelPuts === reelPutsBeforeConfirm &&
+          state.siteSettingsPuts.length === sitePutsBeforeConfirm &&
+          state.galleryWrites === galleryWritesBeforeDiscard &&
+          deepEq(galleryAfterDiscard.text, galleryBeforeDiscard.text);
+        const framedGalleryDiscard = await matrixReadFraming('Gallery portrait');
+        const framedReelDiscard = await matrixReadFraming('Matrix reel photo');
+        const framingDiscardOk =
+          sameCanonical(framedGalleryBefore, framedGalleryDiscard) &&
+          sameCanonical(framedReelBefore, framedReelDiscard);
+        const auditAfterDiscard = await matrixLayoutAudit();
+        const labelsAfter = await matrixLabelsOk();
+        const noOverflow = [start.audit, initialAudit, auditSticky, auditAfterDiscard].every(
+          (audit) => audit.noHorizontalOverflow && audit.sectionsFit
+        );
+        const focusOk =
+          Boolean(discardFocus?.inDialog) &&
+          Boolean(discardGeometry?.inViewport) &&
+          Array.isArray(discardGeometry?.buttons) &&
+          discardGeometry.buttons.includes('Keep editing') &&
+          discardGeometry.buttons.includes('Discard changes') &&
+          focusAfterDiscard;
+        const ok =
+          start.themeOk &&
+          start.dark === (config.theme === 'dark') &&
+          noOverflow &&
+          labelsInitial &&
+          labelsAfter &&
+          stickyOk &&
+          siteDirty &&
+          reelClean &&
+          siteDraftHeld &&
+          bothDirty &&
+          independentSaveOk &&
+          framingReorderOk &&
+          failDraftOk &&
+          framingFailOk &&
+          chooserAtDiscard &&
+          previewBeforeDiscard &&
+          uploadErrorShown &&
+          discardDialogOpen &&
+          keepPressed &&
+          keptDraft &&
+          confirmPressed &&
+          confirmDialogClosed &&
+          discardCleared &&
+          discardNoWrites &&
+          framingDiscardOk &&
+          focusOk;
+        return {
+          ok,
+          detail: `theme=${start.dark}/${start.themeOk} overflow=${noOverflow} labels=${labelsInitial}/${labelsAfter} s1=${stickyOk}/${siteDirty}/${reelClean}/${siteDraftHeld} s2=${bothDirty}/${independentSaveOk}/${failDraftOk} framing=${framingReorderOk}/${framingFailOk}/${framingDiscardOk} s3=${discardDialogOpen}/${keepPressed}/${keptDraft}(${keptDialogClosed}/${keptRowOrder}/${keptStatus}/${keptPreview}/${keptError})/${confirmPressed}/${confirmDialogClosed}/${discardCleared}/${discardNoWrites} discardSetup=${chooserAtDiscard}/${previewBeforeDiscard}/${uploadErrorShown} focus=${discardFocus?.inDialog}/${discardGeometry?.inViewport}/${focusAfterDiscard} audit=${JSON.stringify(auditAfterDiscard)}`,
+        };
+      }
+    );
+
+    await runGalleryCase(`matrix-${config.id}-keyboard-capacity-dialog-upload`, async () => {
+      const six = makeGallerySet(6);
+      const countsStart4 = {
+        saves: state.saves.length,
+        reelPuts: state.reelPuts,
+        galleryWrites: state.galleryWrites,
+        presigns: state.presigns.length,
+        mediaPuts: state.mediaPuts.length,
+      };
+      const start4 = await matrixStart(config, () => {
+        state.galleryPhotos = six;
+        state.staffReel = {
+          rotationEnabled: false,
+          frames: six.slice(0, 5).map(galleryReelFrame),
+        };
+      });
+      const audit4 = await matrixLayoutAudit();
+      const labels4 = await matrixLabelsOk();
+
+      // Scenario 4: 5/5 add areas visible/unavailable, removal guidance,
+      // upload preview Add disabled, removing one re-enables both add paths.
+      const fiveOfFive = await waitForBodyText(page, '5 of 5 frames');
+      const inline6 = (await galleryInlineTiles().count()) === 6;
+      const noSeeMoreAt6 = (await galleryTrigger().count()) === 0;
+      const guidanceAt5 = ((await gallerySectionText()) ?? '').includes(
+        'Select a numbered photo to remove it from the reel and free a slot.'
+      );
+      const tile6 = galleryInlineTile(six[5].id);
+      const tile6DisabledAt5 = (await tile6.count()) === 1 && !(await galleryLocatorEnabled(tile6));
+      const tile1 = galleryInlineTile(six[0].id);
+      const tile1LabelAt5 = (await tile1.getAttribute('aria-label').catch(() => null)) ?? '';
+      const removalAvailableAt5 =
+        tile1LabelAt5.includes('Remove from reel') &&
+        tile1LabelAt5.includes('position 1') &&
+        (await galleryLocatorEnabled(tile1));
+      const uploadAreaVisibleAt5 = await reelUpload(page)
+        .getByRole('button', { name: 'Choose file', exact: true })
+        .isVisible()
+        .catch(() => false);
+      const chooserAt5 = await matrixChooseFileKeyboard(
+        reelUpload(page).getByRole('button', { name: 'Choose file', exact: true }),
+        { name: 'matrix-at-cap.jpg', mimeType: 'image/jpeg', buffer: JPEG }
+      );
+      const previewAt5 = await waitReelPreview(page);
+      await matrixKeyboardType(page.locator('#reelUploadAlt'), 'At cap portrait');
+      const addAt5 = reelUpload(page).getByRole('button', { name: 'Add to reel', exact: true });
+      const addDisabledAt5 = !(await addAt5.isEnabled());
+      const capFeedback = ((await reelUpload(page).innerText()) ?? '').includes(
+        'Remove a reel photo to add this JPG, or cancel the preview to save.'
+      );
+      await capture(page, `matrix-${config.id}-capacity.png`);
+      const removeTwo = page.getByRole('button', {
+        name: 'Gallery photo 2, Portraits, Remove from reel, position 2',
+        exact: true,
+      });
+      const removeTwoPressed = await matrixKeyboardPress(removeTwo);
+      const freedTo4 = await waitUntil(
+        async () =>
+          (await rowOrder(page)).length === 4 && (await waitForBodyText(page, '4 of 5 frames')),
+        5000
+      );
+      const tile6EnabledAfterRemove = await waitUntil(() => galleryLocatorEnabled(tile6), 3000);
+      const addEnabledAfterRemove = await waitUntil(() => addAt5.isEnabled(), 3000);
+      const previewKeptAt4 = await waitReelPreview(page);
+      const altKeptAt4 =
+        (await page
+          .locator('#reelUploadAlt')
+          .inputValue()
+          .catch(() => null)) === 'At cap portrait';
+      const cancelAt5 = await matrixKeyboardPress(
+        reelUpload(page).getByRole('button', { name: 'Cancel', exact: true })
+      );
+      const idleAfterCancel = await waitUploadIdle(page);
+      await matrixKeyboardPress(tile6);
+      const refilled5 = await waitUntil(
+        async () =>
+          (await rowOrder(page)).length === 5 && (await waitForBodyText(page, '5 of 5 frames')),
+        5000
+      );
+      const noWrites4 =
+        state.saves.length === countsStart4.saves &&
+        state.reelPuts === countsStart4.reelPuts &&
+        state.galleryWrites === countsStart4.galleryWrites &&
+        state.presigns.length === countsStart4.presigns &&
+        state.mediaPuts.length === countsStart4.mediaPuts;
+
+      // Scenario 5: 50 eligible photos; six inline + See more; dialog opens
+      // from first, keyboard-paged via failure/Retry/Load more in 12-row
+      // batches, picks across both views through 5/5, removal at capacity,
+      // Escape focus return, scroll retention, tab trap, containment.
+      const photos50 = makeGallerySet(50);
+      reset394Fixture();
+      state.galleryPhotos = photos50;
+      state.galleryPageFailOnce.add(2);
+      const theme5 = await matrixReload(config);
+      await waitUntil(async () => (await galleryInlineTiles().count()) === 6, 8000);
+      const audit5 = await matrixLayoutAudit();
+      const pageLogStart = state.galleryPageLog.length;
+      const dialogOpened = await openGalleryDialog();
+      const firstTileId = dialogOpened
+        ? await galleryDialogTiles()
+            .first()
+            .getAttribute('data-gallery-photo-id')
+            .catch(() => null)
+        : null;
+      const dialogGeometryOpen = await matrixDialogGeometry('reel-gallery-dialog');
+      const dialogFocusOpen = await matrixActive();
+      const auditDialogOpen = await matrixLayoutAudit();
+      await capture(page, `matrix-${config.id}-gallery-dialog.png`);
+      const tiles12 = await waitUntil(async () => (await galleryDialogTiles().count()) >= 12, 8000);
+      let failedBatch = await waitUntil(
+        async () => ((await galleryDialogText()) ?? '').includes('Couldn’t load more photos.'),
+        1400
+      );
+      const windowScrollBeforeGrid = await page.evaluate(() => Math.round(window.scrollY));
+      let gridScrolledByKeyboard = false;
+      for (let attempt = 0; attempt < 4 && !failedBatch; attempt += 1) {
+        const grid = galleryDialog().getByTestId('reel-gallery-grid');
+        await grid.focus();
+        await page.keyboard.press('PageDown');
+        await page.keyboard.press('End');
+        await page.waitForTimeout(250);
+        gridScrolledByKeyboard = gridScrolledByKeyboard || (await galleryGridScrollTop()) > 0;
+        failedBatch = await waitUntil(
+          async () => ((await galleryDialogText()) ?? '').includes('Couldn’t load more photos.'),
+          2000
+        );
+      }
+      const kept12 = (await galleryDialogTiles().count()) === 12;
+      const failProgress = await galleryProgress();
+      const retryButton = galleryDialog().getByRole('button', { name: 'Retry', exact: true });
+      const retryShown = (await retryButton.count()) === 1;
+      const windowScrollDuringGrid = await page.evaluate(() => Math.round(window.scrollY));
+      const retryPressed = retryShown && (await matrixKeyboardPress(retryButton));
+      const retriedTo24 = await waitUntil(
+        async () => (await galleryDialogTiles().count()) >= 24,
+        10_000
+      );
+      let keyboardLoads = 0;
+      for (
+        let attempt = 0;
+        attempt < 7 && (await galleryDialogTiles().count()) < 50;
+        attempt += 1
+      ) {
+        const load = galleryDialog().getByRole('button', { name: 'Load more', exact: true });
+        if ((await load.count()) === 0 || !(await galleryLocatorEnabled(load))) {
+          await page.waitForTimeout(350);
+          continue;
+        }
+        const grid = galleryDialog().getByTestId('reel-gallery-grid');
+        await grid.focus();
+        await page.keyboard.press('Home');
+        for (let up = 0; up < 4; up += 1) await page.keyboard.press('PageUp');
+        await page.waitForTimeout(120);
+        const before = await galleryDialogTiles().count();
+        await load.first().focus();
+        await page.waitForTimeout(30);
+        await page.keyboard.press('Enter');
+        keyboardLoads += 1;
+        await waitUntil(async () => (await galleryDialogTiles().count()) > before, 8000);
+        await page.waitForTimeout(250);
+      }
+      const all50 = await waitUntil(async () => (await galleryDialogTiles().count()) === 50, 8000);
+      const progress50 = await galleryProgress();
+      const segmentPages = state.galleryPageLog.slice(pageLogStart).map((entry) => entry.page);
+      const batchesOk =
+        segmentPages.includes(2) &&
+        segmentPages.includes(3) &&
+        segmentPages.includes(4) &&
+        segmentPages.includes(5) &&
+        !segmentPages.includes(6);
+      let dialogPicked = true;
+      for (let index = 0; index < 5; index += 1) {
+        const tile = galleryDialog().locator(`[data-gallery-photo-id="${photos50[index].id}"]`);
+        const pressed = await matrixKeyboardPress(tile);
+        if (!pressed) {
+          dialogPicked = false;
+          break;
+        }
+        const selected = await waitUntil(
+          async () => (await tile.getAttribute('aria-pressed').catch(() => null)) === 'true',
+          2500
+        );
+        if (!selected || (await galleryDialog().count()) === 0) {
+          dialogPicked = false;
+          break;
+        }
+      }
+      const dialogAt5 = ((await galleryDialogText()) ?? '').includes('5/5 slots used.');
+      const dialogTile6Disabled = !(await galleryLocatorEnabled(
+        galleryDialog().locator(`[data-gallery-photo-id="${photos50[5].id}"]`)
+      ));
+      const tile2SelectedLabel =
+        (await galleryDialog()
+          .locator(`[data-gallery-photo-id="${photos50[1].id}"]`)
+          .getAttribute('aria-label')
+          .catch(() => null)) ?? '';
+      const positionsOk =
+        tile2SelectedLabel.includes('Remove from reel') &&
+        tile2SelectedLabel.includes('position 2');
+      await matrixKeyboardPress(
+        galleryDialog().locator(`[data-gallery-photo-id="${photos50[1].id}"]`)
+      );
+      const dialogTo4 = await waitUntil(
+        async () => ((await galleryDialogText()) ?? '').includes('4/5 slots used.'),
+        3000
+      );
+      const dialogTile6Enabled = await waitUntil(
+        () =>
+          galleryLocatorEnabled(
+            galleryDialog().locator(`[data-gallery-photo-id="${photos50[5].id}"]`)
+          ),
+        3000
+      );
+      const tile2OffLabel =
+        (await galleryDialog()
+          .locator(`[data-gallery-photo-id="${photos50[1].id}"]`)
+          .getAttribute('aria-label')
+          .catch(() => null)) ?? '';
+      const scrollBeforeClose = await matrixScrollGridKeyboard();
+      const escaped = await closeGalleryDialog();
+      const focusBackAfterClose = await waitUntil(galleryTriggerFocused, 3000);
+      const inlineTile2Label =
+        (await galleryInlineTile(photos50[1].id)
+          .getAttribute('aria-label')
+          .catch(() => null)) ?? '';
+      const inlineTile2Addable = inlineTile2Label.includes('Add to reel');
+      await matrixKeyboardPress(galleryInlineTile(photos50[1].id));
+      const inlineTo5 = await waitUntil(
+        async () =>
+          (await rowOrder(page)).length === 5 && (await waitForBodyText(page, '5 of 5 frames')),
+        5000
+      );
+      const reopened = await openGalleryDialog();
+      const reopenedTiles = await waitUntil(
+        async () => (await galleryDialogTiles().count()) === 50,
+        6000
+      );
+      const scrollRestored = await waitUntil(
+        async () => Math.abs((await galleryGridScrollTop()) - scrollBeforeClose) <= 2,
+        4000
+      );
+      const reopenFocus = await waitUntil(
+        async () => Boolean((await matrixActive())?.inDialog),
+        3000
+      );
+      const tile2ReopenLabel =
+        (await galleryDialog()
+          .locator(`[data-gallery-photo-id="${photos50[1].id}"]`)
+          .getAttribute('aria-label')
+          .catch(() => null)) ?? '';
+      const reopenPositionOk =
+        tile2ReopenLabel.includes('Remove from reel') && tile2ReopenLabel.includes('position 5');
+      let trapped = true;
+      let focusRingSeen = false;
+      for (let step = 0; step < 12; step += 1) {
+        await page.keyboard.press('Tab');
+        const active = await matrixActive();
+        trapped = trapped && Boolean(active?.inDialog);
+        if (active?.focusRing) focusRingSeen = true;
+      }
+      const escapedReopen = await closeGalleryDialog();
+      const focusBackReopen = await waitUntil(galleryTriggerFocused, 3000);
+      const auditAfterDialog = await matrixLayoutAudit();
+      const dialogOk =
+        dialogOpened &&
+        Boolean(dialogFocusOpen?.inDialog) &&
+        firstTileId === photos50[0].id &&
+        tiles12 &&
+        failedBatch &&
+        kept12 &&
+        failProgress === '12 of 50 photos loaded' &&
+        retryShown &&
+        retryPressed &&
+        retriedTo24 &&
+        keyboardLoads >= 1 &&
+        all50 &&
+        progress50 === '50 of 50 photos loaded' &&
+        batchesOk &&
+        dialogPicked &&
+        dialogAt5 &&
+        dialogTile6Disabled &&
+        positionsOk &&
+        dialogTo4 &&
+        dialogTile6Enabled &&
+        tile2OffLabel.includes('Add to reel') &&
+        scrollBeforeClose > 0 &&
+        escaped &&
+        focusBackAfterClose &&
+        inlineTile2Addable &&
+        inlineTo5 &&
+        reopened &&
+        reopenedTiles &&
+        scrollRestored &&
+        reopenPositionOk &&
+        trapped &&
+        focusRingSeen &&
+        escapedReopen &&
+        focusBackReopen &&
+        Boolean(dialogGeometryOpen?.inViewport) &&
+        dialogGeometryOpen?.gridOverflowY === 'auto' &&
+        dialogGeometryOpen?.gridOverscroll === 'contain' &&
+        windowScrollBeforeGrid === windowScrollDuringGrid &&
+        auditDialogOpen.noHorizontalOverflow &&
+        auditAfterDialog.noHorizontalOverflow &&
+        theme5.themeOk &&
+        theme5.dark === (config.theme === 'dark');
+
+      // Scenario 6: keyboard upload chooser, invalid/multi/oversize plain
+      // feedback, exact-cap accepted preview, alt required, one Add/PUT, no
+      // Save or Gallery mutation.
+      reset394Fixture();
+      state.galleryPhotos = [GALLERY_PHOTO, GALLERY_PHOTO_2];
+      state.staffReel = {
+        rotationEnabled: false,
+        frames: [{ ...galleryReelFrame(GALLERY_PHOTO), framing: { x: 0.25, y: 0.4, zoom: 1.5 } }],
+      };
+      const theme6 = await matrixReload(config);
+      const audit6 = await matrixLayoutAudit();
+      const labels6 = await matrixLabelsOk();
+      const countsStart6 = {
+        saves: state.saves.length,
+        reelPuts: state.reelPuts,
+        galleryWrites: state.galleryWrites,
+        presigns: state.presigns.length,
+        mediaPuts: state.mediaPuts.length,
+      };
+      const uploadCopy = (await reelUpload(page).innerText()) ?? '';
+      const copy6 =
+        uploadCopy.includes('One JPG') &&
+        uploadCopy.includes('10 MiB') &&
+        uploadCopy.includes('only Save publishes');
+      const pngChosen = await matrixChooseFileKeyboard(
+        reelUpload(page).getByRole('button', { name: 'Choose file', exact: true }),
+        { name: 'matrix-bad.png', mimeType: 'image/png', buffer: PNG }
+      );
+      const pngFeedback = await waitUntil(
+        async () => ((await reelUpload(page).innerText()) ?? '').includes('Choose a JPG file.'),
+        4000
+      );
+      const noPreviewPng = (await reelUpload(page).locator('img[src^="blob:"]').count()) === 0;
+      const multiDropped = await dispatchReelDrop(page, [
+        { name: 'one.jpg', mimeType: 'image/jpeg', base64: JPEG.toString('base64') },
+        { name: 'two.jpg', mimeType: 'image/jpeg', base64: JPEG.toString('base64') },
+      ]);
+      const multiFeedback = await waitUntil(
+        async () =>
+          ((await reelUpload(page).innerText()) ?? '').includes('Choose just one JPG at a time.'),
+        4000
+      );
+      const oversizeDropped = await dispatchReelDropSized([
+        { name: 'matrix-too-big.jpg', mimeType: 'image/jpeg', size: 10_485_761 },
+      ]);
+      const oversizeFeedback = await waitUntil(
+        async () =>
+          ((await reelUpload(page).innerText()) ?? '').includes(
+            'This file is too large. Choose a JPG up to 10 MiB.'
+          ),
+        4000
+      );
+      const capDropped = await dispatchReelDropSized([
+        {
+          name: 'matrix-cap.jpg',
+          mimeType: 'image/jpeg',
+          base64: JPEG.toString('base64'),
+          size: 10_485_760,
+        },
+      ]);
+      const capPreview = await waitReelPreview(page);
+      const capFilename = ((await reelUpload(page).innerText()) ?? '').includes('matrix-cap.jpg');
+      const capAdd = reelUpload(page).getByRole('button', { name: 'Add to reel', exact: true });
+      const capAddDisabled = !(await capAdd.isEnabled());
+      const capCancel = await matrixKeyboardPress(
+        reelUpload(page).getByRole('button', { name: 'Cancel', exact: true })
+      );
+      const capIdle = await waitUploadIdle(page);
+      const validChosen = await matrixChooseFileKeyboard(
+        reelUpload(page).getByRole('button', { name: 'Choose file', exact: true }),
+        { name: 'matrix-upload.jpg', mimeType: 'image/jpeg', buffer: JPEG }
+      );
+      const preview6 = await waitReelPreview(page);
+      const altVisible = (await page.locator('#reelUploadAlt').count()) === 1;
+      const add6 = reelUpload(page).getByRole('button', { name: 'Add to reel', exact: true });
+      const addDisabledNoAlt = !(await add6.isEnabled());
+      await capture(page, `matrix-${config.id}-upload-preview.png`);
+      const altTyped = await matrixKeyboardType(
+        page.locator('#reelUploadAlt'),
+        'Matrix uploaded portrait'
+      );
+      const addEnabledAlt = await add6.isEnabled();
+      const addPressed = await matrixKeyboardPress(add6);
+      const bound6 = await waitUntil(
+        async () =>
+          (await rowOrder(page)).length === 2 &&
+          (await waitForBodyText(page, 'New upload: not published until Save')) &&
+          (await waitUploadIdle(page)),
+        10_000
+      );
+      const boundAlt = await page
+        .locator('#reelAlt-1')
+        .inputValue()
+        .catch(() => null);
+      const oneUpload =
+        state.presigns.length === countsStart6.presigns + 1 &&
+        state.mediaPuts.length === countsStart6.mediaPuts + 1;
+      const noWrites6 =
+        state.saves.length === countsStart6.saves &&
+        state.reelPuts === countsStart6.reelPuts &&
+        state.galleryWrites === countsStart6.galleryWrites;
+      const audit6Bound = await matrixLayoutAudit();
+      const uploadOk =
+        copy6 &&
+        pngChosen &&
+        pngFeedback &&
+        noPreviewPng &&
+        multiDropped &&
+        multiFeedback &&
+        oversizeDropped &&
+        oversizeFeedback &&
+        capDropped &&
+        capPreview &&
+        capFilename &&
+        capAddDisabled &&
+        capCancel &&
+        capIdle &&
+        validChosen &&
+        preview6 &&
+        altVisible &&
+        addDisabledNoAlt &&
+        altTyped &&
+        addEnabledAlt &&
+        addPressed &&
+        bound6 &&
+        boundAlt === 'Matrix uploaded portrait' &&
+        oneUpload &&
+        noWrites6;
+      const noOverflow =
+        start4.audit.noHorizontalOverflow &&
+        audit4.noHorizontalOverflow &&
+        audit5.noHorizontalOverflow &&
+        audit6.noHorizontalOverflow &&
+        audit6Bound.noHorizontalOverflow;
+      const capacityOk =
+        fiveOfFive &&
+        inline6 &&
+        noSeeMoreAt6 &&
+        guidanceAt5 &&
+        tile6DisabledAt5 &&
+        removalAvailableAt5 &&
+        uploadAreaVisibleAt5 &&
+        chooserAt5 &&
+        previewAt5 &&
+        addDisabledAt5 &&
+        capFeedback &&
+        removeTwoPressed &&
+        freedTo4 &&
+        tile6EnabledAfterRemove &&
+        addEnabledAfterRemove &&
+        previewKeptAt4 &&
+        altKeptAt4 &&
+        cancelAt5 &&
+        idleAfterCancel &&
+        refilled5 &&
+        noWrites4;
+      const ok =
+        start4.themeOk &&
+        start4.dark === (config.theme === 'dark') &&
+        theme6.themeOk &&
+        noOverflow &&
+        labels4 &&
+        labels6 &&
+        capacityOk &&
+        dialogOk &&
+        uploadOk;
+      return {
+        ok,
+        detail: `theme=${start4.dark}/${start4.themeOk}/${theme6.dark}/${theme6.themeOk} overflow=${noOverflow} labels=${labels4}/${labels6} s4=${fiveOfFive}/${inline6}/${noSeeMoreAt6}/${guidanceAt5}/${tile6DisabledAt5}/${removalAvailableAt5}/${uploadAreaVisibleAt5}/${previewAt5}/${addDisabledAt5}/${capFeedback}/${freedTo4}/${tile6EnabledAfterRemove}/${addEnabledAfterRemove}/${previewKeptAt4}/${altKeptAt4}/${refilled5}/${noWrites4} s5=${dialogOpened}/${dialogFocusOpen?.inDialog}/${firstTileId === photos50[0].id}/${tiles12}/${failedBatch}/${kept12}/${failProgress}/${retryShown}/${retriedTo24}/${keyboardLoads}/${all50}/${progress50}/${batchesOk}/${dialogPicked}/${dialogAt5}/${dialogTile6Disabled}/${positionsOk}/${dialogTo4}/${dialogTile6Enabled}/${tile2OffLabel}/${scrollBeforeClose}->${await galleryGridScrollTop()}/${escaped}/${focusBackAfterClose}/${inlineTile2Addable}/${inlineTo5}/${reopened}/${reopenedTiles}/${scrollRestored}/${reopenFocus}/${reopenPositionOk}/${trapped}/${focusRingSeen}/${escapedReopen}/${focusBackReopen}/${dialogGeometryOpen?.inViewport}/${dialogGeometryOpen?.gridOverflowY}/${dialogGeometryOpen?.gridOverscroll}/${windowScrollBeforeGrid}===${windowScrollDuringGrid}/${gridScrolledByKeyboard}/${auditDialogOpen.noHorizontalOverflow}/${auditAfterDialog.noHorizontalOverflow} s6=${copy6}/${pngChosen}/${pngFeedback}/${multiFeedback}/${oversizeFeedback}/${capPreview}/${capFilename}/${capAddDisabled}/${capCancel}/${validChosen}/${preview6}/${altVisible}/${addDisabledNoAlt}/${addEnabledAlt}/${addPressed}/${bound6}/${oneUpload}/${noWrites6}`,
+      };
+    });
+  }
 
   await context.close();
   check(
