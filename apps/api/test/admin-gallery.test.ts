@@ -461,6 +461,136 @@ describe('gallery photos admin CRUD', () => {
   });
 });
 
+describe('eligible gallery photo pages (#394)', () => {
+  const uuid = (n: number) => `a0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+  it('eligible pages filter before counting and slicing', async () => {
+    await db.delete(galleryPhotos);
+    const { categoryA, categoryB } = ids;
+    const eligible = Array.from({ length: 25 }, (_, index) => {
+      const id = uuid(index + 1);
+      const position = index < 11 ? index + 1 : index < 13 ? 12 : index;
+      return {
+        id,
+        r2Key: `gallery/${id}.jpg`,
+        title: `Eligible ${index + 1}`,
+        caption: null,
+        categoryId: categoryA,
+        position,
+        isActive: true,
+      };
+    });
+    const inactive = {
+      id: 'b0000000-0000-4000-8000-000000000001',
+      r2Key: 'gallery/bbbbbbbb-0000-4000-8000-000000000001.jpg',
+      title: 'Inactive photo',
+      caption: null,
+      categoryId: categoryB,
+      position: 2,
+      isActive: false,
+    };
+    const uncategorized = {
+      id: 'b0000000-0000-4000-8000-000000000002',
+      r2Key: 'gallery/bbbbbbbb-0000-4000-8000-000000000002.jpg',
+      title: 'Uncategorized photo',
+      caption: null,
+      categoryId: null,
+      position: 3,
+      isActive: true,
+    };
+    await db.insert(galleryPhotos).values([...eligible, inactive, uncategorized].reverse());
+    const expectedIds = [...eligible]
+      .sort((a, b) => a.position - b.position || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map((row) => row.id);
+
+    const { token } = await signUpSession(url, 'admin-photos-eligible@sevendays.test');
+    const pages: {
+      items: { id: string; updatedAt: string; photoUrl: string }[];
+      page: number;
+      pageSize: number;
+      total: number;
+    }[] = [];
+    for (const pageNumber of [1, 2, 3, 4]) {
+      const res = await app.request(
+        `/api/v1/admin/gallery-photos/eligible?page=${pageNumber}`,
+        { headers: bearer(token) },
+        testEnv(url)
+      );
+      expect(res.status).toBe(200);
+      pages.push(
+        (await res.json()) as {
+          items: { id: string; updatedAt: string; photoUrl: string }[];
+          page: number;
+          pageSize: number;
+          total: number;
+        }
+      );
+    }
+
+    expect(pages.map((page) => page.page)).toEqual([1, 2, 3, 4]);
+    expect(pages.map((page) => page.pageSize)).toEqual([12, 12, 12, 12]);
+    expect(pages.map((page) => page.items.length)).toEqual([12, 12, 1, 0]);
+    expect(pages.map((page) => page.total)).toEqual([25, 25, 25, 25]);
+    const eligibleIds = pages.flatMap((page) => page.items.map((item) => item.id));
+    expect(eligibleIds).toEqual(expectedIds);
+    expect(eligibleIds).not.toContain(inactive.id);
+    expect(eligibleIds).not.toContain(uncategorized.id);
+    for (const item of pages.flatMap((page) => page.items)) {
+      expect(item.photoUrl.startsWith('https://pub-test.r2.dev/gallery/')).toBe(true);
+      expect(typeof item.updatedAt).toBe('string');
+      expect('r2Key' in item).toBe(false);
+    }
+
+    const all = await app.request(
+      '/api/v1/admin/gallery-photos',
+      { headers: bearer(token) },
+      testEnv(url)
+    );
+    expect(all.status).toBe(200);
+    expect((await all.json()) as unknown[]).toHaveLength(27);
+  });
+
+  it('empty data returns the empty first page', async () => {
+    await db.delete(galleryPhotos);
+    const res = await authed(
+      'GET',
+      '/api/v1/admin/gallery-photos/eligible',
+      'admin-photos-eligible-empty@sevendays.test'
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ items: [], page: 1, pageSize: 12, total: 0 });
+  });
+
+  it('staff gate precedes query parsing', async () => {
+    const anonymous = await app.request(
+      '/api/v1/admin/gallery-photos/eligible?page=0',
+      undefined,
+      testEnv(url)
+    );
+    expect(anonymous.status).toBe(401);
+    expect(await anonymous.json()).toEqual({ error: 'Authentication required.' });
+
+    const { token } = await signUpSession(url, 'admin-photos-eligible-page@sevendays.test');
+    for (const bad of ['0', '-1', '1.5', 'abc']) {
+      const res = await app.request(
+        `/api/v1/admin/gallery-photos/eligible?page=${bad}`,
+        { headers: bearer(token) },
+        testEnv(url)
+      );
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe('Invalid request payload.');
+    }
+
+    const omitted = await app.request(
+      '/api/v1/admin/gallery-photos/eligible',
+      { headers: bearer(token) },
+      testEnv(url)
+    );
+    expect(omitted.status).toBe(200);
+    expect(((await omitted.json()) as { page: number }).page).toBe(1);
+  });
+});
+
 describe('audit rows (M6 #185, one per committed mutation, tx-gated)', () => {
   const rows = async () => db.select().from(auditLog);
 

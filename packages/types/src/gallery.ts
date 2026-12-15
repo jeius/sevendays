@@ -56,6 +56,24 @@ export function isGalleryPhotoPublic(
   return photo.isActive && photo.categoryId !== null;
 }
 
+// Eligible Gallery page read (#394): the staff-only reel picker browses the
+// public-eligibility set (active AND categorized) twelve rows at a time. The
+// page query is one-based, coerced from the query string, absent defaults 1.
+export const galleryPhotoPageQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+});
+
+export type GalleryPhotoPageQuery = z.infer<typeof galleryPhotoPageQuerySchema>;
+
+export const galleryPhotoPageSchema = z.object({
+  items: z.array(galleryPhotoSchema).max(12),
+  page: z.number().int().min(1),
+  pageSize: z.literal(12),
+  total: z.number().int().min(0),
+});
+
+export type GalleryPhotoPage = z.infer<typeof galleryPhotoPageSchema>;
+
 // Spec-pinned create payload (§ The media pipeline): the staging key the
 // client just uploaded, plus optional metadata. The commit endpoint verifies
 // and promotes the key (#136/#137), a final key never appears on an input.

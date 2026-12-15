@@ -8,8 +8,11 @@
 // objects and thunk calls only, the server fns are never invoked from a
 // plain-node test (the RPC wrapper needs request context; module import
 // is safe, spike-proven at metrics-queries.test.ts).
+import { ApiClientError } from '@sevendays/api-client';
+import type { GalleryPhoto, GalleryPhotoPage } from '@sevendays/types';
 import type { QueryClient } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
+import { fetchAdminGalleryPhoto } from './admin.functions';
 import { auditQueries } from './audit/queries';
 import {
   adminAddonQueries,
@@ -28,6 +31,44 @@ import {
 } from './cms-queries';
 import { metricsQueries } from './metrics-queries';
 
+const { galleryPhotoByIdMock } = vi.hoisted(() => ({
+  galleryPhotoByIdMock: vi.fn(),
+}));
+
+vi.mock('@tanstack/react-start', () => ({
+  createServerFn: () => {
+    type Validator = { parse: (input: unknown) => unknown };
+    let validator: Validator | undefined;
+    const builder = {
+      validator: (schema: Validator) => {
+        validator = schema;
+        return builder;
+      },
+      handler: <TArgs extends { data?: unknown }, TResult>(fn: (args: TArgs) => TResult) => {
+        return async (opts: { data?: unknown } = {}): Promise<Awaited<TResult>> => {
+          const data = validator ? validator.parse(opts.data) : opts.data;
+          return (await fn({ data } as TArgs)) as Awaited<TResult>;
+        };
+      },
+    };
+    return builder;
+  },
+}));
+
+vi.mock('@tanstack/react-start/server', () => ({
+  getRequestHeaders: () =>
+    new Headers({ cookie: 'better-auth.session_token=test-token.signature' }),
+}));
+
+vi.mock('./api.server', () => ({
+  getApiClient: () => {
+    throw new Error('getApiClient is not used in cms-queries.test');
+  },
+  getSessionScopedApiClient: () => ({
+    admin: { galleryPhotos: { byId: galleryPhotoByIdMock } },
+  }),
+}));
+
 const allCmsOptions = () => [
   adminPackageQueries.all(),
   adminPackageQueries.byId('00000000-0000-4000-8000-000000000001'),
@@ -38,6 +79,8 @@ const allCmsOptions = () => [
   adminLookupQueries.attires(),
   adminGalleryQueries.categories(),
   adminGalleryQueries.photos(),
+  adminGalleryQueries.eligible(),
+  adminGalleryQueries.photo('00000000-0000-4000-8000-000000000001'),
   adminTestimonialQueries.all(),
   adminTestimonialSubmissionQueries.all(),
   siteSettingsQuery.all(),
@@ -71,6 +114,16 @@ describe('the CMS staleness law (M8 #288, spec D4)', () => {
     expect(adminLookupQueries.attires().queryKey).toEqual(['admin', 'attires']);
     expect(adminGalleryQueries.categories().queryKey).toEqual(['admin', 'gallery-categories']);
     expect(adminGalleryQueries.photos().queryKey).toEqual(['admin', 'gallery-photos']);
+    expect(adminGalleryQueries.eligible().queryKey).toEqual([
+      'admin',
+      'gallery-photos',
+      'eligible',
+    ]);
+    expect(adminGalleryQueries.photo('00000000-0000-4000-8000-000000000001').queryKey).toEqual([
+      'admin',
+      'gallery-photos',
+      '00000000-0000-4000-8000-000000000001',
+    ]);
     expect(adminTestimonialQueries.all().queryKey).toEqual(['admin', 'testimonials']);
     expect(adminTestimonialSubmissionQueries.all().queryKey).toEqual([
       'admin',
@@ -93,6 +146,68 @@ describe('the CMS staleness law (M8 #288, spec D4)', () => {
     expect(metricsQueries.storage('7d')).toMatchObject({ staleTime: 600_000 });
     expect(auditQueries.page({ page: 1 })).toMatchObject({ staleTime: 30_000 });
     expect(auditQueries.actors()).toMatchObject({ staleTime: 300_000 });
+  });
+});
+
+describe('eligible Gallery page options (#394)', () => {
+  const photo: GalleryPhoto = {
+    id: '00000000-0000-4000-8000-000000000001',
+    title: null,
+    caption: null,
+    categoryId: '00000000-0000-4000-8000-000000000002',
+    position: 1,
+    isActive: true,
+    photoUrl: 'https://pub-test.r2.dev/gallery/photo.jpg',
+    createdAt: new Date('2026-09-25T00:00:00.000Z'),
+    updatedAt: new Date('2026-09-25T00:00:00.000Z'),
+  };
+  const twelve = (offset = 0) =>
+    Array.from({ length: 12 }, (_, index) => ({ ...photo, position: offset + index + 1 }));
+  const page = (overrides: Partial<GalleryPhotoPage> = {}): GalleryPhotoPage => ({
+    items: [],
+    page: 1,
+    pageSize: 12,
+    total: 0,
+    ...overrides,
+  });
+
+  it('eligible cache follows Gallery invalidation', () => {
+    const eligible = adminGalleryQueries.eligible();
+    expect(eligible.queryKey).toEqual(['admin', 'gallery-photos', 'eligible']);
+    expect(eligible.queryKey.slice(0, 2)).toEqual(adminGalleryQueries.photos().queryKey);
+    expect(eligible.initialPageParam).toBe(1);
+    expect(eligible.staleTime).toBe(CMS_STALENESS_MS);
+    expect(eligible.refetchOnWindowFocus).toBe(true);
+
+    const first = page({ page: 1, total: 25, items: twelve() });
+    expect(eligible.getNextPageParam?.(first, [first], 1, [1])).toBe(2);
+    const pageOneOf24 = page({ page: 1, total: 24, items: twelve() });
+    const pageTwoOf24 = page({ page: 2, total: 24, items: twelve(12) });
+    expect(
+      eligible.getNextPageParam?.(pageTwoOf24, [pageOneOf24, pageTwoOf24], 2, [1, 2])
+    ).toBeUndefined();
+    const empty = page({ page: 1, total: 0 });
+    expect(eligible.getNextPageParam?.(empty, [empty], 1, [1])).toBeUndefined();
+  });
+});
+
+describe('selected Gallery photo read (#394)', () => {
+  it('one selected photo cannot shadow a page', async () => {
+    const id = '00000000-0000-4000-8000-000000000001';
+    expect(adminGalleryQueries.photo(id).queryKey).toEqual(['admin', 'gallery-photos', id]);
+    expect(adminGalleryQueries.photo(id).queryKey).not.toEqual(
+      adminGalleryQueries.eligible().queryKey
+    );
+
+    galleryPhotoByIdMock.mockReset();
+    galleryPhotoByIdMock.mockRejectedValueOnce(
+      new ApiClientError(404, { error: 'Photo not found.' })
+    );
+    expect(await fetchAdminGalleryPhoto({ data: { id } })).toEqual({
+      ok: false,
+      status: 404,
+      message: 'Photo not found.',
+    });
   });
 });
 

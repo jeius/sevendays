@@ -1,5 +1,5 @@
 import type { SaveHomeReelInput } from '@sevendays/types';
-import { branchSchema } from '@sevendays/types';
+import { branchSchema, galleryPhotoPageSchema } from '@sevendays/types';
 import { expect, it } from 'vitest';
 import { ZodError } from 'zod';
 import { ApiClientError } from '../src/error.js';
@@ -11,6 +11,9 @@ import {
   mockApi,
   mockApiBrokenBranches,
   mockApiBrokenGallery,
+  mockApiBrokenGalleryPageBadSize,
+  mockApiBrokenGalleryPageMalformed,
+  mockApiBrokenGalleryPageTooMany,
   mockApiBrokenHomeReelBadCleanup,
   mockApiBrokenHomeReelBadFraming,
   mockApiBrokenHomeReelInvalidIsPublic,
@@ -19,6 +22,7 @@ import {
   mockApiBrokenHomeReelUnconfirmedCleanup,
   mockApiBrokenHomeReelUnexpectedFraming,
   mockApiBrokenTestimonials,
+  mockGalleryPageCapture,
   mockHomeReelCapture,
 } from './mock-api.js';
 
@@ -198,6 +202,48 @@ it('gallery.list surfaces the uniform 404 envelope as ApiClientError', async () 
   expect(err).toBeInstanceOf(ApiClientError);
   expect((err as ApiClientError).status).toBe(404);
   expect((err as ApiClientError).details).toEqual({ error: 'Not found.' });
+});
+
+it('client validates pages', async () => {
+  const client = clientFor(mockApi);
+  mockGalleryPageCapture.lastEligiblePath = null;
+  const page = await client.admin.galleryPhotos.eligible(2);
+  expect(mockGalleryPageCapture.lastEligiblePath).toBe(
+    '/api/v1/admin/gallery-photos/eligible?page=2'
+  );
+  expect(page.page).toBe(2);
+  expect(page.pageSize).toBe(12);
+  expect(page.total).toBe(13);
+  expect(page.items).toHaveLength(1);
+  expect(page.items[0]?.updatedAt).toBeInstanceOf(Date);
+
+  const valid = {
+    items: page.items,
+    page: page.page,
+    pageSize: page.pageSize,
+    total: page.total,
+  };
+  expect(galleryPhotoPageSchema.safeParse({ ...valid, pageSize: 6 }).success).toBe(false);
+
+  await expect(
+    clientFor(mockApiBrokenGalleryPageTooMany).admin.galleryPhotos.eligible(1)
+  ).rejects.toBeInstanceOf(ZodError);
+  await expect(
+    clientFor(mockApiBrokenGalleryPageBadSize).admin.galleryPhotos.eligible(1)
+  ).rejects.toBeInstanceOf(ZodError);
+  await expect(
+    clientFor(mockApiBrokenGalleryPageMalformed).admin.galleryPhotos.eligible(1)
+  ).rejects.toBeInstanceOf(ZodError);
+});
+
+it('admin.galleryPhotos.byId surfaces the uniform 404 for an unknown photo', async () => {
+  const client = clientFor(mockApi);
+  const err = await client.admin.galleryPhotos
+    .byId({ param: { id: 'f0000000-0000-4000-8000-000000000000' } })
+    .catch((e) => e);
+  expect(err).toBeInstanceOf(ApiClientError);
+  expect((err as ApiClientError).status).toBe(404);
+  expect((err as ApiClientError).details).toEqual({ error: 'Photo not found.' });
 });
 
 it('testimonials.list parses the public projection into typed data', async () => {

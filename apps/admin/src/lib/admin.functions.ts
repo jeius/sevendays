@@ -24,6 +24,7 @@ import type {
 } from '@sevendays/types';
 import {
   acceptTestimonialSubmissionSchema,
+  apiErrorSchema,
   createAddonServiceSchema,
   createAttireSchema,
   createBranchSchema,
@@ -35,6 +36,8 @@ import {
   createTestimonialSchema,
   galleryCategoryOrderSchema,
   galleryPhotoOrderSchema,
+  galleryPhotoPageQuerySchema,
+  galleryPhotoSchema,
   mediaPresignRequestSchema,
   saveHomeReelSchema,
   saveSiteSettingsSchema,
@@ -142,6 +145,44 @@ export const fetchAdminGalleryPhotos = createServerFn({ method: 'GET' }).handler
     return getSessionScopedApiClient(getRequestHeaders().get('cookie')).admin.galleryPhotos.list();
   });
 });
+
+// GET /api/v1/admin/gallery-photos/eligible?page=N (#394)
+export const fetchEligibleGalleryPhotos = createServerFn({ method: 'GET' })
+  .validator(galleryPhotoPageQuerySchema)
+  .handler(async ({ data }) => {
+    return startSpan({ name: 'GET /api/v1/admin/gallery-photos/eligible' }, async () => {
+      return getSessionScopedApiClient(
+        getRequestHeaders().get('cookie')
+      ).admin.galleryPhotos.eligible(data.page);
+    });
+  });
+
+// GET /api/v1/admin/gallery-photos/:id (#394: selection verification)
+export const fetchAdminGalleryPhoto = createServerFn({ method: 'GET' })
+  .validator(galleryPhotoSchema.pick({ id: true }))
+  .handler(async ({ data }) => {
+    return startSpan({ name: 'GET /api/v1/admin/gallery-photos/:id' }, async () => {
+      try {
+        const read = await getSessionScopedApiClient(
+          getRequestHeaders().get('cookie')
+        ).admin.galleryPhotos.byId({ param: { id: data.id } });
+        return { ok: true as const, data: read };
+      } catch (error) {
+        if (error instanceof ApiClientError) {
+          // Follow fetchAdminPackage's result union, preserving the API
+          // envelope's own reason ("Photo not found.") over the transport's
+          // prefixed `API 404: ...` message.
+          const envelope = apiErrorSchema.safeParse(error.details);
+          return {
+            ok: false as const,
+            status: error.status,
+            message: envelope.success ? envelope.data.error : error.message,
+          };
+        }
+        throw error;
+      }
+    });
+  });
 
 // GET /api/v1/admin/testimonials
 export const fetchAdminTestimonials = createServerFn({ method: 'GET' }).handler(async () => {

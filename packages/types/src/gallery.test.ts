@@ -5,6 +5,8 @@ import {
   galleryCategoryOrderSchema,
   galleryCategorySchema,
   galleryPhotoOrderSchema,
+  galleryPhotoPageQuerySchema,
+  galleryPhotoPageSchema,
   galleryPhotoSchema,
   galleryReadSchema,
   publicGalleryPhotoSchema,
@@ -119,6 +121,57 @@ describe('galleryPhotoSchema (the admin read)', () => {
       updateGalleryPhotoSchema.safeParse({ ...full, r2Key: 'tmp/new-staging.jpg' }).success
     ).toBe(true);
     expect(updateGalleryPhotoSchema.safeParse({ ...full, title: undefined }).success).toBe(false);
+  });
+});
+
+describe('galleryPhotoPageQuerySchema (the eligible-page row query)', () => {
+  it('coerces a one-based page from the query string and defaults absence to 1', () => {
+    expect(galleryPhotoPageQuerySchema.parse({})).toEqual({ page: 1 });
+    expect(galleryPhotoPageQuerySchema.parse({ page: '2' })).toEqual({ page: 2 });
+    expect(galleryPhotoPageQuerySchema.parse({ page: 2 })).toEqual({ page: 2 });
+  });
+
+  it('rejects zero, negative, fractional and non-numeric pages', () => {
+    for (const page of ['0', '-1', '1.5', 'abc']) {
+      expect(galleryPhotoPageQuerySchema.safeParse({ page }).success).toBe(false);
+    }
+    expect(galleryPhotoPageQuerySchema.safeParse({ page: 0 }).success).toBe(false);
+    expect(galleryPhotoPageQuerySchema.safeParse({ page: 1.5 }).success).toBe(false);
+  });
+});
+
+describe('galleryPhotoPageSchema (the eligible Gallery page)', () => {
+  const photo = {
+    id: UUID,
+    title: 'Toga portrait',
+    caption: null,
+    categoryId: UUID2,
+    position: 1,
+    isActive: true,
+    photoUrl: PHOTO_URL,
+    createdAt: DATE,
+    updatedAt: DATE,
+  };
+  const valid = { items: [photo], page: 2, pageSize: 12, total: 25 };
+
+  it('parses a page of full admin photo DTOs (updatedAt included)', () => {
+    const parsed = galleryPhotoPageSchema.parse(valid);
+    expect(parsed.page).toBe(2);
+    expect(parsed.pageSize).toBe(12);
+    expect(parsed.total).toBe(25);
+    expect(parsed.items[0]?.updatedAt).toBeInstanceOf(Date);
+  });
+
+  it('rejects a wrong pageSize, more than 12 items, or a negative total', () => {
+    expect(galleryPhotoPageSchema.safeParse({ ...valid, pageSize: 6 }).success).toBe(false);
+    expect(
+      galleryPhotoPageSchema.safeParse({
+        ...valid,
+        items: Array.from({ length: 13 }, () => photo),
+      }).success
+    ).toBe(false);
+    expect(galleryPhotoPageSchema.safeParse({ ...valid, total: -1 }).success).toBe(false);
+    expect(galleryPhotoPageSchema.safeParse({ ...valid, page: 0 }).success).toBe(false);
   });
 });
 
