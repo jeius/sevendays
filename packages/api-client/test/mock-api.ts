@@ -175,6 +175,36 @@ const GALLERY = {
   ],
 };
 
+// #394: the staff-only eligible Gallery page fixtures (full admin DTOs).
+const ADMIN_GALLERY_PHOTOS = [
+  {
+    id: 'c0000000-0000-4000-8000-000000000001',
+    title: 'Toga portrait',
+    caption: null,
+    categoryId: 'a0000000-0000-4000-8000-000000000000',
+    position: 1,
+    isActive: true,
+    photoUrl: 'https://pub-test.r2.dev/gallery/cccccccc-0000-4000-8000-000000000001.jpg',
+    createdAt: NOW,
+    updatedAt: NOW,
+  },
+  {
+    id: 'c0000000-0000-4000-8000-000000000002',
+    title: 'Campus morning',
+    caption: 'Before the ceremony',
+    categoryId: 'a0000000-0000-4000-8000-000000000001',
+    position: 2,
+    isActive: true,
+    photoUrl: 'https://pub-test.r2.dev/gallery/cccccccc-0000-4000-8000-000000000002.jpg',
+    createdAt: NOW,
+    updatedAt: NOW,
+  },
+];
+
+export const mockGalleryPageCapture: { lastEligiblePath: string | null } = {
+  lastEligiblePath: null,
+};
+
 const TESTIMONIALS = [
   {
     id: 'a0000000-0000-4000-8000-000000000003',
@@ -347,11 +377,13 @@ const makeApi = ({
   brokenGallery = false,
   brokenTestimonials = false,
   brokenHomeReel,
+  brokenGalleryPage,
 }: {
   brokenBranches?: boolean;
   brokenGallery?: boolean;
   brokenTestimonials?: boolean;
   brokenHomeReel?: BrokenHomeReelKind;
+  brokenGalleryPage?: 'too-many' | 'bad-page-size' | 'malformed';
 } = {}) => {
   type MockEnv = { Bindings: Record<string, never> };
 
@@ -582,10 +614,51 @@ const makeApi = ({
     return { rotationEnabled: MOCK_HOME_REEL_ROTATION, frames: MOCK_HOME_REEL_STAFF_FRAMES };
   };
 
+  // #394: the staff eligible page and by-ID read, registered static-first
+  // like the real router. The capture pins the exact page-2 query path.
+  const adminGalleryPhotos = new Hono<MockEnv>()
+    .get('/eligible', (c) => {
+      const url = new URL(c.req.url);
+      mockGalleryPageCapture.lastEligiblePath = `${url.pathname}${url.search}`;
+      const page = Number(c.req.query('page') ?? '1');
+      if (brokenGalleryPage === 'too-many') {
+        return c.json({
+          items: Array.from({ length: 13 }, () => ADMIN_GALLERY_PHOTOS[0]),
+          page,
+          pageSize: 12,
+          total: 13,
+        });
+      }
+      if (brokenGalleryPage === 'bad-page-size') {
+        return c.json({ items: [ADMIN_GALLERY_PHOTOS[0]], page, pageSize: 6, total: 1 });
+      }
+      if (brokenGalleryPage === 'malformed') {
+        return c.json({ items: 'not-a-list', page, pageSize: 12, total: 1 });
+      }
+      const items = page === 2 ? ADMIN_GALLERY_PHOTOS.slice(1) : ADMIN_GALLERY_PHOTOS.slice(0, 1);
+      return c.json({ items, page, pageSize: 12, total: 13 });
+    })
+    .get('/:id', (c) => {
+      const id = c.req.param('id');
+      if (!z.uuid().safeParse(id).success) {
+        return c.json(
+          {
+            error: 'Invalid request payload.',
+            details: [{ path: ['id'], message: 'Invalid UUID' }],
+          },
+          400
+        );
+      }
+      const photo = ADMIN_GALLERY_PHOTOS.find((p) => p.id === id);
+      if (!photo) return c.json({ error: 'Photo not found.' }, 404);
+      return c.json(photo);
+    });
+
   // M7 #213: a minimal admin subtree, the delete wrappers' loopback leg.
   // The mock mirrors the real DELETE envelopes: 204 with no body on success,
   // the blocked 400 with details, the per-entity 404, and the uuid-param 400.
   const admin = new Hono<MockEnv>()
+    .route('/gallery-photos', adminGalleryPhotos)
     .delete('/branches/:id', (c) => {
       const id = c.req.param('id');
       if (!z.uuid().safeParse(id).success) {
@@ -801,3 +874,6 @@ export const mockApiBrokenHomeReelBadFraming = makeApi({ brokenHomeReel: 'bad-fr
 export const mockApiBrokenHomeReelUnexpectedFraming = makeApi({
   brokenHomeReel: 'unexpected-framing',
 });
+export const mockApiBrokenGalleryPageTooMany = makeApi({ brokenGalleryPage: 'too-many' });
+export const mockApiBrokenGalleryPageBadSize = makeApi({ brokenGalleryPage: 'bad-page-size' });
+export const mockApiBrokenGalleryPageMalformed = makeApi({ brokenGalleryPage: 'malformed' });

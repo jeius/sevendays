@@ -31,6 +31,7 @@ describe('the anonymous 401 envelope on every admin router', () => {
     '/api/v1/admin/attires',
     '/api/v1/admin/gallery-categories',
     '/api/v1/admin/gallery-photos',
+    '/api/v1/admin/gallery-photos/eligible',
     '/api/v1/admin/testimonials',
     '/api/v1/admin/testimonial-submissions',
     '/api/v1/admin/home-reel',

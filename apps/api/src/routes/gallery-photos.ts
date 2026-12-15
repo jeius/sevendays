@@ -1,6 +1,7 @@
 import {
   createGalleryPhotoSchema,
   galleryPhotoOrderSchema,
+  galleryPhotoPageQuerySchema,
   updateGalleryPhotoSchema,
 } from '@sevendays/types';
 import { Hono } from 'hono';
@@ -11,6 +12,7 @@ import {
   createAdminGalleryPhoto,
   getAdminGalleryPhoto,
   listAdminGalleryPhotos,
+  listEligibleGalleryPhotos,
   setGalleryPhotoOrder,
   updateAdminGalleryPhoto,
 } from '../services/admin-gallery.js';
@@ -18,7 +20,7 @@ import { auditActor } from '../services/audit.js';
 import type { ApiEnv } from '../services/db.js';
 import { badRequest, notFound } from '../services/errors.js';
 import { servePhotoThumbnail } from '../services/media.js';
-import { validatedJson, validatedParam } from '../services/validator.js';
+import { validatedJson, validatedParam, validatedQuery } from '../services/validator.js';
 
 // #136 seeded this router with the by-id thumbnail route only (keys stay
 // server-side, the research's by-key sketch refined to by-id). #137's write
@@ -53,6 +55,10 @@ export const galleryPhotos = new Hono<ApiEnv>()
     }
     logAdminMutation(c, { entity: 'gallery-photo', entityId: null });
     return c.json(result.row);
+  })
+  .get('/eligible', validatedQuery(galleryPhotoPageQuerySchema), async (c) => {
+    const { page } = c.req.valid('query');
+    return c.json(await listEligibleGalleryPhotos(c.get('db'), c.env, page));
   })
   .get('/:id/thumb', validatedParam(z.object({ id: z.uuid() })), async (c) => {
     const { id } = c.req.valid('param');
