@@ -8,6 +8,7 @@ import type {
   MediaPresignRequest,
   MediaPresignResponse,
   SaveSiteSettingsInput,
+  SiteSettings,
 } from '@sevendays/types';
 import { SITE_SETTINGS_DEFAULTS } from '@sevendays/types';
 import {
@@ -33,14 +34,15 @@ import {
   useRef,
   useState,
 } from 'react';
-import { PendingSpinner, QUERY_ERROR_LINE, QueryErrorState } from '#/components/cms/shared';
+import { QUERY_ERROR_LINE, QueryErrorState } from '#/components/cms/shared';
+import { SECTION_FEEDBACK_ID, SectionActions } from '#/components/settings/SectionActions';
 import { presignAdminCoverUpload, saveAdminSiteSettings } from '#/lib/admin.functions';
 import { siteSettingsQuery } from '#/lib/cms-queries';
 import { type CoverUploadStatus, uploadCover } from '#/lib/cover-upload';
-import { SAVING_LABEL } from '#/lib/save-contract';
 import {
   buildSiteSettingsSavePayload,
   fieldErrorsFromDetails,
+  isSiteSettingsDirty,
   SITE_TAB_CARD_CLASSES,
   SITE_TAB_CARD_CONTENT_CLASSES,
   SITE_TAB_FIELD_ERROR_CLASSES,
@@ -133,6 +135,12 @@ export function SiteTab() {
   const queryClient = useQueryClient();
   const { data: settings, isPending, isError, refetch } = useQuery(siteSettingsQuery.all());
   const [editorState, setEditorState] = useState<SiteSettingsEditorState | null>(null);
+  // #394: the baseline the draft is diffed against is separate from the
+  // newest successful read (`settings`). A read that lands while the draft
+  // is dirty never advances either one; Discard rebuilds from the newest
+  // read instead.
+  const [baseline, setBaseline] = useState<SiteSettingsEditorState | null>(null);
+  const [appliedSettings, setAppliedSettings] = useState<SiteSettings | null>(null);
   const [fieldErrors, setFieldErrors] = useState<SiteSettingsFieldErrors>({});
 
   // The logo loop (M7 #215, the #214 Cover card ported to the 'site-logo'
@@ -140,7 +148,10 @@ export function SiteTab() {
   const [logoStatus, setLogoStatus] = useState<CoverUploadStatus>({ phase: 'idle' });
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewUrlRef = useRef<string | null>(null);
+  const logoUploadControllerRef = useRef<AbortController | null>(null);
+  const logoUploadGenerationRef = useRef(0);
   const logoUploading = logoStatus.phase === 'presigning' || logoStatus.phase === 'uploading';
+  const siteDirty = editorState && baseline ? isSiteSettingsDirty(editorState, baseline) : false;
 
   useEffect(() => {
     return () => {
@@ -150,10 +161,21 @@ export function SiteTab() {
     };
   }, []);
 
-  // Seed the editor once the read lands; a later refetch never clobbers
-  // in-progress edits (the editor is the source of truth once loaded).
-  if (settings && editorState === null) {
-    setEditorState(siteSettingsStateFromRead(settings));
+  // Seed the editor and its baseline once the read lands. A clean draft may
+  // follow a newer successful read; a dirty draft (or unfinished logo work)
+  // never does. The comparison is against `appliedSettings`, not the
+  // baseline, so a deferred newer read is applied once the draft is clean.
+  const latestSavedState = settings ? siteSettingsStateFromRead(settings) : null;
+  if (settings && latestSavedState && editorState === null) {
+    setEditorState(latestSavedState);
+    setBaseline(latestSavedState);
+    setAppliedSettings(settings);
+  } else if (settings && latestSavedState && editorState && baseline) {
+    if (settings !== appliedSettings && !logoUploading && !siteDirty) {
+      setEditorState(latestSavedState);
+      setBaseline(latestSavedState);
+      setAppliedSettings(settings);
+    }
   }
 
   async function presign(req: MediaPresignRequest): Promise<MediaPresignResponse> {
@@ -164,7 +186,19 @@ export function SiteTab() {
     return result.data;
   }
 
-  function handleLogoStatus(next: CoverUploadStatus) {
+  function handleLogoStatus(generation: number, next: CoverUploadStatus) {
+    if (logoUploadGenerationRef.current !== generation) {
+      // Discard (or another upload) invalidated this generation: a late
+      // bound callback must never resurrect the discarded logo, and its
+      // local preview is released on sight.
+      if (next.phase === 'bound') {
+        URL.revokeObjectURL(next.previewUrl);
+      }
+      return;
+    }
+    if (next.phase === 'bound' || next.phase === 'failed' || next.phase === 'idle') {
+      logoUploadControllerRef.current = null;
+    }
     setLogoStatus(next);
     if (next.phase === 'bound') {
       if (previewUrlRef.current) {
@@ -176,14 +210,31 @@ export function SiteTab() {
   }
 
   async function startLogoUpload(file: File) {
+    const generation = ++logoUploadGenerationRef.current;
+    logoUploadControllerRef.current?.abort();
+    const controller = new AbortController();
+    logoUploadControllerRef.current = controller;
     try {
-      await uploadCover(file, presign, handleLogoStatus, 'site-logo');
+      await uploadCover(
+        file,
+        presign,
+        (status) => handleLogoStatus(generation, status),
+        'site-logo',
+        controller.signal
+      );
     } catch {
       // XHR error/abort already emitted `failed` through onStatus.
+    } finally {
+      if (logoUploadControllerRef.current === controller) {
+        logoUploadControllerRef.current = null;
+      }
     }
   }
 
   function removeLogo() {
+    logoUploadGenerationRef.current += 1;
+    logoUploadControllerRef.current?.abort();
+    logoUploadControllerRef.current = null;
     if (previewUrlRef.current) {
       URL.revokeObjectURL(previewUrlRef.current);
       previewUrlRef.current = null;
@@ -193,31 +244,45 @@ export function SiteTab() {
     setEditorState((prev) => (prev ? { ...prev, logoImageKey: null } : prev));
   }
 
+  const saveRequestedRef = useRef(false);
   const save = useMutation({
     mutationFn: (payload: SaveSiteSettingsInput) => saveAdminSiteSettings({ data: payload }),
-    onSuccess: (result) => {
+    onSuccess: async (result) => {
       if (result.ok) {
-        toast.success('Saved.');
+        // Cancel an in-flight read BEFORE installing the Save response: an
+        // older GET must never overwrite the just-saved values.
+        await queryClient.cancelQueries({ queryKey: siteSettingsQuery.all().queryKey });
         queryClient.setQueryData(siteSettingsQuery.all().queryKey, result.data);
-        // Re-seed from the saved read: the tri-state resets to unchanged
-        // and a just-bound logo previews from its stored URL.
-        setEditorState(siteSettingsStateFromRead(result.data));
+        // Seed BOTH the draft and its baseline from the save response: the
+        // tri-state resets to unchanged and a just-bound logo previews from
+        // its stored URL.
+        const next = siteSettingsStateFromRead(result.data);
+        setEditorState(next);
+        setBaseline(next);
+        setAppliedSettings(result.data);
+        setFieldErrors({});
         setLogoStatus({ phase: 'idle' });
         if (previewUrlRef.current) {
           URL.revokeObjectURL(previewUrlRef.current);
           previewUrlRef.current = null;
         }
+        toast.success('Saved.', { id: SECTION_FEEDBACK_ID.Site });
       } else {
+        // Failure retains the inputs and surfaces the API's field details.
         setFieldErrors(fieldErrorsFromDetails(result.details));
-        toast.error(result.message);
+        toast.error(result.message, { id: SECTION_FEEDBACK_ID.Site });
       }
     },
     onError: (error) => {
-      toast.error(error.message);
+      toast.error(error.message, { id: SECTION_FEEDBACK_ID.Site });
+    },
+    onSettled: () => {
+      saveRequestedRef.current = false;
     },
   });
+  const saving = save.isPending;
 
-  if (isError) {
+  if (isError && editorState === null) {
     return (
       <div className='space-y-6'>
         <QueryErrorState line={QUERY_ERROR_LINE} onRetry={() => void refetch()} />
@@ -225,7 +290,7 @@ export function SiteTab() {
     );
   }
 
-  if (isPending || editorState === null) {
+  if (isPending || editorState === null || baseline === null) {
     return (
       <div className='space-y-4'>
         <Skeleton className='h-40 w-full' />
@@ -248,6 +313,7 @@ export function SiteTab() {
         className='h-8 text-sm'
         value={editorState[key]}
         placeholder={placeholder}
+        disabled={saving}
         onChange={(e) => setField(key, e.target.value)}
       />
       {fieldErrors[key] ? (
@@ -278,6 +344,7 @@ export function SiteTab() {
         className='h-8 text-sm'
         value={editorState[key]}
         placeholder={placeholder}
+        disabled={saving}
         onChange={(e) => setField(key, e.target.value)}
       />
       {fieldErrors[key] ? (
@@ -289,17 +356,68 @@ export function SiteTab() {
   );
 
   const handleSave = () => {
+    // A double click can beat the disabled render: the synchronous guard
+    // keeps one form submit to one PUT.
+    if (saveRequestedRef.current || save.isPending || logoUploading) {
+      return;
+    }
     const errors = validateSiteSettingsState(editorState);
     setFieldErrors(errors);
     if (Object.keys(errors).length > 0) {
-      toast.error('Fix the highlighted fields.');
+      toast.error('Fix the highlighted fields.', { id: SECTION_FEEDBACK_ID.Site });
       return;
     }
+    saveRequestedRef.current = true;
     save.mutate(buildSiteSettingsSavePayload(editorState));
   };
 
+  const handleDiscard = () => {
+    // Invalidate late upload callbacks BEFORE aborting, then release only
+    // local previews and rebuild draft + baseline from the newest saved
+    // Site read with the logo key omitted (a read never echoes keys).
+    logoUploadGenerationRef.current += 1;
+    logoUploadControllerRef.current?.abort();
+    logoUploadControllerRef.current = null;
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+    setLogoStatus({ phase: 'idle' });
+    setFieldErrors({});
+    const latest = settings ? siteSettingsStateFromRead(settings) : baseline;
+    setEditorState(latest);
+    setBaseline(latest);
+    setAppliedSettings(settings ?? null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
   return (
-    <div className={SITE_TAB_STACK_CLASSES}>
+    <section
+      data-settings-section='site'
+      aria-labelledby='site-section-heading'
+      className={SITE_TAB_STACK_CLASSES}
+    >
+      <SectionActions
+        title='Site'
+        dirty={siteDirty || logoUploading}
+        canSave={!logoUploading}
+        saving={saving}
+        onSave={handleSave}
+        onDiscard={handleDiscard}
+      />
+      {isError ? (
+        <div
+          role='alert'
+          className='flex flex-wrap items-center gap-2 rounded-lg bg-muted px-3 py-2 text-[13px] text-muted-foreground'
+        >
+          {QUERY_ERROR_LINE} Your Site edits are still here.
+          <Button variant='outline' size='sm' type='button' onClick={() => void refetch()}>
+            Retry
+          </Button>
+        </div>
+      ) : null}
       <Card className={SITE_TAB_CARD_CLASSES}>
         <CardContent className={SITE_TAB_CARD_CONTENT_CLASSES}>
           <h2 className='text-sm font-semibold'>Brand</h2>
@@ -336,6 +454,7 @@ export function SiteTab() {
                 type='file'
                 accept='image/jpeg,image/png'
                 className='hidden'
+                disabled={saving}
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   e.target.value = '';
@@ -348,7 +467,7 @@ export function SiteTab() {
                 variant='outline'
                 size='sm'
                 type='button'
-                disabled={logoUploading}
+                disabled={logoUploading || saving}
                 onClick={() => fileInputRef.current?.click()}
               >
                 Upload
@@ -357,7 +476,7 @@ export function SiteTab() {
                 variant='ghost'
                 size='sm'
                 type='button'
-                disabled={logoUploading}
+                disabled={logoUploading || saving}
                 onClick={removeLogo}
               >
                 Remove
@@ -406,6 +525,7 @@ export function SiteTab() {
               className='text-sm'
               value={editorState.aboutStory}
               placeholder={SITE_SETTINGS_DEFAULTS.aboutStory ?? undefined}
+              disabled={saving}
               onChange={(e) => setField('aboutStory', e.target.value)}
             />
           </Row>
@@ -433,6 +553,7 @@ export function SiteTab() {
               <Checkbox
                 id='bannerIsActive-input'
                 checked={editorState.bannerIsActive}
+                disabled={saving}
                 onCheckedChange={(checked) =>
                   setEditorState({ ...editorState, bannerIsActive: checked === true })
                 }
@@ -457,18 +578,6 @@ export function SiteTab() {
           {textField('contactPhone', 'Studio phone')}
         </CardContent>
       </Card>
-
-      <div className='flex justify-end'>
-        <Button
-          type='button'
-          disabled={save.isPending}
-          aria-busy={save.isPending}
-          onClick={handleSave}
-        >
-          {save.isPending ? <PendingSpinner /> : null}
-          {save.isPending ? SAVING_LABEL : 'Save changes'}
-        </Button>
-      </div>
-    </div>
+    </section>
   );
 }

@@ -1,10 +1,11 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { queryOptions } from '@tanstack/react-query';
+import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
 import {
   fetchAdminAddons,
   fetchAdminAttires,
   fetchAdminBranches,
   fetchAdminGalleryCategories,
+  fetchAdminGalleryPhoto,
   fetchAdminGalleryPhotos,
   fetchAdminHomeReel,
   fetchAdminPackage,
@@ -13,6 +14,7 @@ import {
   fetchAdminStudioServices,
   fetchAdminTestimonialSubmissions,
   fetchAdminTestimonials,
+  fetchEligibleGalleryPhotos,
 } from './admin.functions';
 import { getSiteSettings } from './api.functions';
 
@@ -108,6 +110,28 @@ export const adminGalleryQueries = {
     queryOptions({
       queryKey: ['admin', 'gallery-photos'],
       queryFn: fetchAdminGalleryPhotos,
+      staleTime: CMS_STALENESS_MS,
+      refetchOnWindowFocus: true,
+    }),
+  // #394: the reel picker's staff-only eligible page read. Its key sits
+  // under the Gallery photos invalidation prefix so a Gallery mutation
+  // refreshes the picker too; pages stop once the total is reached.
+  eligible: () =>
+    infiniteQueryOptions({
+      queryKey: ['admin', 'gallery-photos', 'eligible'],
+      queryFn: ({ pageParam }) => fetchEligibleGalleryPhotos({ data: { page: pageParam } }),
+      initialPageParam: 1,
+      getNextPageParam: (lastPage) =>
+        lastPage.page * lastPage.pageSize < lastPage.total ? lastPage.page + 1 : undefined,
+      staleTime: CMS_STALENESS_MS,
+      refetchOnWindowFocus: true,
+    }),
+  // #394: one selected photo, keyed independently of the loaded pages so a
+  // selection cannot shadow a page result.
+  photo: (id: string) =>
+    queryOptions({
+      queryKey: ['admin', 'gallery-photos', id],
+      queryFn: () => fetchAdminGalleryPhoto({ data: { id } }),
       staleTime: CMS_STALENESS_MS,
       refetchOnWindowFocus: true,
     }),

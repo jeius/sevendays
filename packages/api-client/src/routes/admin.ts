@@ -13,6 +13,7 @@ import type {
   BranchRead,
   GalleryCategory,
   GalleryPhoto,
+  GalleryPhotoPage,
   MediaPresignResponse,
   PrintSize,
   SaveHomeReelInput,
@@ -30,6 +31,7 @@ import {
   attireSchema,
   branchReadSchema,
   galleryCategorySchema,
+  galleryPhotoPageSchema,
   galleryPhotoSchema,
   mediaPresignResponseSchema,
   printSizeSchema,
@@ -134,7 +136,8 @@ export type UpdateGalleryCategoryArgs = InferRequestType<UpdateAdminGalleryCateg
 /** The gallery-category order PUT body: the full-replace `{ categoryIds }` list. */
 export type GalleryCategoryOrderArgs = InferRequestType<SetGalleryCategoryOrderEndpoint>['json'];
 
-// gallery-photos (#141: CRUD + order + the binary by-id thumb seam).
+// gallery-photos (#141: CRUD + order + the binary by-id thumb seam; #394
+// adds the staff-only eligible page read).
 type GetAdminGalleryPhotoEndpoint = AdminRpc['gallery-photos'][':id']['$get'];
 type CreateAdminGalleryPhotoEndpoint = AdminRpc['gallery-photos']['$post'];
 type UpdateAdminGalleryPhotoEndpoint = AdminRpc['gallery-photos'][':id']['$put'];
@@ -458,6 +461,13 @@ export function adminGalleryPhotos(raw: RpcClient) {
     async list(): Promise<GalleryPhoto[]> {
       const res = await raw.api.v1.admin['gallery-photos'].$get();
       return unwrap(res, galleryPhotoSchema.array());
+    },
+    /** GET /api/v1/admin/gallery-photos/eligible?page=N, the staff-only eligible Gallery page (12 per page). */
+    async eligible(page: number): Promise<GalleryPhotoPage> {
+      const res = await raw.api.v1.admin['gallery-photos'].eligible.$get({
+        query: { page: String(page) },
+      });
+      return unwrap(res, galleryPhotoPageSchema);
     },
     /** GET /api/v1/admin/gallery-photos/:id, one photo; 404 when unknown. */
     async byId(args: GetAdminGalleryPhotoArgs): Promise<GalleryPhoto> {

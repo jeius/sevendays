@@ -2,6 +2,7 @@ import { adminHomeReelSchema, galleryPhotoSchema, type HomeReelFraming } from '@
 import { describe, expect, it } from 'vitest';
 // biome-ignore lint/performance/noNamespaceImport: the plan pins the `seam.*` handle (house light-entity-state pattern)
 import * as seam from './home-reel-state';
+import { reelUploadControls } from './reel-upload';
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const idA = uuid(1);
@@ -91,6 +92,46 @@ describe('draftFromReel (read → draft)', () => {
       rotationEnabled: false,
       removedReelOnlyFrameIds: [],
       frames: [],
+    });
+  });
+});
+
+describe('discardReelEdits (confirmed Discard restores the newest saved reel)', () => {
+  it('Discard restores the newest reel, not edited order', () => {
+    const latest = adminHomeReelSchema.parse({
+      rotationEnabled: false,
+      frames: [
+        { ...galleryFrame(3, idC, true), framing: { x: 0.25, y: 0.4, zoom: 1.5 } },
+        { ...reelOnlyFrame(), framing: { x: 0.8, y: 0.2, zoom: 2 } },
+        { ...galleryFrame(1, idA, true), framing: { x: 0.5, y: 0.5, zoom: 1 } },
+      ],
+    });
+    const reset = seam.discardReelEdits(latest);
+    expect(reset.draft).toEqual(seam.draftFromReel(latest));
+    expect(reset.pending).toHaveLength(0);
+    expect(Object.keys(reset.previews)).toHaveLength(0);
+
+    // Re-saving an unrelated edit after Discard compares against the
+    // restored baseline and must not emit phantom framing changes.
+    const toggled = seam.setReelRotationEnabled(reset.draft, true);
+    expect(
+      seam.reelSaveInput(toggled, reset.draft).frames.every((frame) => !('framing' in frame))
+    ).toBe(true);
+    const reordered = seam.reorderHomeReelDraft(
+      reset.draft,
+      rowId(reset.draft.frames[2] as seam.HomeReelDraft['frames'][number]),
+      rowId(reset.draft.frames[0] as seam.HomeReelDraft['frames'][number])
+    );
+    expect(
+      seam.reelSaveInput(reordered, reset.draft).frames.every((frame) => !('framing' in frame))
+    ).toBe(true);
+  });
+
+  it('a fresh empty reel discards to an empty editor state', () => {
+    expect(seam.discardReelEdits(emptyReel)).toEqual({
+      draft: seam.draftFromReel(emptyReel),
+      pending: [],
+      previews: {},
     });
   });
 });
@@ -308,6 +349,54 @@ describe('wave 2: bind / undo capture / deferred reseed decisions', () => {
           ? f.frameId
           : f.stagingKey
     );
+
+  it('#394 upload reservation: a transfer reserves once and a bound frame replaces it', () => {
+    const four: seam.HomeReelDraft = {
+      rotationEnabled: false,
+      removedReelOnlyFrameIds: [],
+      frames: [galFrame(idA), galFrame(idB), galFrame(idC), galFrame(uuid(4))],
+    };
+    const pending: seam.PendingReelUpload = {
+      id: 'upload-1',
+      alt: 'New portrait',
+      status: { phase: 'uploading', sent: 1, total: 2 },
+    };
+    const transferring: seam.ReelEditorState = { draft: four, pending: [pending], previews: {} };
+    expect(
+      reelUploadControls(transferring.draft.frames.length, 'transferring', pending.alt, false)
+    ).toEqual({ slotsUsed: 5, canAdd: false, blocksSave: true });
+    expect(seam.pendingReelReservationCount(transferring.pending)).toBe(1);
+
+    const failed: seam.ReelEditorState = {
+      ...transferring,
+      pending: [{ ...pending, status: { phase: 'failed', message: 'Upload failed: 500' } }],
+    };
+    expect(reelUploadControls(failed.draft.frames.length, 'failed', pending.alt, false)).toEqual({
+      slotsUsed: 4,
+      canAdd: true,
+      blocksSave: true,
+    });
+    expect(seam.pendingReelReservationCount(failed.pending)).toBe(0);
+    expect(
+      reelUploadControls(transferring.draft.frames.length, 'transferring', pending.alt, false)
+        .slotsUsed
+    ).toBe(5);
+
+    const bound = seam.bindReelUpload(transferring, {
+      pendingId: 'upload-1',
+      stagingKey: STAGING,
+      alt: 'New portrait',
+      previewUrl: 'blob:bound-preview',
+    });
+    expect(bound.outcome).toBe('bound');
+    expect(bound.state.draft.frames).toHaveLength(5);
+    expect(bound.state.pending).toHaveLength(0);
+    expect(reelUploadControls(bound.state.draft.frames.length, 'idle', '', false)).toEqual({
+      slotsUsed: 5,
+      canAdd: false,
+      blocksSave: false,
+    });
+  });
 
   it('appendReelUploadFrame appends under cap and returns null at cap (never silently drops)', () => {
     const four: seam.HomeReelDraft = {
@@ -1166,5 +1255,650 @@ describe('final review: framing session protection and rotation-off previews (#3
     ).toBe('rotating');
     // A hidden Gallery row stays inactive even as the only eligible-looking row.
     expect(seam.reelFramingMode(off, [hiddenB], `gallery:${idB}`)).toBe('inactive');
+  });
+});
+
+describe('#394 off-page Gallery selection and blockers', () => {
+  const confirmed = (value: ReturnType<typeof photo>): seam.ReelGalleryPhotoRead => ({
+    status: 'confirmed',
+    photo: value,
+  });
+  const unconfirmed: seam.ReelGalleryPhotoRead = { status: 'unconfirmed' };
+  const missing: seam.ReelGalleryPhotoRead = { status: 'missing' };
+
+  it('numbers every frame, including hidden slots and reel-only rows', () => {
+    const draft: seam.HomeReelDraft = {
+      rotationEnabled: false,
+      removedReelOnlyFrameIds: [],
+      frames: [
+        galFrame(idA),
+        { source: 'reel-only', frameId: reelOnlyId, alt: 'Studio portrait' },
+        galFrame(idB),
+      ],
+    };
+    expect([...seam.reelGalleryPositions(draft.frames).entries()]).toEqual([
+      [idA, 1],
+      [idB, 3],
+    ]);
+  });
+
+  it('keeps a retained off-page DTO while its by-ID read is pending', () => {
+    expect(
+      seam.resolveReelGallerySelection({ id: idA, read: unconfirmed, retained: publicA })
+    ).toEqual({
+      photo: publicA,
+      isPublic: true,
+      blocked: false,
+      eligibility: publicA,
+    });
+  });
+
+  it('a confirmed inactive or missing new pick blocks Save but keeps its retained image', () => {
+    const inactive = seam.resolveReelGallerySelection({
+      id: idB,
+      read: confirmed(hiddenB),
+      retained: publicB,
+    });
+    expect(inactive).toEqual({
+      photo: hiddenB,
+      isPublic: false,
+      blocked: true,
+      eligibility: hiddenB,
+    });
+
+    const gone = seam.resolveReelGallerySelection({
+      id: idA,
+      read: missing,
+      retained: publicA,
+    });
+    expect(gone).toEqual({
+      photo: publicA,
+      isPublic: false,
+      blocked: true,
+      eligibility: { id: idA, isActive: false, categoryId: null },
+    });
+  });
+
+  it('a saved hidden photo keeps its numbered slot and never blocks', () => {
+    const draft: seam.HomeReelDraft = {
+      rotationEnabled: false,
+      removedReelOnlyFrameIds: [],
+      frames: [galFrame(idB), { source: 'reel-only', frameId: reelOnlyId, alt: 'Studio portrait' }],
+    };
+    const pending = seam.resolveReelGallerySelection({
+      id: idB,
+      read: unconfirmed,
+      saved: { isPublic: false },
+    });
+    expect(pending).toEqual({
+      photo: null,
+      isPublic: false,
+      blocked: false,
+      eligibility: { id: idB, isActive: false, categoryId: null },
+    });
+    const confirmedHidden = seam.resolveReelGallerySelection({
+      id: idB,
+      read: confirmed(hiddenB),
+      saved: { isPublic: false },
+    });
+    expect(confirmedHidden.blocked).toBe(false);
+    expect(confirmedHidden.isPublic).toBe(false);
+    expect(seam.reelGalleryPositions(draft.frames).get(idB)).toBe(1);
+    const eligibility = confirmedHidden.eligibility ? [confirmedHidden.eligibility] : [];
+    expect(seam.firstEligibleReelPick(draft, eligibility)).toBe(`reel-only:${reelOnlyId}`);
+    expect(seam.reelFramingMode(draft, eligibility, `gallery:${idB}`)).toBe('inactive');
+  });
+
+  it('maps by-ID query results and only confirmed non-public or 404 blocks new picks', () => {
+    expect(seam.reelGalleryPhotoRead(undefined)).toEqual(unconfirmed);
+    expect(seam.reelGalleryPhotoRead({ data: { ok: true, data: publicA } })).toEqual(
+      confirmed(publicA)
+    );
+    expect(
+      seam.reelGalleryPhotoRead({ data: { ok: false, status: 404, message: 'Photo not found.' } })
+    ).toEqual(missing);
+    expect(
+      seam.reelGalleryPhotoRead({ data: { ok: false, status: 500, message: 'Server error.' } })
+    ).toEqual(unconfirmed);
+    expect(seam.reelGalleryPhotoRead({ data: { ok: true, data: publicA }, isError: true })).toEqual(
+      unconfirmed
+    );
+
+    const reads = new Map<string, seam.ReelGalleryPhotoRead>([
+      ['new-pending', unconfirmed],
+      ['new-inactive', confirmed(hiddenB)],
+      ['new-missing', missing],
+      ['new-error', unconfirmed],
+      ['saved-hidden', confirmed(hiddenB)],
+      ['public-saved', confirmed(publicA)],
+    ]);
+    const blockerIds = seam.reelGalleryBlockerIds({
+      draftGalleryIds: [
+        'new-pending',
+        'new-inactive',
+        'new-missing',
+        'new-error',
+        'saved-hidden',
+        'public-saved',
+      ],
+      savedGalleryIds: ['saved-hidden', 'public-saved'],
+      reads,
+    });
+    expect(blockerIds).toEqual(['new-inactive', 'new-missing']);
+    expect(blockerIds).not.toContain('new-pending');
+    expect(blockerIds).not.toContain('saved-hidden');
+  });
+
+  it('keeps the latest confirmed eligibility across a failed refresh', () => {
+    const evidence = seam.mergeReelGalleryEvidence({}, new Map([[idA, confirmed(publicA)]]));
+    expect(evidence[idA]).toEqual(confirmed(publicA));
+    const hiddenEvidence = seam.mergeReelGalleryEvidence(
+      evidence,
+      new Map([[idA, confirmed(hiddenB)]])
+    );
+    expect(hiddenEvidence[idA]).toEqual(confirmed(hiddenB));
+    const afterFailure = seam.mergeReelGalleryEvidence(
+      hiddenEvidence,
+      new Map([[idA, unconfirmed]])
+    );
+    expect(afterFailure).toBe(hiddenEvidence);
+    expect(afterFailure[idA]).toEqual(confirmed(hiddenB));
+    const effective = seam.effectiveReelGalleryRead(unconfirmed, afterFailure[idA]);
+    expect(effective).toEqual(confirmed(hiddenB));
+    expect(
+      seam.resolveReelGallerySelection({ id: idA, read: effective, retained: publicA })
+    ).toEqual({
+      photo: hiddenB,
+      isPublic: false,
+      blocked: true,
+      eligibility: hiddenB,
+    });
+    // A confirmed 404 also survives a failed refresh and keeps blocking.
+    const missingEvidence = seam.mergeReelGalleryEvidence(
+      hiddenEvidence,
+      new Map([[idA, missing]])
+    );
+    expect(missingEvidence[idA]).toEqual(missing);
+    expect(seam.effectiveReelGalleryRead(unconfirmed, missingEvidence[idA])).toEqual(missing);
+    const missingResolution = seam.resolveReelGallerySelection({
+      id: idA,
+      read: missing,
+      retained: publicA,
+    });
+    expect(missingResolution.isPublic).toBe(false);
+    expect(missingResolution.blocked).toBe(true);
+    // A fresh public confirmation replaces the stored evidence.
+    const publicAgain = seam.mergeReelGalleryEvidence(
+      missingEvidence,
+      new Map([[idA, confirmed(publicA)]])
+    );
+    expect(seam.effectiveReelGalleryRead(unconfirmed, publicAgain[idA])).toEqual(
+      confirmed(publicA)
+    );
+    expect(
+      seam.resolveReelGallerySelection({ id: idA, read: confirmed(publicA), retained: publicA })
+        .blocked
+    ).toBe(false);
+  });
+
+  it('prefers the saved frame isPublic fallback over retained metadata', () => {
+    expect(
+      seam.resolveReelGallerySelection({
+        id: idA,
+        read: unconfirmed,
+        retained: publicA,
+        saved: { isPublic: false },
+      })
+    ).toEqual({
+      photo: publicA,
+      isPublic: false,
+      blocked: false,
+      eligibility: { id: idA, isActive: false, categoryId: null },
+    });
+    const savedPublic = seam.resolveReelGallerySelection({
+      id: idA,
+      read: unconfirmed,
+      retained: hiddenB,
+      saved: { isPublic: true },
+    });
+    expect(savedPublic.isPublic).toBe(true);
+    expect(savedPublic.eligibility).toEqual({ id: idA, isActive: true, categoryId: idA });
+    const savedHiddenMissing = seam.resolveReelGallerySelection({
+      id: idA,
+      read: missing,
+      retained: publicA,
+      saved: { isPublic: false },
+    });
+    expect(savedHiddenMissing.isPublic).toBe(false);
+    expect(savedHiddenMissing.blocked).toBe(false);
+    expect(savedHiddenMissing.eligibility).toEqual({
+      id: idA,
+      isActive: false,
+      categoryId: null,
+    });
+    // A saved frame whose Gallery photo is gone is missing, not public, and
+    // still never blocks retaining its slot.
+    const savedPublicNowMissing = seam.resolveReelGallerySelection({
+      id: idA,
+      read: missing,
+      retained: publicA,
+      saved: { isPublic: true },
+    });
+    expect(savedPublicNowMissing).toEqual({
+      photo: publicA,
+      isPublic: false,
+      blocked: false,
+      eligibility: { id: idA, isActive: false, categoryId: null },
+    });
+  });
+
+  it('saved hidden wins over stale cached public in both Discard failure orderings', () => {
+    const savedAt = 200;
+    const savedHidden = seam.discardReelEdits(
+      adminHomeReelSchema.parse({
+        rotationEnabled: false,
+        frames: [
+          {
+            ...galleryFrame(2, idB, false),
+            framing: { x: 0.25, y: 0.5, zoom: 1.6 },
+          },
+        ],
+      })
+    ).draft;
+    // Discard preserves the saved slot and crop.
+    expect(savedHidden.frames).toEqual([
+      {
+        source: 'gallery',
+        galleryPhotoId: idB,
+        framing: { x: 0.25, y: 0.5, zoom: 1.6 },
+      },
+    ]);
+    expect(seam.reelGalleryPositions(savedHidden.frames).get(idB)).toBe(1);
+    const saved = { isPublic: false };
+    const stalePublicCache: seam.ReelGalleryQueryRead = {
+      data: { ok: true, data: publicB },
+      dataUpdatedAt: 100,
+    };
+    const staleConfirmed: seam.ReelGalleryPhotoRead = {
+      status: 'confirmed',
+      photo: publicB,
+      observedAt: 100,
+    };
+
+    // Ordering 1: the refresh failed before Discard, leaving prior public
+    // evidence older than the newer saved hidden baseline.
+    const failedBefore: seam.ReelGalleryQueryRead = {
+      data: { ok: false, status: 500, message: 'Server error.' },
+      dataUpdatedAt: 150,
+    };
+    const failedBeforeRead = seam.reelGalleryPhotoRead(failedBefore, { freshAfter: savedAt });
+    expect(failedBeforeRead).toEqual(unconfirmed);
+    const effectiveBefore = seam.effectiveReelGalleryRead(failedBeforeRead, staleConfirmed, {
+      freshAfter: savedAt,
+    });
+    expect(effectiveBefore).toEqual(unconfirmed);
+    expect(seam.resolveReelGallerySelection({ id: idB, read: effectiveBefore, saved })).toEqual({
+      photo: null,
+      isPublic: false,
+      blocked: false,
+      eligibility: { id: idB, isActive: false, categoryId: null },
+    });
+
+    // Ordering 2: Discard happened while the stale cached public DTO was
+    // still the query's success data; the refresh fails afterwards.
+    const staleRead = seam.reelGalleryPhotoRead(stalePublicCache, { freshAfter: savedAt });
+    expect(staleRead).toEqual(unconfirmed);
+    const staleMerged = seam.mergeReelGalleryEvidence({}, new Map([[idB, staleRead]]));
+    expect(staleMerged).toEqual({});
+    const failedAfter: seam.ReelGalleryQueryRead = {
+      data: { ok: false, status: 500, message: 'Server error.' },
+      dataUpdatedAt: 250,
+    };
+    const failedAfterRead = seam.reelGalleryPhotoRead(failedAfter, { freshAfter: savedAt });
+    expect(failedAfterRead).toEqual(unconfirmed);
+    const effectiveAfter = seam.effectiveReelGalleryRead(failedAfterRead, staleMerged[idB], {
+      freshAfter: savedAt,
+    });
+    expect(effectiveAfter).toEqual(unconfirmed);
+    const afterResolution = seam.resolveReelGallerySelection({
+      id: idB,
+      read: effectiveAfter,
+      saved,
+    });
+    expect(afterResolution.isPublic).toBe(false);
+    expect(afterResolution.blocked).toBe(false);
+    expect(afterResolution.eligibility).toEqual({
+      id: idB,
+      isActive: false,
+      categoryId: null,
+    });
+  });
+
+  it('a fresh public confirmation clears retained hidden state while prior evidence survives failure', () => {
+    const savedAt = 200;
+    const freshPublic = seam.reelGalleryPhotoRead(
+      { data: { ok: true, data: publicB }, dataUpdatedAt: 300 },
+      { freshAfter: savedAt }
+    );
+    expect(freshPublic).toEqual({
+      status: 'confirmed',
+      photo: publicB,
+      observedAt: 300,
+    });
+    expect(
+      seam.resolveReelGallerySelection({
+        id: idB,
+        read: freshPublic,
+        saved: { isPublic: false },
+      })
+    ).toEqual({
+      photo: publicB,
+      isPublic: true,
+      blocked: false,
+      eligibility: publicB,
+    });
+    const evidence = seam.mergeReelGalleryEvidence({}, new Map([[idB, freshPublic]]));
+    expect(evidence[idB]).toEqual(freshPublic);
+    const failed = seam.reelGalleryPhotoRead(
+      { data: { ok: false, status: 500, message: 'Server error.' }, dataUpdatedAt: 400 },
+      { freshAfter: savedAt }
+    );
+    expect(failed).toEqual(unconfirmed);
+    expect(seam.effectiveReelGalleryRead(failed, evidence[idB], { freshAfter: savedAt })).toEqual(
+      freshPublic
+    );
+  });
+
+  it('only a confirmed hidden/missing new pick blocks; unconfirmed stays unblocked and retryable', () => {
+    const savedAt = 200;
+    const failedQuery: seam.ReelGalleryQueryRead = {
+      data: { ok: false, status: 500, message: 'Server error.' },
+      dataUpdatedAt: 250,
+    };
+    const failedRead = seam.reelGalleryPhotoRead(failedQuery, { freshAfter: savedAt });
+    expect(failedRead).toEqual(unconfirmed);
+    expect(
+      seam.reelGalleryBlockerIds({
+        draftGalleryIds: [idB],
+        savedGalleryIds: [],
+        reads: new Map([[idB, failedRead]]),
+      })
+    ).toEqual([]);
+    expect(
+      seam.reelGalleryRetryableIds({
+        selectedIds: [idB],
+        reads: new Map([[idB, failedQuery]]),
+      })
+    ).toEqual([idB]);
+
+    const confirmedHidden = seam.reelGalleryPhotoRead(
+      { data: { ok: true, data: hiddenB }, dataUpdatedAt: 300 },
+      { freshAfter: savedAt }
+    );
+    expect(confirmedHidden).toEqual({
+      status: 'confirmed',
+      photo: hiddenB,
+      observedAt: 300,
+    });
+    expect(
+      seam.reelGalleryBlockerIds({
+        draftGalleryIds: [idB],
+        savedGalleryIds: [],
+        reads: new Map([[idB, confirmedHidden]]),
+      })
+    ).toEqual([idB]);
+    const confirmedMissing = seam.reelGalleryPhotoRead(
+      { data: { ok: false, status: 404, message: 'Photo not found.' }, dataUpdatedAt: 300 },
+      { freshAfter: savedAt }
+    );
+    expect(confirmedMissing).toEqual({ status: 'missing', observedAt: 300 });
+    expect(
+      seam.reelGalleryBlockerIds({
+        draftGalleryIds: [idB],
+        savedGalleryIds: [],
+        reads: new Map([[idB, confirmedMissing]]),
+      })
+    ).toEqual([idB]);
+  });
+
+  it('preserves fresh confirmed hidden evidence across a failed refresh', () => {
+    const savedAt = 200;
+    const freshHidden = seam.reelGalleryPhotoRead(
+      { data: { ok: true, data: hiddenB }, dataUpdatedAt: 300 },
+      { freshAfter: savedAt }
+    );
+    const evidence = seam.mergeReelGalleryEvidence({}, new Map([[idB, freshHidden]]));
+    const failed = seam.reelGalleryPhotoRead(
+      { data: { ok: false, status: 500, message: 'Server error.' }, dataUpdatedAt: 400 },
+      { freshAfter: savedAt }
+    );
+    const afterFailure = seam.mergeReelGalleryEvidence(evidence, new Map([[idB, failed]]));
+    expect(afterFailure).toBe(evidence);
+    expect(
+      seam.effectiveReelGalleryRead(failed, afterFailure[idB], { freshAfter: savedAt })
+    ).toEqual(freshHidden);
+    expect(
+      seam.reelGalleryBlockerIds({
+        draftGalleryIds: [idB],
+        savedGalleryIds: [],
+        reads: new Map([[idB, freshHidden]]),
+      })
+    ).toEqual([idB]);
+  });
+
+  it('keeps last-known display metadata while saved eligibility uses saved state', () => {
+    const savedAt = 300;
+    const staleRead = seam.reelGalleryPhotoRead(
+      { data: { ok: true, data: publicB }, dataUpdatedAt: 100 },
+      { freshAfter: savedAt, persistedIds: new Set([idB]), id: idB }
+    );
+    expect(staleRead).toEqual(unconfirmed);
+    const resolved = seam.resolveReelGallerySelection({
+      id: idB,
+      read: staleRead,
+      display: publicB,
+      saved: { isPublic: true },
+    });
+    expect(resolved.photo).toEqual(publicB);
+    expect(resolved.isPublic).toBe(true);
+    expect(resolved.blocked).toBe(false);
+    expect(resolved.eligibility).toEqual({ id: idB, isActive: true, categoryId: idB });
+    const hiddenSaved = seam.resolveReelGallerySelection({
+      id: idB,
+      read: staleRead,
+      display: publicB,
+      saved: { isPublic: false },
+    });
+    expect(hiddenSaved.photo).toEqual(publicB);
+    expect(hiddenSaved.isPublic).toBe(false);
+    expect(hiddenSaved.blocked).toBe(false);
+    expect(hiddenSaved.eligibility).toEqual({ id: idB, isActive: false, categoryId: null });
+    // Display metadata never changes fresh eligibility or a new-pick blocker.
+    const hiddenPick = seam.resolveReelGallerySelection({
+      id: idB,
+      read: confirmed(hiddenB),
+      display: publicB,
+    });
+    expect(hiddenPick.photo).toEqual(hiddenB);
+    expect(hiddenPick.isPublic).toBe(false);
+    expect(hiddenPick.blocked).toBe(true);
+  });
+
+  it('reads display metadata from cached query or evidence regardless of freshness', () => {
+    const staleQuery: seam.ReelGalleryQueryRead = {
+      data: { ok: true, data: publicB },
+      dataUpdatedAt: 100,
+    };
+    expect(seam.reelGalleryDisplayPhoto(staleQuery)).toEqual(publicB);
+    expect(
+      seam.reelGalleryDisplayPhoto(
+        { data: { ok: false, status: 500, message: 'Server error.' }, dataUpdatedAt: 300 },
+        { status: 'confirmed', photo: publicB, observedAt: 100 }
+      )
+    ).toEqual(publicB);
+    expect(
+      seam.reelGalleryDisplayPhoto(
+        { data: { ok: false, status: 404, message: 'Photo not found.' }, dataUpdatedAt: 300 },
+        { status: 'missing', observedAt: 300 }
+      )
+    ).toBeNull();
+  });
+
+  it('scopes freshness to persisted IDs so cached inactive/404 blocks an unsaved re-pick after failure', () => {
+    const savedAt = 300;
+    const persistedIds = new Set([idA]);
+    const cases: {
+      query: seam.ReelGalleryQueryRead;
+      expected: seam.ReelGalleryPhotoRead;
+    }[] = [
+      {
+        query: { data: { ok: true, data: hiddenB }, dataUpdatedAt: 100 },
+        expected: { status: 'confirmed', photo: hiddenB, observedAt: 100 },
+      },
+      {
+        query: {
+          data: { ok: false, status: 404, message: 'Photo not found.' },
+          dataUpdatedAt: 100,
+        },
+        expected: { status: 'missing', observedAt: 100 },
+      },
+    ];
+    for (const { query, expected } of cases) {
+      const freshness = { freshAfter: savedAt, persistedIds, id: idB };
+      const cached = seam.reelGalleryPhotoRead(query, freshness);
+      expect(cached).toEqual(expected);
+      const evidence = seam.mergeReelGalleryEvidence({}, new Map([[idB, cached]]));
+      const failedQuery: seam.ReelGalleryQueryRead = {
+        data: { ok: false, status: 500, message: 'Server error.' },
+        dataUpdatedAt: 400,
+      };
+      const failedRead = seam.reelGalleryPhotoRead(failedQuery, freshness);
+      expect(failedRead).toEqual(unconfirmed);
+      const effective = seam.effectiveReelGalleryRead(failedRead, evidence[idB], freshness);
+      expect(effective).toEqual(expected);
+      const resolution = seam.resolveReelGallerySelection({
+        id: idB,
+        read: effective,
+        retained: publicB,
+      });
+      expect(resolution.isPublic).toBe(false);
+      expect(resolution.blocked).toBe(true);
+      expect(
+        seam.reelGalleryBlockerIds({
+          draftGalleryIds: [idB],
+          savedGalleryIds: [idA],
+          reads: new Map([[idB, effective]]),
+        })
+      ).toEqual([idB]);
+      expect(
+        seam.reelGalleryRetryableIds({
+          selectedIds: [idB],
+          reads: new Map([[idB, failedQuery]]),
+        })
+      ).toEqual([idB]);
+      // A transport failure also keeps the cached confirmation as evidence.
+      const transportRead = seam.reelGalleryPhotoRead(
+        { data: query?.data, isError: true, dataUpdatedAt: 500 },
+        freshness
+      );
+      expect(transportRead).toEqual(unconfirmed);
+      expect(seam.effectiveReelGalleryRead(transportRead, evidence[idB], freshness)).toEqual(
+        expected
+      );
+    }
+    // Persisted IDs still honor the cutoff: stale cached public cannot win.
+    const persistedFreshness = { freshAfter: savedAt, persistedIds: new Set([idB]), id: idB };
+    expect(
+      seam.reelGalleryPhotoRead(
+        { data: { ok: true, data: publicB }, dataUpdatedAt: 100 },
+        persistedFreshness
+      )
+    ).toEqual(unconfirmed);
+    expect(
+      seam.effectiveReelGalleryRead(
+        unconfirmed,
+        { status: 'confirmed', photo: publicB, observedAt: 100 },
+        persistedFreshness
+      )
+    ).toEqual(unconfirmed);
+  });
+
+  it('rejects mismatched stale display metadata but keeps matching display and fresh confirmation', () => {
+    const replacedB = photo({
+      id: idB,
+      title: 'Replacement portrait',
+      photoUrl: 'https://pub-test.r2.dev/gallery/b.jpg',
+      updatedAt: '2026-09-01T00:00:00.000Z',
+    });
+    const savedB = { isPublic: true, photoUrl: replacedB.photoUrl };
+    const mismatched = seam.resolveReelGallerySelection({
+      id: idB,
+      read: unconfirmed,
+      retained: publicB,
+      display: publicB,
+      saved: savedB,
+    });
+    expect(mismatched).toEqual({
+      photo: null,
+      isPublic: true,
+      blocked: false,
+      eligibility: { id: idB, isActive: true, categoryId: idB },
+    });
+    // A matching saved URL still accepts the cached display metadata.
+    const matching = seam.resolveReelGallerySelection({
+      id: idB,
+      read: unconfirmed,
+      retained: publicB,
+      display: publicB,
+      saved: { isPublic: true, photoUrl: publicB.photoUrl },
+    });
+    expect(matching.photo).toEqual(publicB);
+    expect(matching.isPublic).toBe(true);
+    // An unsaved new pick keeps retained metadata without a saved URL to compare.
+    const unsaved = seam.resolveReelGallerySelection({
+      id: idB,
+      read: unconfirmed,
+      retained: publicB,
+    });
+    expect(unsaved.photo).toEqual(publicB);
+    // A genuinely newer confirmed DTO wins despite its URL differing.
+    const fresh = seam.resolveReelGallerySelection({
+      id: idB,
+      read: confirmed(replacedB),
+      retained: publicB,
+      display: publicB,
+      saved: savedB,
+    });
+    expect(fresh.photo).toEqual(replacedB);
+    expect(fresh.isPublic).toBe(true);
+    expect(fresh.blocked).toBe(false);
+    expect(fresh.eligibility).toEqual(replacedB);
+    // Saved hidden eligibility is unchanged when stale display is rejected.
+    const hiddenMismatch = seam.resolveReelGallerySelection({
+      id: idB,
+      read: unconfirmed,
+      display: publicB,
+      saved: { isPublic: false, photoUrl: replacedB.photoUrl },
+    });
+    expect(hiddenMismatch.photo).toBeNull();
+    expect(hiddenMismatch.isPublic).toBe(false);
+    expect(hiddenMismatch.blocked).toBe(false);
+    expect(hiddenMismatch.eligibility).toEqual({ id: idB, isActive: false, categoryId: null });
+  });
+
+  it('offers retry only for failed reads, never for a confirmed 404 or pending read', () => {
+    const reads = new Map<string, seam.ReelGalleryQueryRead>([
+      ['transport', { isError: true }],
+      ['server-error', { data: { ok: false, status: 500, message: 'Server error.' } }],
+      ['not-found', { data: { ok: false, status: 404, message: 'Photo not found.' } }],
+      ['confirmed', { data: { ok: true, data: publicA } }],
+      ['pending', undefined],
+    ]);
+    expect(
+      seam.reelGalleryRetryableIds({
+        selectedIds: ['transport', 'server-error', 'not-found', 'confirmed', 'pending'],
+        reads,
+      })
+    ).toEqual(['transport', 'server-error']);
   });
 });

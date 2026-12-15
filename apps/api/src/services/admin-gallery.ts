@@ -6,11 +6,12 @@ import type {
   CreateGalleryPhotoInput,
   CreateTestimonialInput,
   GalleryPhoto,
+  GalleryPhotoPage,
   UpdateGalleryCategoryInput,
   UpdateGalleryPhotoInput,
   UpdateTestimonialInput,
 } from '@sevendays/types';
-import { and, asc, eq, max, ne } from 'drizzle-orm';
+import { and, asc, count, eq, max, ne } from 'drizzle-orm';
 import type { Env } from '../env.js';
 import { logMediaFailure } from '../observability/events.js';
 import type { RequestLogger } from '../observability/logger.js';
@@ -22,6 +23,7 @@ import {
   guardUnique,
 } from './admin-shared.js';
 import { type AuditActor, writeAuditRow } from './audit.js';
+import { publicGalleryPhotoFilter } from './gallery.js';
 import { commitUpload, resolveMediaUrl } from './media.js';
 
 // The positioned collections (M5 #137): position is SERVER-assigned and
@@ -311,6 +313,37 @@ export async function listAdminGalleryPhotos(db: Database, env: PhotoEnv): Promi
     .from(galleryPhotos)
     .orderBy(asc(galleryPhotos.position), asc(galleryPhotos.id));
   return rows.map((row) => toPhotoRead(env, row));
+}
+
+const GALLERY_PHOTO_PAGE_SIZE = 12;
+
+export async function listEligibleGalleryPhotos(
+  db: Database,
+  env: PhotoEnv,
+  page: number
+): Promise<GalleryPhotoPage> {
+  // Same eligibility predicate for the count and the slice (#394): the
+  // public rule (active AND categorized), filtered BEFORE counting and
+  // paging so an ineligible row never consumes a slot. Position then id is
+  // the stable order; the page is read with LIMIT/OFFSET, never by loading
+  // and slicing the complete list.
+  const where = publicGalleryPhotoFilter();
+  const [totals, rows] = await Promise.all([
+    db.select({ total: count() }).from(galleryPhotos).where(where),
+    db
+      .select()
+      .from(galleryPhotos)
+      .where(where)
+      .orderBy(asc(galleryPhotos.position), asc(galleryPhotos.id))
+      .limit(GALLERY_PHOTO_PAGE_SIZE)
+      .offset((page - 1) * GALLERY_PHOTO_PAGE_SIZE),
+  ]);
+  return {
+    items: rows.map((row) => toPhotoRead(env, row)),
+    page,
+    pageSize: 12,
+    total: totals[0]?.total ?? 0,
+  };
 }
 
 export async function getAdminGalleryPhoto(

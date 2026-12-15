@@ -89,6 +89,47 @@ describe('buildSiteSettingsSavePayload (state → the full-object PUT body)', ()
   });
 });
 
+describe('isSiteSettingsDirty (effective Save payload vs baseline)', () => {
+  const base = seam.siteSettingsStateFromRead(read);
+
+  it('Site returns to clean', () => {
+    expect(seam.isSiteSettingsDirty({ ...base }, base)).toBe(false);
+
+    const dirty = { ...base, bannerIsActive: !base.bannerIsActive };
+    expect(seam.isSiteSettingsDirty(dirty, base)).toBe(true);
+
+    expect(seam.isSiteSettingsDirty({ ...dirty, bannerIsActive: base.bannerIsActive }, base)).toBe(
+      false
+    );
+    // Effective values: trailing input whitespace is trimmed on save, and
+    // an all-whitespace value is the same unset value as the blank baseline.
+    expect(seam.isSiteSettingsDirty({ ...base, brandName: 'Sevendays Studio  ' }, base)).toBe(
+      false
+    );
+    expect(
+      seam.isSiteSettingsDirty({ ...base, brandTagline: '   ' }, { ...base, brandTagline: '' })
+    ).toBe(false);
+  });
+
+  it('a staged logo key or explicit removal differs from omitted logoImageKey', () => {
+    expect(seam.isSiteSettingsDirty({ ...base, logoImageKey: undefined }, base)).toBe(false);
+    expect(
+      seam.isSiteSettingsDirty(
+        { ...base, logoImageKey: 'tmp/00000000-0000-4000-8000-000000000002.jpg' },
+        base
+      )
+    ).toBe(true);
+    expect(seam.isSiteSettingsDirty({ ...base, logoImageKey: null }, base)).toBe(true);
+    // A staged key already held by the baseline is the keep state, clean.
+    expect(
+      seam.isSiteSettingsDirty(
+        { ...base, logoImageKey: 'tmp/00000000-0000-4000-8000-000000000002.jpg' },
+        { ...base, logoImageKey: 'tmp/00000000-0000-4000-8000-000000000002.jpg' }
+      )
+    ).toBe(false);
+  });
+});
+
 describe('validateSiteSettingsState (the client-side pre-flight, mirroring the schema)', () => {
   it('a non-URL social value and a non-email contact get their field errors; valid state is clean', () => {
     const state = seam.siteSettingsStateFromRead(read);
