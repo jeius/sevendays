@@ -645,10 +645,52 @@ export type ReelGalleryQueryRead =
     }
   | undefined;
 
-export type ReelGalleryPhotoRead =
+export type ReelGalleryEvidence =
   | { status: 'confirmed'; photo: GalleryPhoto }
-  | { status: 'missing' }
-  | { status: 'unconfirmed' };
+  | { status: 'missing' };
+
+export type ReelGalleryPhotoRead = ReelGalleryEvidence | { status: 'unconfirmed' };
+
+/**
+ * Remember only confirmed evidence (a fresh DTO or a 404) per selected ID.
+ * Pending and failed transports are retry/display state, never evidence that
+ * replaces a prior confirmation. Returns the previous record unchanged when
+ * nothing new confirmed so a render-phase merge cannot loop.
+ */
+export function mergeReelGalleryEvidence(
+  previous: Readonly<Record<string, ReelGalleryEvidence>>,
+  reads: ReadonlyMap<string, ReelGalleryPhotoRead>
+): Readonly<Record<string, ReelGalleryEvidence>> {
+  let next: Record<string, ReelGalleryEvidence> | null = null;
+  for (const [id, read] of reads) {
+    if (read.status !== 'confirmed' && read.status !== 'missing') {
+      continue;
+    }
+    const prior = previous[id];
+    const same =
+      read.status === 'missing'
+        ? prior?.status === 'missing'
+        : prior?.status === 'confirmed' && prior.photo === read.photo;
+    if (same) {
+      continue;
+    }
+    next ??= { ...previous };
+    next[id] = read;
+  }
+  return next ?? previous;
+}
+
+/** The freshest confirmed evidence wins; an unconfirmed transient read
+ * falls back to the latest stored confirmation without erasing it. */
+export function effectiveReelGalleryRead(
+  read: ReelGalleryPhotoRead,
+  confirmed?: ReelGalleryEvidence
+): ReelGalleryPhotoRead {
+  if (read.status === 'confirmed' || read.status === 'missing') {
+    return read;
+  }
+  return confirmed ?? { status: 'unconfirmed' };
+}
 
 /** Every frame counts in the one-based numbering, including hidden saved
  * Gallery slots and reel-only/upload rows (the picker shows positions only
@@ -767,10 +809,12 @@ export function resolveReelGallerySelection(input: {
     isPublic = isGalleryPhotoPublic(confirmed);
   } else if (missing && !isSaved) {
     isPublic = false;
+  } else if (input.saved) {
+    // A persisted frame's saved isPublic bit is the fallback for display
+    // eligibility; draft-only retained metadata never overrides it.
+    isPublic = input.saved.isPublic;
   } else if (input.retained) {
     isPublic = isGalleryPhotoPublic(input.retained);
-  } else if (input.saved) {
-    isPublic = input.saved.isPublic;
   } else {
     isPublic = false;
   }
@@ -782,14 +826,14 @@ export function resolveReelGallerySelection(input: {
     eligibility = confirmed;
   } else if (missing && !isSaved) {
     eligibility = { id: input.id, isActive: false, categoryId: null };
-  } else if (input.retained) {
-    eligibility = input.retained;
   } else if (input.saved) {
     eligibility = {
       id: input.id,
       isActive: input.saved.isPublic,
       categoryId: input.saved.isPublic ? input.id : null,
     };
+  } else if (input.retained) {
+    eligibility = input.retained;
   } else {
     eligibility = null;
   }

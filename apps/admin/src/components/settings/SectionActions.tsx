@@ -4,9 +4,18 @@
 // so the outgoing section's actions leave with it instead of stacking over
 // the next editor.
 import { Button } from '@sevendays/ui/components/button';
+import { toast } from '@sevendays/ui/components/sonner';
 import { useEffect, useRef, useState } from 'react';
 import { GuardedConfirm, PendingSpinner } from '#/components/cms/shared';
 import { SAVING_LABEL } from '#/lib/save-contract';
+
+// One feedback toast slot per section so opening that section's destructive
+// confirmation can dismiss its outstanding error/success toast instead of
+// letting the mobile toast dock cover the confirmation controls.
+export const SECTION_FEEDBACK_ID = {
+  Site: 'section-site-feedback',
+  'Homepage Reel': 'section-homepage-reel-feedback',
+} as const;
 
 const DISCARD_COPY: Record<'Site' | 'Homepage Reel', { title: string; description: string }> = {
   Site: {
@@ -95,7 +104,12 @@ export function SectionActions({
           size='sm'
           disabled={!dirty || saving}
           aria-haspopup='dialog'
-          onClick={() => setConfirmDiscard(true)}
+          onClick={() => {
+            // A toast on the mobile bottom dock (from either section) must
+            // never cover this confirmation's Keep editing / Discard controls.
+            toast.dismiss();
+            setConfirmDiscard(true);
+          }}
         >
           Discard
         </Button>

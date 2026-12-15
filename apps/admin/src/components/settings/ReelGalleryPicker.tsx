@@ -91,6 +91,8 @@ export function ReelGalleryPicker({
     setSentinelNode(node);
   }, []);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
+  const loadButtonRef = useRef<HTMLButtonElement | null>(null);
+  const loadFocusedRef = useRef(false);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const triggerFocusedRef = useRef(false);
   const inFlightRef = useRef(false);
@@ -191,6 +193,26 @@ export function ReelGalleryPicker({
       headingRef.current?.focus();
     }
   }, [showSeeMore, open]);
+
+  // #394 final review I6: the paging control stays focusable while a page is
+  // loading (aria-disabled, not native disabled) and, on the final page when
+  // it unmounts, hands focus to the dialog grid so keyboard focus never
+  // escapes the dialog on completion.
+  useEffect(() => {
+    if (!open) {
+      loadFocusedRef.current = false;
+      return;
+    }
+    if (showNextButton || !loadFocusedRef.current) {
+      return;
+    }
+    loadFocusedRef.current = false;
+    const active = document.activeElement;
+    const dialog = document.querySelector('[data-testid="reel-gallery-dialog"]');
+    if (active === null || active === document.body || !dialog?.contains(active)) {
+      gridRef.current?.focus();
+    }
+  }, [open, showNextButton]);
 
   const handleDialogKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'Tab') {
@@ -432,11 +454,22 @@ export function ReelGalleryPicker({
             </div>
             {showNextButton ? (
               <Button
+                ref={loadButtonRef}
                 type='button'
                 variant='outline'
                 size='sm'
-                className='min-h-9'
-                disabled={isFetchingNextPage}
+                data-testid='reel-gallery-next'
+                className='min-h-9 aria-disabled:pointer-events-none aria-disabled:opacity-50'
+                aria-disabled={isFetchingNextPage ? 'true' : undefined}
+                aria-busy={isFetchingNextPage}
+                onFocus={() => {
+                  loadFocusedRef.current = true;
+                }}
+                onBlur={(event) => {
+                  if (event.relatedTarget !== null) {
+                    loadFocusedRef.current = false;
+                  }
+                }}
                 onClick={retryOrLoadMore}
               >
                 {nextButtonLabel}

@@ -23,6 +23,12 @@ describe('reelFileError: one JPG up to the inclusive limit', () => {
     expect(reelFileError([])).toBeNull();
   });
 
+  it('rejects an empty zero-byte file', () => {
+    expect(reelFileError([{ type: 'image/jpeg', size: 0 }])).toBe(
+      'This file is empty. Choose a JPG photo.'
+    );
+  });
+
   it('rejects the whole multi-file selection rather than choosing the first', () => {
     const firstIsValid = [jpg, { type: 'image/png', size: 1 }];
     expect(reelFileError(firstIsValid)).not.toBeNull();
@@ -58,6 +64,16 @@ describe('reelUploadControls: preview is not a reservation', () => {
     expect(reelUploadControls(4, 'preview', '  Portrait  ', false).canAdd).toBe(true);
     expect(reelUploadControls(4, 'preview', 'Portrait', true).canAdd).toBe(false);
     expect(reelUploadControls(4, 'failed', 'Portrait', true).canAdd).toBe(false);
+  });
+
+  it('requires a successfully decoded preview before Add', () => {
+    expect(reelUploadControls(4, 'preview', 'Portrait', false, false)).toEqual({
+      slotsUsed: 4,
+      canAdd: false,
+      blocksSave: true,
+    });
+    expect(reelUploadControls(4, 'failed', 'Portrait', false, false).canAdd).toBe(false);
+    expect(reelUploadControls(4, 'preview', 'Portrait', false, true).canAdd).toBe(true);
   });
 });
 

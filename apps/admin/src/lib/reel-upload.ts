@@ -26,6 +26,9 @@ export function reelFileError(files: readonly Pick<File, 'type' | 'size'>[]): st
   if (file.type !== 'image/jpeg') {
     return 'Choose a JPG file.';
   }
+  if (file.size === 0) {
+    return 'This file is empty. Choose a JPG photo.';
+  }
   if (file.size > MEDIA_UPLOAD_CAP_BYTES) {
     return 'This file is too large. Choose a JPG up to 10 MiB.';
   }
@@ -49,12 +52,14 @@ export function reelUploadControls(
   frameCount: number,
   phase: ReelUploadPhase,
   alt: string,
-  saving: boolean
+  saving: boolean,
+  previewDecoded = true
 ): ReelUploadControls {
   const slotsUsed = frameCount + (phase === 'transferring' ? 1 : 0);
   const blocksSave = phase !== 'idle';
   const canAdd =
     (phase === 'preview' || phase === 'failed') &&
+    previewDecoded &&
     alt.trim() !== '' &&
     slotsUsed < HOME_REEL_MAX_FRAMES &&
     !saving;

@@ -1389,6 +1389,95 @@ describe('#394 off-page Gallery selection and blockers', () => {
     expect(blockerIds).not.toContain('saved-hidden');
   });
 
+  it('keeps the latest confirmed eligibility across a failed refresh', () => {
+    const evidence = seam.mergeReelGalleryEvidence({}, new Map([[idA, confirmed(publicA)]]));
+    expect(evidence[idA]).toEqual(confirmed(publicA));
+    const hiddenEvidence = seam.mergeReelGalleryEvidence(
+      evidence,
+      new Map([[idA, confirmed(hiddenB)]])
+    );
+    expect(hiddenEvidence[idA]).toEqual(confirmed(hiddenB));
+    const afterFailure = seam.mergeReelGalleryEvidence(
+      hiddenEvidence,
+      new Map([[idA, unconfirmed]])
+    );
+    expect(afterFailure).toBe(hiddenEvidence);
+    expect(afterFailure[idA]).toEqual(confirmed(hiddenB));
+    const effective = seam.effectiveReelGalleryRead(unconfirmed, afterFailure[idA]);
+    expect(effective).toEqual(confirmed(hiddenB));
+    expect(
+      seam.resolveReelGallerySelection({ id: idA, read: effective, retained: publicA })
+    ).toEqual({
+      photo: hiddenB,
+      isPublic: false,
+      blocked: true,
+      eligibility: hiddenB,
+    });
+    // A confirmed 404 also survives a failed refresh and keeps blocking.
+    const missingEvidence = seam.mergeReelGalleryEvidence(
+      hiddenEvidence,
+      new Map([[idA, missing]])
+    );
+    expect(missingEvidence[idA]).toEqual(missing);
+    expect(seam.effectiveReelGalleryRead(unconfirmed, missingEvidence[idA])).toEqual(missing);
+    const missingResolution = seam.resolveReelGallerySelection({
+      id: idA,
+      read: missing,
+      retained: publicA,
+    });
+    expect(missingResolution.isPublic).toBe(false);
+    expect(missingResolution.blocked).toBe(true);
+    // A fresh public confirmation replaces the stored evidence.
+    const publicAgain = seam.mergeReelGalleryEvidence(
+      missingEvidence,
+      new Map([[idA, confirmed(publicA)]])
+    );
+    expect(seam.effectiveReelGalleryRead(unconfirmed, publicAgain[idA])).toEqual(
+      confirmed(publicA)
+    );
+    expect(
+      seam.resolveReelGallerySelection({ id: idA, read: confirmed(publicA), retained: publicA })
+        .blocked
+    ).toBe(false);
+  });
+
+  it('prefers the saved frame isPublic fallback over retained metadata', () => {
+    expect(
+      seam.resolveReelGallerySelection({
+        id: idA,
+        read: unconfirmed,
+        retained: publicA,
+        saved: { isPublic: false },
+      })
+    ).toEqual({
+      photo: publicA,
+      isPublic: false,
+      blocked: false,
+      eligibility: { id: idA, isActive: false, categoryId: null },
+    });
+    const savedPublic = seam.resolveReelGallerySelection({
+      id: idA,
+      read: unconfirmed,
+      retained: hiddenB,
+      saved: { isPublic: true },
+    });
+    expect(savedPublic.isPublic).toBe(true);
+    expect(savedPublic.eligibility).toEqual({ id: idA, isActive: true, categoryId: idA });
+    const savedHiddenMissing = seam.resolveReelGallerySelection({
+      id: idA,
+      read: missing,
+      retained: publicA,
+      saved: { isPublic: false },
+    });
+    expect(savedHiddenMissing.isPublic).toBe(false);
+    expect(savedHiddenMissing.blocked).toBe(false);
+    expect(savedHiddenMissing.eligibility).toEqual({
+      id: idA,
+      isActive: false,
+      categoryId: null,
+    });
+  });
+
   it('offers retry only for failed reads, never for a confirmed 404 or pending read', () => {
     const reads = new Map<string, seam.ReelGalleryQueryRead>([
       ['transport', { isError: true }],

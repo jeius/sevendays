@@ -35,7 +35,7 @@ import {
   useState,
 } from 'react';
 import { QUERY_ERROR_LINE, QueryErrorState } from '#/components/cms/shared';
-import { SectionActions } from '#/components/settings/SectionActions';
+import { SECTION_FEEDBACK_ID, SectionActions } from '#/components/settings/SectionActions';
 import { presignAdminCoverUpload, saveAdminSiteSettings } from '#/lib/admin.functions';
 import { siteSettingsQuery } from '#/lib/cms-queries';
 import { type CoverUploadStatus, uploadCover } from '#/lib/cover-upload';
@@ -266,22 +266,23 @@ export function SiteTab() {
           URL.revokeObjectURL(previewUrlRef.current);
           previewUrlRef.current = null;
         }
-        toast.success('Saved.');
+        toast.success('Saved.', { id: SECTION_FEEDBACK_ID.Site });
       } else {
         // Failure retains the inputs and surfaces the API's field details.
         setFieldErrors(fieldErrorsFromDetails(result.details));
-        toast.error(result.message);
+        toast.error(result.message, { id: SECTION_FEEDBACK_ID.Site });
       }
     },
     onError: (error) => {
-      toast.error(error.message);
+      toast.error(error.message, { id: SECTION_FEEDBACK_ID.Site });
     },
     onSettled: () => {
       saveRequestedRef.current = false;
     },
   });
+  const saving = save.isPending;
 
-  if (isError) {
+  if (isError && editorState === null) {
     return (
       <div className='space-y-6'>
         <QueryErrorState line={QUERY_ERROR_LINE} onRetry={() => void refetch()} />
@@ -312,6 +313,7 @@ export function SiteTab() {
         className='h-8 text-sm'
         value={editorState[key]}
         placeholder={placeholder}
+        disabled={saving}
         onChange={(e) => setField(key, e.target.value)}
       />
       {fieldErrors[key] ? (
@@ -342,6 +344,7 @@ export function SiteTab() {
         className='h-8 text-sm'
         value={editorState[key]}
         placeholder={placeholder}
+        disabled={saving}
         onChange={(e) => setField(key, e.target.value)}
       />
       {fieldErrors[key] ? (
@@ -361,7 +364,7 @@ export function SiteTab() {
     const errors = validateSiteSettingsState(editorState);
     setFieldErrors(errors);
     if (Object.keys(errors).length > 0) {
-      toast.error('Fix the highlighted fields.');
+      toast.error('Fix the highlighted fields.', { id: SECTION_FEEDBACK_ID.Site });
       return;
     }
     saveRequestedRef.current = true;
@@ -400,10 +403,21 @@ export function SiteTab() {
         title='Site'
         dirty={siteDirty || logoUploading}
         canSave={!logoUploading}
-        saving={save.isPending}
+        saving={saving}
         onSave={handleSave}
         onDiscard={handleDiscard}
       />
+      {isError ? (
+        <div
+          role='alert'
+          className='flex flex-wrap items-center gap-2 rounded-lg bg-muted px-3 py-2 text-[13px] text-muted-foreground'
+        >
+          {QUERY_ERROR_LINE} Your Site edits are still here.
+          <Button variant='outline' size='sm' type='button' onClick={() => void refetch()}>
+            Retry
+          </Button>
+        </div>
+      ) : null}
       <Card className={SITE_TAB_CARD_CLASSES}>
         <CardContent className={SITE_TAB_CARD_CONTENT_CLASSES}>
           <h2 className='text-sm font-semibold'>Brand</h2>
@@ -440,6 +454,7 @@ export function SiteTab() {
                 type='file'
                 accept='image/jpeg,image/png'
                 className='hidden'
+                disabled={saving}
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   e.target.value = '';
@@ -452,7 +467,7 @@ export function SiteTab() {
                 variant='outline'
                 size='sm'
                 type='button'
-                disabled={logoUploading}
+                disabled={logoUploading || saving}
                 onClick={() => fileInputRef.current?.click()}
               >
                 Upload
@@ -461,7 +476,7 @@ export function SiteTab() {
                 variant='ghost'
                 size='sm'
                 type='button'
-                disabled={logoUploading}
+                disabled={logoUploading || saving}
                 onClick={removeLogo}
               >
                 Remove
@@ -510,6 +525,7 @@ export function SiteTab() {
               className='text-sm'
               value={editorState.aboutStory}
               placeholder={SITE_SETTINGS_DEFAULTS.aboutStory ?? undefined}
+              disabled={saving}
               onChange={(e) => setField('aboutStory', e.target.value)}
             />
           </Row>
@@ -537,6 +553,7 @@ export function SiteTab() {
               <Checkbox
                 id='bannerIsActive-input'
                 checked={editorState.bannerIsActive}
+                disabled={saving}
                 onCheckedChange={(checked) =>
                   setEditorState({ ...editorState, bannerIsActive: checked === true })
                 }
