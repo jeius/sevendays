@@ -146,6 +146,23 @@ const GALLERY_PHOTO_2 = {
   photoUrl: `${fixtureOrigin}/images/gallery-2.jpg`,
 };
 
+// #394: deterministic paged Gallery fixtures (25+ eligible rows, long titles
+// and stable positions) for the six-thumbnail picker and resumable dialog.
+const makeGalleryPhoto = (n, overrides = {}) => ({
+  id: `00000000-0000-4000-8000-${String(0x394000 + n).padStart(12, '0')}`,
+  title: `Gallery photo ${n}`,
+  caption: null,
+  categoryId: CATEGORY_ID,
+  position: n,
+  isActive: true,
+  photoUrl: `${fixtureOrigin}/images/gallery-${n}.jpg`,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+  ...overrides,
+});
+const makeGallerySet = (count, start = 1) =>
+  Array.from({ length: count }, (_, index) => makeGalleryPhoto(start + index));
+
 const CLEANUP_WARNING = 'The reel was updated, but photo cleanup couldn’t be confirmed.';
 const REMOVAL_WARNING =
   'If you save this removal, you’ll need to upload this photo again to add it back to the reel.';
@@ -184,6 +201,21 @@ const state = {
   // "saving" states observable instead of racy.
   asymmetricJpeg: null,
   galleryPhotos: [GALLERY_PHOTO],
+  // #394 paged Gallery reads: recorded separately from the full Gallery
+  // list/global search, with targeted failure/delay controls.
+  galleryPageRequests: [],
+  galleryByIdRequests: [],
+  galleryByIdResponses: [],
+  galleryPageLog: [],
+  galleryByIdLog: [],
+  galleryByIdResponseLog: [],
+  galleryListReads: 0,
+  galleryPageFailInitial: false,
+  galleryPageFailOnce: new Set(),
+  galleryPageDelayMs: 0,
+  galleryByIdDelayMs: 0,
+  galleryByIdFailIds: new Set(),
+  galleryByIdGate: null,
   presignDelayMs: 0,
   saveDelayMs: 0,
   reelReadDelayMs: 0,
@@ -475,6 +507,68 @@ const fixture = createServer((req, res) => {
         res.end(JPEG);
         return;
       }
+      // #394: static /eligible is matched before /:id, mirroring the API
+      // route order. Page requests are logged separately from the full list.
+      if (req.method === 'GET' && path === '/api/v1/admin/gallery-photos/eligible') {
+        recordStaffRead();
+        const rawPage = url.searchParams.get('page');
+        const page = rawPage == null ? 1 : Number(rawPage);
+        const pageRecord = {
+          page: Number.isFinite(page) ? page : rawPage,
+          hasAuth,
+          snapshot: Boolean(req.headers['x-probe-snapshot']),
+        };
+        state.galleryPageRequests.push(pageRecord);
+        state.galleryPageLog.push(pageRecord);
+        if (state.galleryPageDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, state.galleryPageDelayMs));
+        }
+        if (state.galleryPageFailInitial && page === 1) {
+          return json(500, { error: 'Fixture forced Gallery initial read failure.' });
+        }
+        if (state.galleryPageFailOnce.has(page)) {
+          state.galleryPageFailOnce.delete(page);
+          return json(500, { error: `Fixture forced Gallery page ${page} failure.` });
+        }
+        const eligible = state.galleryPhotos
+          .filter((photo) => photo.isActive && photo.categoryId !== null)
+          .slice()
+          .sort((a, b) => a.position - b.position || a.id.localeCompare(b.id));
+        const start = (page - 1) * 12;
+        return json(200, {
+          items: eligible.slice(start, start + 12),
+          page,
+          pageSize: 12,
+          total: eligible.length,
+        });
+      }
+      if (req.method === 'GET' && /^\/api\/v1\/admin\/gallery-photos\/[0-9a-f-]+$/.test(path)) {
+        const id = path.slice('/api/v1/admin/gallery-photos/'.length);
+        recordStaffRead();
+        const byIdRecord = { id, hasAuth };
+        state.galleryByIdRequests.push(byIdRecord);
+        state.galleryByIdLog.push(byIdRecord);
+        if (state.galleryByIdDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, state.galleryByIdDelayMs));
+        }
+        if (state.galleryByIdGate) {
+          await state.galleryByIdGate.promise;
+        }
+        if (state.galleryByIdFailIds.has(id)) {
+          state.galleryByIdResponses.push({ id, status: 500 });
+          state.galleryByIdResponseLog.push({ id, status: 500 });
+          return json(500, { error: 'Fixture forced photo read failure.' });
+        }
+        const found = state.galleryPhotos.find((photo) => photo.id === id);
+        if (!found) {
+          state.galleryByIdResponses.push({ id, status: 404 });
+          state.galleryByIdResponseLog.push({ id, status: 404 });
+          return json(404, { error: 'Photo not found.' });
+        }
+        state.galleryByIdResponses.push({ id, status: 200 });
+        state.galleryByIdResponseLog.push({ id, status: 200 });
+        return json(200, found);
+      }
       if (req.method === 'GET') {
         switch (path) {
           case '/api/v1/site-settings': {
@@ -490,6 +584,7 @@ const fixture = createServer((req, res) => {
             recordStaffRead();
             return json(200, [GALLERY_CATEGORY]);
           case '/api/v1/admin/gallery-photos':
+            if (!req.headers['x-probe-snapshot']) state.galleryListReads += 1;
             recordStaffRead();
             return json(200, state.galleryPhotos);
           case '/api/v1/admin/service-packages':
@@ -786,11 +881,35 @@ async function reloadSettings(page) {
   if (!rendered) {
     throw new Error('settings screen did not render after reload');
   }
+  // #394: the picker owns its eligible read independently of the reel
+  // card, so let it settle before callers inspect thumbnails/labels.
+  await page
+    .waitForFunction(
+      () => {
+        const picker = document.querySelector('[data-testid="reel-gallery-picker"]');
+        if (!picker) return false;
+        return !(picker.textContent ?? '').includes('Loading Gallery photos…');
+      },
+      undefined,
+      { timeout: 12_000 }
+    )
+    .catch(() => undefined);
+  await page.waitForLoadState('networkidle').catch(() => undefined);
 }
 
 function reset394Fixture() {
   state.mediaPutGate?.release?.();
   state.mediaPutGate = null;
+  state.galleryByIdGate?.release?.();
+  state.galleryByIdGate = null;
+  state.galleryPageFailInitial = false;
+  state.galleryPageFailOnce = new Set();
+  state.galleryPageDelayMs = 0;
+  state.galleryByIdDelayMs = 0;
+  state.galleryByIdFailIds = new Set();
+  state.galleryPageRequests = [];
+  state.galleryByIdRequests = [];
+  state.galleryByIdResponses = [];
   state.staffReel = { rotationEnabled: false, frames: [] };
   state.siteSettings = {
     ...EMPTY_SITE_SETTINGS,
@@ -821,6 +940,7 @@ async function addGalleryPhotoTwo(page) {
     name: 'Gallery portrait two, Portraits, Add to reel',
     exact: true,
   });
+  await waitUntil(async () => (await add.count()) > 0 && (await add.first().isEnabled()), 6000);
   if ((await add.count()) === 0 || !(await add.first().isEnabled())) return false;
   await add.first().click();
   return true;
@@ -1869,6 +1989,7 @@ try {
   await page.reload({ waitUntil: 'networkidle', timeout: 60_000 });
   await selectSiteTab(page);
   await page.getByRole('heading', { name: 'Upload to Reel' }).waitFor({ timeout: 30_000 });
+  await waitUntil(async () => (await page.getByText('Not public').count()) > 0, 8000);
   const framingButtonHidden = page.getByRole('button', {
     name: 'Adjust framing for Gallery portrait',
   });
@@ -2772,6 +2893,1051 @@ try {
     `putStarted=${logoPutStartedH} unfinished=${unfinishedH} discard=${siteDiscardH} clean=${logoDiscardedH} bound=${await page.getByText('Logo ready: save to bind it.').count()} failed=${await page.getByText('Upload failed:').count()} sitePuts=${state.siteSettingsPuts.length - sitePutsBeforeH} reelPuts=${state.reelPuts - reelPutsBeforeH}`
   );
 
+  // ================= #394 Gallery picker: six inline, browse all =================
+  // Same context, fixture, sign-in and request recorder. Every case starts
+  // from a fresh fixture/reload; request records keep page reads separate
+  // from the full Gallery list/global search.
+  const galleryTrigger = () =>
+    section(page, 'homepage-reel').getByRole('button', { name: 'See more', exact: true });
+  const galleryPicker = () =>
+    section(page, 'homepage-reel').locator('[data-testid="reel-gallery-picker"]');
+  const galleryInlineTiles = () =>
+    galleryPicker().locator('[data-testid="reel-gallery-inline"] [data-gallery-photo-id]');
+  const galleryInlineTile = (id) =>
+    galleryPicker().locator(`[data-testid="reel-gallery-inline"] [data-gallery-photo-id="${id}"]`);
+  const galleryDialog = () => page.getByTestId('reel-gallery-dialog');
+  const galleryDialogTiles = () => galleryDialog().locator('[data-gallery-photo-id]');
+  const galleryProgress = async () => {
+    const el = galleryDialog().getByTestId('reel-gallery-progress');
+    if ((await el.count()) === 0) return null;
+    return (
+      (await el
+        .first()
+        .textContent({ timeout: 800 })
+        .catch(() => '')) ?? ''
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+  };
+  const galleryDialogText = async () =>
+    (
+      (await galleryDialog()
+        .textContent({ timeout: 800 })
+        .catch(() => '')) ?? ''
+    ).replace(/\s+/g, ' ');
+  const gallerySectionText = async () =>
+    (
+      (await section(page, 'homepage-reel')
+        .textContent({ timeout: 800 })
+        .catch(() => '')) ?? ''
+    ).replace(/\s+/g, ' ');
+  const galleryGridScrollTop = () =>
+    page.evaluate(
+      () => document.querySelector('[data-testid="reel-gallery-grid"]')?.scrollTop ?? -1
+    );
+  const galleryGridScrollBottom = () =>
+    page.evaluate(() => {
+      const grid = document.querySelector('[data-testid="reel-gallery-grid"]');
+      if (grid) grid.scrollTop = grid.scrollHeight;
+    });
+  const galleryGridScrollTo = (top) =>
+    page.evaluate((value) => {
+      const grid = document.querySelector('[data-testid="reel-gallery-grid"]');
+      if (grid)
+        grid.scrollTop = Math.min(value, Math.max(0, grid.scrollHeight - grid.clientHeight));
+    }, top);
+  const galleryTriggerFocused = async () => {
+    if ((await galleryTrigger().count()) === 0) return false;
+    return galleryTrigger()
+      .evaluate((el) => el === document.activeElement)
+      .catch(() => false);
+  };
+  const galleryLocatorEnabled = async (locator) => {
+    if ((await locator.count()) === 0) return false;
+    return locator
+      .first()
+      .isEnabled({ timeout: 1000 })
+      .catch(() => false);
+  };
+  const galleryPageRequests = (pageNumber) =>
+    state.galleryPageRequests.filter((request) => !request.snapshot && request.page === pageNumber)
+      .length;
+  const galleryByIdRequestsFor = (id) =>
+    state.galleryByIdRequests.filter((request) => request.id === id).length;
+  const openGalleryDialog = async () => {
+    const trigger = galleryTrigger();
+    if ((await trigger.count()) === 0) return false;
+    await trigger.first().focus();
+    await page.keyboard.press('Enter');
+    return page
+      .getByTestId('reel-gallery-dialog')
+      .waitFor({ timeout: 10_000 })
+      .then(() => true)
+      .catch(() => false);
+  };
+  const closeGalleryDialog = async () => {
+    await page.keyboard.press('Escape');
+    return page
+      .getByTestId('reel-gallery-dialog')
+      .waitFor({ state: 'detached', timeout: 10_000 })
+      .then(() => true)
+      .catch(() => false);
+  };
+  const loadGalleryPagesUntil = async (targetCount) => {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if ((await galleryDialog().count()) === 0) return false;
+      const count = await galleryDialogTiles().count();
+      if (count >= targetCount) return true;
+      await galleryGridScrollBottom();
+      await page.waitForTimeout(250);
+      const load = galleryDialog().getByRole('button', { name: 'Load more', exact: true });
+      if ((await load.count()) > 0 && (await galleryLocatorEnabled(load))) {
+        await load
+          .first()
+          .click({ timeout: 2000 })
+          .catch(() => undefined);
+      }
+      await page.waitForTimeout(450);
+    }
+    return (await galleryDialogTiles().count()) >= targetCount;
+  };
+  const runGalleryCase = async (caseName, fn) => {
+    try {
+      const { ok, detail } = await fn();
+      check(caseName, Boolean(ok), detail);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message.replace(/\s+/g, ' ').slice(0, 500) : String(error);
+      const stack =
+        error instanceof Error ? (error.stack ?? '').split('\n').slice(1, 4).join(' | ') : '';
+      check(caseName, false, `error: ${message} [${stack}]`);
+    }
+  };
+  const reelPutsBeforeTask3 = state.reelPuts;
+  const sitePutsBeforeTask3 = state.siteSettingsPuts.length;
+  // The dialog paging/scroll cases need the 24-photo grid to overflow the
+  // scroll viewport deterministically while page 1 (12 photos) fits.
+  await page.setViewportSize({ width: 1280, height: 600 });
+
+  // Case: 0/6/7 collections render min(6,total) inline and See more only
+  // when total > 6; opening the 7-photo dialog reuses page 1.
+  await runGalleryCase('gallery-inline-counts-and-see-more', async () => {
+    const observed = {};
+    for (const count of [0, 6, 7]) {
+      reset394Fixture();
+      state.galleryPhotos = count === 0 ? [] : makeGallerySet(count);
+      await reloadSettings(page);
+      if (count === 0) {
+        await waitForBodyText(page, 'No public Gallery photos to choose from yet.');
+      } else {
+        await waitUntil(
+          async () => (await galleryInlineTiles().count()) === Math.min(6, count),
+          8000
+        );
+      }
+      observed[count] = {
+        inline: await galleryInlineTiles().count(),
+        seeMore: await galleryTrigger().count(),
+        empty: (await page.getByText('No public Gallery photos to choose from yet.').count()) > 0,
+      };
+    }
+    // Give the 7-photo fixture one more fresh visit for the dialog reuse check.
+    reset394Fixture();
+    state.galleryPhotos = makeGallerySet(7);
+    await reloadSettings(page);
+    await waitUntil(async () => (await galleryInlineTiles().count()) === 6, 8000);
+    const pagesBeforeOpen = state.galleryPageRequests.length;
+    const dialogOpened = await openGalleryDialog();
+    if (!dialogOpened) {
+      return {
+        ok: false,
+        detail: `missing See more dialog; inline=${observed[0].inline}/${observed[6].inline}/${observed[7].inline} seeMore=${observed[0].seeMore}/${observed[6].seeMore}/${observed[7].seeMore}`,
+      };
+    }
+    const dialogTiles7 = await waitUntil(
+      async () => (await galleryDialogTiles().count()) === 7,
+      5000
+    );
+    const progress7 = await galleryProgress();
+    const loadMore7 = await galleryDialog()
+      .getByRole('button', { name: 'Load more', exact: true })
+      .count();
+    const pagesDeltaOnOpen = state.galleryPageRequests.length - pagesBeforeOpen;
+    await closeGalleryDialog();
+    const ok =
+      observed[0].inline === 0 &&
+      observed[0].seeMore === 0 &&
+      observed[0].empty &&
+      observed[6].inline === 6 &&
+      observed[6].seeMore === 0 &&
+      observed[7].inline === 6 &&
+      observed[7].seeMore === 1 &&
+      dialogOpened &&
+      dialogTiles7 &&
+      progress7 === '7 of 7 photos loaded' &&
+      loadMore7 === 0 &&
+      pagesDeltaOnOpen === 0;
+    return {
+      ok,
+      detail: `inline=${observed[0].inline}/${observed[6].inline}/${observed[7].inline} seeMore=${observed[0].seeMore}/${observed[6].seeMore}/${observed[7].seeMore} empty0=${observed[0].empty} dialog7=${dialogOpened} tiles7=${dialogTiles7} progress7=${progress7} loadMore7=${loadMore7} pagesOnOpen=${pagesDeltaOnOpen}`,
+    };
+  });
+
+  // Case: a refresh that drops the collection to six removes See more;
+  // focus stays on the section heading (closed and while closing the dialog).
+  await runGalleryCase('gallery-see-more-refresh-heading-focus', async () => {
+    reset394Fixture();
+    state.galleryPhotos = makeGallerySet(7);
+    await reloadSettings(page);
+    await waitUntil(async () => (await galleryTrigger().count()) === 1, 8000);
+    const trigger = galleryTrigger();
+    await trigger.first().focus();
+    const focusedBefore = await galleryTriggerFocused();
+    state.galleryPhotos = makeGallerySet(6);
+    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+    const removed = await waitUntil(async () => (await galleryTrigger().count()) === 0, 6000);
+    const headingFocused = await waitUntil(
+      () =>
+        page.evaluate(() => document.activeElement?.textContent?.trim() === 'Choose from Gallery'),
+      3000
+    );
+    // Same fallback when the dialog closes after the trigger disappeared.
+    reset394Fixture();
+    state.galleryPhotos = makeGallerySet(7);
+    await reloadSettings(page);
+    await waitUntil(async () => (await galleryTrigger().count()) === 1, 8000);
+    const opened = await openGalleryDialog();
+    if (!opened) {
+      return { ok: false, detail: 'missing See more dialog (refresh focus case)' };
+    }
+    state.galleryPhotos = makeGallerySet(6);
+    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+    const removedWhileOpen = await waitUntil(
+      async () => (await galleryTrigger().count()) === 0,
+      6000
+    );
+    const escaped = await closeGalleryDialog();
+    const headingFocusedOnClose = await waitUntil(
+      () =>
+        page.evaluate(() => document.activeElement?.textContent?.trim() === 'Choose from Gallery'),
+      3000
+    );
+    return {
+      ok:
+        focusedBefore &&
+        removed &&
+        headingFocused &&
+        opened &&
+        removedWhileOpen &&
+        escaped &&
+        headingFocusedOnClose,
+      detail: `focusedBefore=${focusedBefore} removed=${removed} headingFocused=${headingFocused} opened=${opened} removedWhileOpen=${removedWhileOpen} escaped=${escaped} headingOnClose=${headingFocusedOnClose}`,
+    };
+  });
+
+  // Case: page 2 fails once, keeps page 1 + Retry, succeeds to 24/25, then
+  // observer + button share one page-3 request, stop at 25, never page 4.
+  // Also exercises an initial-load failure and recovery without replacing
+  // the whole card.
+  await runGalleryCase('gallery-dialog-paging-failure-retry', async () => {
+    reset394Fixture();
+    state.galleryPhotos = makeGallerySet(25);
+    state.galleryPageFailOnce.add(2);
+    await reloadSettings(page);
+    await waitUntil(async () => (await galleryInlineTiles().count()) === 6, 8000);
+    const page1BeforeOpen = galleryPageRequests(1);
+    const dialogOpened = await openGalleryDialog();
+    if (!dialogOpened) {
+      return { ok: false, detail: 'missing See more dialog (paging failure case)' };
+    }
+    const page1AtOpen = galleryPageRequests(1);
+    await waitUntil(async () => (await galleryDialogTiles().count()) === 12, 5000);
+    await galleryGridScrollBottom();
+    const failedShown = await waitUntil(async () => {
+      const text = await galleryDialogText();
+      return text.includes('Couldn’t load more photos.');
+    }, 8000);
+    const page2AfterFail = galleryPageRequests(2);
+    const progressAtFailure = await galleryProgress();
+    const tilesAtFailure = await galleryDialogTiles().count();
+    const retry = galleryDialog().getByRole('button', { name: 'Retry', exact: true });
+    const retryShown = (await retry.count()) === 1;
+    await page.waitForTimeout(700);
+    const noAutoRetry = galleryPageRequests(2) === page2AfterFail;
+    if (retryShown) {
+      await retry.first().focus();
+      await page.keyboard.press('Enter');
+    }
+    const loaded24 = await waitUntil(
+      async () => (await galleryProgress()) === '24 of 25 photos loaded',
+      8000
+    );
+    const page2AfterRetry = galleryPageRequests(2);
+    await page.waitForTimeout(400);
+    const page3BeforeRace = galleryPageRequests(3);
+    state.galleryPageDelayMs = 500;
+    await page.evaluate(() => {
+      const grid = document.querySelector('[data-testid="reel-gallery-grid"]');
+      if (!grid) return;
+      grid.scrollTop = grid.scrollHeight;
+      const root = document.querySelector('[data-testid="reel-gallery-dialog"]');
+      const button = [...(root?.querySelectorAll('button') ?? [])].find(
+        (candidate) => candidate.textContent?.trim() === 'Load more'
+      );
+      button?.click();
+      grid.dispatchEvent(new Event('scroll'));
+    });
+    const page3Started = await waitUntil(
+      () => galleryPageRequests(3) === page3BeforeRace + 1,
+      5000
+    );
+    const loaded25 = await waitUntil(
+      async () => (await galleryProgress()) === '25 of 25 photos loaded',
+      8000
+    );
+    state.galleryPageDelayMs = 0;
+    await page.waitForTimeout(500);
+    const tiles25 = await galleryDialogTiles().count();
+    const page3Requests = galleryPageRequests(3) - page3BeforeRace;
+    const page4Requests = galleryPageRequests(4);
+    const loadMoreGone =
+      (await galleryDialog().getByRole('button', { name: 'Load more', exact: true }).count()) === 0;
+    await closeGalleryDialog();
+
+    // Failed initial load: the picker explains and retries; the reel card
+    // stays mounted and usable.
+    reset394Fixture();
+    state.galleryPhotos = makeGallerySet(25);
+    state.galleryPageFailInitial = true;
+    await reloadSettings(page);
+    const initialErrorShown = await waitUntil(
+      async () => (await galleryPicker().getByText('Couldn’t load Gallery photos.').count()) > 0,
+      8000
+    );
+    const cardStillRendered =
+      (await page.getByRole('heading', { name: 'Upload to Reel' }).count()) === 1;
+    const tilesOnInitialFailure = await galleryInlineTiles().count();
+    state.galleryPageFailInitial = false;
+    const initialRetry = galleryPicker().getByRole('button', { name: 'Retry', exact: true });
+    const initialRetryShown = (await initialRetry.count()) === 1;
+    if (initialRetryShown) await initialRetry.first().click();
+    const recoveredFromInitial = await waitUntil(
+      async () => (await galleryInlineTiles().count()) === 6,
+      8000
+    );
+    const ok =
+      dialogOpened &&
+      page1BeforeOpen === 1 &&
+      page1AtOpen === page1BeforeOpen &&
+      failedShown &&
+      page2AfterFail === 1 &&
+      progressAtFailure === '12 of 25 photos loaded' &&
+      tilesAtFailure === 12 &&
+      retryShown &&
+      noAutoRetry &&
+      loaded24 &&
+      page2AfterRetry === 2 &&
+      page3Started &&
+      page3Requests === 1 &&
+      loaded25 &&
+      tiles25 === 25 &&
+      page4Requests === 0 &&
+      loadMoreGone &&
+      initialErrorShown &&
+      cardStillRendered &&
+      tilesOnInitialFailure === 0 &&
+      initialRetryShown &&
+      recoveredFromInitial;
+    return {
+      ok,
+      detail: `opened=${dialogOpened} page1OnMount=${page1BeforeOpen} page1AtOpen=${page1AtOpen} failed=${failedShown} page2Fail=${page2AfterFail} progressFail=${progressAtFailure} tilesFail=${tilesAtFailure} retry=${retryShown} noAutoRetry=${noAutoRetry} loaded24=${loaded24} page2Retry=${page2AfterRetry} page3Started=${page3Started} page3Requests=${page3Requests} loaded25=${loaded25} tiles25=${tiles25} page4=${page4Requests} loadMoreGone=${loadMoreGone} initialError=${initialErrorShown} card=${cardStillRendered} initialTiles=${tilesOnInitialFailure} initialRetry=${initialRetryShown} recovered=${recoveredFromInitial}`,
+    };
+  });
+
+  // Case: a new pick from page two survives page eviction and a delayed
+  // by-ID read: retained metadata renders it and Save is never blocked
+  // without a confirmed removal. Then a confirmed inactive/missing pick
+  // blocks Save while retaining its selected image.
+  await runGalleryCase('gallery-off-page-selection-blocks-and-retains', async () => {
+    const id13 = makeGalleryPhoto(13).id;
+    const row13 = page.locator(`[data-reel-row="gallery:${id13}"]`);
+    const pickPhoto13FromDialog = async (gate) => {
+      const opened = await openGalleryDialog();
+      const loaded = await loadGalleryPagesUntil(24);
+      if (gate) state.galleryByIdGate = gate;
+      const tile = galleryDialog().locator(`[data-gallery-photo-id="${id13}"]`);
+      if ((await tile.count()) !== 1) return { opened, loaded, clicked: false };
+      await tile.scrollIntoViewIfNeeded().catch(() => undefined);
+      await tile.click();
+      const byIdStarted = await waitUntil(() => galleryByIdRequestsFor(id13) > 0, 5000);
+      return { opened, loaded, clicked: true, byIdStarted };
+    };
+    const selectedImageLoaded = async () => {
+      if ((await row13.count()) === 0) return false;
+      return row13
+        .locator('img')
+        .first()
+        .evaluate((img) => img.complete && img.naturalWidth > 0)
+        .catch(() => false);
+    };
+    const blockerAlertCount = () =>
+      page
+        .getByText('A newly added pick is no longer public. Remove it before saving.', {
+          exact: true,
+        })
+        .count();
+    const saveEnabled = () => sectionButton(page, 'homepage-reel', 'Save').isEnabled();
+
+    // 1) Pending by-ID + page-2 eviction (fixture inserts 12 photos ahead,
+    // so photo 13 moves off the loaded pages while staying public by ID).
+    reset394Fixture();
+    state.galleryPhotos = makeGallerySet(25);
+    await reloadSettings(page);
+    await waitUntil(async () => (await galleryInlineTiles().count()) === 6, 8000);
+    const gate = mediaPutGate();
+    const firstPick = await pickPhoto13FromDialog(gate);
+    if (!firstPick.opened || !firstPick.clicked) {
+      return {
+        ok: false,
+        detail: `missing See more dialog/dialog pick; opened=${firstPick.opened} loaded=${firstPick.loaded} clicked=${firstPick.clicked}`,
+      };
+    }
+    const closedFirst = await closeGalleryDialog();
+    const renderedBefore = (await row13.count()) === 1;
+    const imageBefore = await waitUntil(selectedImageLoaded, 5000);
+    const titleBefore = (
+      (await row13.textContent({ timeout: 800 }).catch(() => '')) ?? ''
+    ).includes('Gallery photo 13');
+    const saveBefore = await saveEnabled();
+    const blockerBefore = await blockerAlertCount();
+    state.galleryPhotos = [...makeGallerySet(12, 100), ...makeGallerySet(25)];
+    const pagesBeforeEvict = state.galleryPageRequests.length;
+    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+    const evicted = await waitUntil(
+      () => state.galleryPageRequests.length >= pagesBeforeEvict + 2,
+      8000
+    );
+    await page.waitForTimeout(700);
+    const renderedAfterEvict = (await row13.count()) === 1;
+    const imageAfterEvict = await selectedImageLoaded();
+    const titleAfterEvict = (
+      (await row13.textContent({ timeout: 800 }).catch(() => '')) ?? ''
+    ).includes('Gallery photo 13');
+    const saveAfterEvict = await saveEnabled();
+    const blockerAfterEvict = await blockerAlertCount();
+    const pendingResponseHeld = !state.galleryByIdResponses.some(
+      (response) => response.id === id13
+    );
+    state.galleryByIdGate.release();
+    state.galleryByIdGate = null;
+    const byIdResolved = await waitUntil(
+      () =>
+        state.galleryByIdResponses.some(
+          (response) => response.id === id13 && response.status === 200
+        ),
+      6000
+    );
+    await page.waitForTimeout(500);
+    const saveAfterConfirm = await saveEnabled();
+    const blockerAfterConfirm = await blockerAlertCount();
+
+    // 2) Confirmed inactive new pick blocks Save.
+    reset394Fixture();
+    state.galleryPhotos = makeGallerySet(25);
+    await reloadSettings(page);
+    await waitUntil(async () => (await galleryInlineTiles().count()) === 6, 8000);
+    const inactiveGate = mediaPutGate();
+    const inactivePick = await pickPhoto13FromDialog(inactiveGate);
+    await closeGalleryDialog();
+    state.galleryPhotos = state.galleryPhotos.map((photo) =>
+      photo.id === id13 ? { ...photo, isActive: false } : photo
+    );
+    state.galleryByIdGate.release();
+    state.galleryByIdGate = null;
+    const inactiveConfirmed = await waitUntil(
+      () =>
+        state.galleryByIdResponses.some(
+          (response) => response.id === id13 && response.status === 200
+        ),
+      6000
+    );
+    const inactiveBlocked = await waitUntil(async () => !(await saveEnabled()), 5000);
+    const inactiveAlert = await waitUntil(async () => (await blockerAlertCount()) > 0, 5000);
+    const inactiveImage = await selectedImageLoaded();
+    const inactiveTitle = (
+      (await row13.textContent({ timeout: 800 }).catch(() => '')) ?? ''
+    ).includes('Gallery photo 13');
+
+    // 3) Confirmed missing (404) new pick blocks Save while its retained
+    // image still renders.
+    reset394Fixture();
+    state.galleryPhotos = makeGallerySet(25);
+    await reloadSettings(page);
+    await waitUntil(async () => (await galleryInlineTiles().count()) === 6, 8000);
+    const missingGate = mediaPutGate();
+    const missingPick = await pickPhoto13FromDialog(missingGate);
+    await closeGalleryDialog();
+    state.galleryPhotos = state.galleryPhotos.filter((photo) => photo.id !== id13);
+    state.galleryByIdGate.release();
+    state.galleryByIdGate = null;
+    const missingConfirmed = await waitUntil(
+      () =>
+        state.galleryByIdResponses.some(
+          (response) => response.id === id13 && response.status === 404
+        ),
+      6000
+    );
+    const missingBlocked = await waitUntil(async () => !(await saveEnabled()), 5000);
+    const missingAlert = await waitUntil(async () => (await blockerAlertCount()) > 0, 5000);
+    const missingImage = await selectedImageLoaded();
+    const missingTitle = (
+      (await row13.textContent({ timeout: 800 }).catch(() => '')) ?? ''
+    ).includes('Gallery photo 13');
+
+    const ok =
+      firstPick.opened &&
+      firstPick.loaded &&
+      firstPick.clicked &&
+      firstPick.byIdStarted &&
+      closedFirst &&
+      renderedBefore &&
+      imageBefore &&
+      titleBefore &&
+      saveBefore &&
+      blockerBefore === 0 &&
+      evicted &&
+      renderedAfterEvict &&
+      imageAfterEvict &&
+      titleAfterEvict &&
+      saveAfterEvict &&
+      blockerAfterEvict === 0 &&
+      pendingResponseHeld &&
+      byIdResolved &&
+      saveAfterConfirm &&
+      blockerAfterConfirm === 0 &&
+      inactivePick.clicked &&
+      inactivePick.byIdStarted &&
+      inactiveConfirmed &&
+      inactiveBlocked &&
+      inactiveAlert &&
+      inactiveImage &&
+      inactiveTitle &&
+      missingPick.clicked &&
+      missingPick.byIdStarted &&
+      missingConfirmed &&
+      missingBlocked &&
+      missingAlert &&
+      missingImage &&
+      missingTitle;
+    return {
+      ok,
+      detail: `firstPick=${JSON.stringify(firstPick)} rendered=${renderedBefore}/${renderedAfterEvict} image=${imageBefore}/${imageAfterEvict} title=${titleBefore}/${titleAfterEvict} save=${saveBefore}/${saveAfterEvict}/${saveAfterConfirm} blockers=${blockerBefore}/${blockerAfterEvict}/${blockerAfterConfirm} evicted=${evicted} held=${pendingResponseHeld} resolved=${byIdResolved} inactive=${inactivePick.clicked}/${inactivePick.byIdStarted}/${inactiveConfirmed}/${inactiveBlocked}/${inactiveAlert}/${inactiveImage}/${inactiveTitle} missing=${missingPick.clicked}/${missingPick.byIdStarted}/${missingConfirmed}/${missingBlocked}/${missingAlert}/${missingImage}/${missingTitle}`,
+    };
+  });
+
+  // Case: a previously saved hidden Gallery photo keeps its numbered slot
+  // and never blocks Save; the public frame after it shows position 2.
+  await runGalleryCase('gallery-saved-hidden-keeps-slot', async () => {
+    const hiddenPhoto = makeGalleryPhoto(31, { isActive: false });
+    const visiblePhoto = makeGalleryPhoto(32);
+    reset394Fixture();
+    state.galleryPhotos = [hiddenPhoto, visiblePhoto];
+    state.staffReel = {
+      rotationEnabled: false,
+      frames: [
+        {
+          id: hiddenPhoto.id,
+          photoUrl: hiddenPhoto.photoUrl,
+          title: hiddenPhoto.title,
+          galleryPhotoId: hiddenPhoto.id,
+          isPublic: false,
+          source: 'gallery',
+        },
+        {
+          id: visiblePhoto.id,
+          photoUrl: visiblePhoto.photoUrl,
+          title: visiblePhoto.title,
+          galleryPhotoId: visiblePhoto.id,
+          isPublic: true,
+          source: 'gallery',
+        },
+      ],
+    };
+    await reloadSettings(page);
+    await waitUntil(async () => (await rowOrder(page)).length === 2, 8000);
+    await waitUntil(async () => {
+      const tile = galleryInlineTile(visiblePhoto.id);
+      if ((await tile.count()) !== 1) return false;
+      return (
+        (await tile.getAttribute('aria-label', { timeout: 800 }).catch(() => null)) ?? ''
+      ).includes('Remove from reel');
+    }, 8000);
+    const order = await rowOrder(page);
+    const hiddenRow = page.locator(`[data-reel-row="gallery:${hiddenPhoto.id}"]`);
+    const visibleRow = page.locator(`[data-reel-row="gallery:${visiblePhoto.id}"]`);
+    const hiddenText = (
+      (await hiddenRow.textContent({ timeout: 800 }).catch(() => '')) ?? ''
+    ).replace(/\s+/g, ' ');
+    const visibleText = (
+      (await visibleRow.textContent({ timeout: 800 }).catch(() => '')) ?? ''
+    ).replace(/\s+/g, ' ');
+    const hiddenLabel = await hiddenRow
+      .locator('span')
+      .first()
+      .textContent({ timeout: 800 })
+      .catch(() => null);
+    const visibleLabel = await visibleRow
+      .locator('span')
+      .first()
+      .textContent({ timeout: 800 })
+      .catch(() => null);
+    const visibleTile = galleryInlineTile(visiblePhoto.id);
+    const visibleTileLabel =
+      (await visibleTile.count()) === 1
+        ? ((await visibleTile.getAttribute('aria-label', { timeout: 800 }).catch(() => null)) ?? '')
+        : '';
+    const pickerHiddenTiles = await galleryInlineTile(hiddenPhoto.id).count();
+    const saveCleanDisabled = !(await sectionButton(page, 'homepage-reel', 'Save').isEnabled());
+    // Make the draft dirty: the saved hidden row still cannot block Save.
+    await page.locator('label[for="homeReelRotation-input"]').click();
+    await page.waitForTimeout(150);
+    const saveDirtyEnabled = await sectionButton(page, 'homepage-reel', 'Save').isEnabled();
+    const blockerAlert = await page
+      .getByText('A newly added pick is no longer public. Remove it before saving.', {
+        exact: true,
+      })
+      .count();
+    const numberingOk =
+      String(hiddenLabel ?? '')
+        .replace(/\s+/g, ' ')
+        .trim() === '1 of 2' &&
+      String(visibleLabel ?? '')
+        .replace(/\s+/g, ' ')
+        .trim() === '2 of 2';
+    const tileOk =
+      visibleTileLabel.includes('Gallery photo 32') &&
+      visibleTileLabel.includes('Remove from reel') &&
+      visibleTileLabel.includes('position 2');
+    return {
+      ok:
+        deepEq(order, [`gallery:${hiddenPhoto.id}`, `gallery:${visiblePhoto.id}`]) &&
+        hiddenText.includes('Not public') &&
+        visibleText.includes('Gallery photo 32') &&
+        numberingOk &&
+        tileOk &&
+        pickerHiddenTiles === 0 &&
+        saveCleanDisabled &&
+        saveDirtyEnabled &&
+        blockerAlert === 0,
+      detail: `order=${JSON.stringify(order)} hiddenNotPublic=${hiddenText.includes('Not public')} hiddenLabel="${hiddenLabel}" visibleLabel="${visibleLabel}" tileLabel="${visibleTileLabel}" hiddenTiles=${pickerHiddenTiles} saveCleanDisabled=${saveCleanDisabled} saveDirtyEnabled=${saveDirtyEnabled} blockerAlert=${blockerAlert}`,
+    };
+  });
+
+  // Case: selected photo 13 survives a first-page refresh with title,
+  // image, lead position, framing and dialog scroll; fresh visits start at
+  // the top; Escape keeps picks and returns focus.
+  await runGalleryCase('gallery-dialog-resumable-selection', async () => {
+    const id1 = makeGalleryPhoto(1).id;
+    const id13 = makeGalleryPhoto(13).id;
+    reset394Fixture();
+    state.galleryPhotos = makeGallerySet(25);
+    await reloadSettings(page);
+    await waitUntil(async () => (await galleryInlineTiles().count()) === 6, 8000);
+    const addPhoto1 = galleryInlineTile(id1);
+    if ((await addPhoto1.count()) === 1) await addPhoto1.click();
+    const dialogOpened = await openGalleryDialog();
+    if (!dialogOpened) {
+      return { ok: false, detail: 'missing See more dialog (resumable selection case)' };
+    }
+    const loaded24 = await loadGalleryPagesUntil(24);
+    // Keyboard focus containment inside the dialog.
+    let trapped = true;
+    for (let i = 0; i < 18; i += 1) {
+      await page.keyboard.press('Tab');
+      const inside = await page.evaluate(() => {
+        const active = document.activeElement;
+        const dialog = document.querySelector('[data-testid="reel-gallery-dialog"]');
+        return (
+          (dialog?.contains(active) ?? false) ||
+          Boolean(active?.hasAttribute('data-base-ui-focus-guard')) ||
+          Boolean(active?.closest('[data-base-ui-focus-guard]'))
+        );
+      });
+      trapped = trapped && inside;
+    }
+    const tile13 = galleryDialog().locator(`[data-gallery-photo-id="${id13}"]`);
+    const tile13Found = (await tile13.count()) === 1;
+    if (!tile13Found) {
+      return { ok: false, detail: `photo 13 not loaded in dialog; loaded24=${loaded24}` };
+    }
+    await tile13.scrollIntoViewIfNeeded().catch(() => undefined);
+    await tile13.click();
+    await galleryGridScrollTo(260);
+    await page.waitForTimeout(150);
+    const scrollBeforeClose = await galleryGridScrollTop();
+    const escaped = await closeGalleryDialog();
+    const focusBackAfterEscape = await waitUntil(galleryTriggerFocused, 3000);
+    const picksKeptAfterEscape =
+      (await page.locator(`[data-reel-row="gallery:${id13}"]`).count()) === 1 &&
+      (await page.locator(`[data-reel-row="gallery:${id1}"]`).count()) === 1;
+    // Move photo 13 to lead (position 2 -> 1) and apply framing.
+    const moveUp = page.getByRole('button', { name: 'Move Gallery photo 13 up', exact: true });
+    const moveUpShown = (await moveUp.count()) === 1;
+    if (moveUpShown) await moveUp.click();
+    await waitUntil(async () => (await rowOrder(page))[0] === `gallery:${id13}`, 5000);
+    const orderAfterMove = await rowOrder(page);
+    let appliedCanonical = null;
+    let applyOk = false;
+    try {
+      await openFraming(page, 'Gallery photo 13');
+      await dragCropper(page, 30, 20);
+      await setZoom(page, 1.5);
+      appliedCanonical = await readCanonical(page);
+      await page.getByRole('button', { name: 'Apply framing' }).click();
+      await page
+        .getByTestId('reel-framing-dialog')
+        .waitFor({ state: 'detached', timeout: 10_000 })
+        .catch(() => undefined);
+      applyOk = (await page.getByText('Custom framing').count()) > 0;
+    } catch {
+      applyOk = false;
+    }
+    // Refresh the first page (infinite refetch walks loaded pages) while
+    // the Gallery dialog is closed.
+    const page1BeforeRefresh = galleryPageRequests(1);
+    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+    const refreshed = await waitUntil(() => galleryPageRequests(1) > page1BeforeRefresh, 6000);
+    await page.waitForTimeout(800);
+    const row13 = page.locator(`[data-reel-row="gallery:${id13}"]`);
+    const titleAfterRefresh = (
+      (await row13.textContent({ timeout: 800 }).catch(() => '')) ?? ''
+    ).includes('Gallery photo 13');
+    const imageAfterRefresh =
+      (await row13.count()) > 0
+        ? await row13
+            .locator('img')
+            .first()
+            .evaluate((img) => img.complete && img.naturalWidth > 0)
+            .catch(() => false)
+        : false;
+    const orderAfterRefresh = await rowOrder(page);
+    const reopened = await openGalleryDialog();
+    const scrollAfterReopen = reopened ? await galleryGridScrollTop() : -1;
+    await waitUntil(async () => (await galleryDialogTiles().count()) >= 24, 6000);
+    const tile13AfterReopen = galleryDialog().locator(`[data-gallery-photo-id="${id13}"]`);
+    const tile13Label =
+      (await tile13AfterReopen.count()) === 1
+        ? ((await tile13AfterReopen
+            .getAttribute('aria-label', { timeout: 800 })
+            .catch(() => null)) ?? '')
+        : '';
+    const positionSurvives =
+      tile13Label.includes('Gallery photo 13') &&
+      tile13Label.includes('Remove from reel') &&
+      tile13Label.includes('position 1');
+    const scrollSurvives =
+      scrollBeforeClose > 0 && Math.abs(scrollAfterReopen - scrollBeforeClose) <= 2;
+    const closeButton = page.getByRole('button', { name: 'Close Gallery', exact: true });
+    const closedWithButton =
+      (await closeButton.count()) > 0
+        ? await closeButton
+            .first()
+            .click({ timeout: 2000 })
+            .then(() => true)
+            .catch(() => false)
+        : false;
+    await galleryDialog()
+      .waitFor({ state: 'detached', timeout: 10_000 })
+      .catch(() => undefined);
+    const focusBackAfterClose = await waitUntil(galleryTriggerFocused, 3000);
+    let framingSurvives = false;
+    if (appliedCanonical) {
+      try {
+        await openFraming(page, 'Gallery photo 13');
+        const now = await readCanonical(page);
+        framingSurvives =
+          now.x === appliedCanonical.x &&
+          now.y === appliedCanonical.y &&
+          now.zoom === appliedCanonical.zoom;
+        await page.getByRole('button', { name: 'Cancel' }).click();
+        await page
+          .getByTestId('reel-framing-dialog')
+          .waitFor({ state: 'detached', timeout: 10_000 })
+          .catch(() => undefined);
+      } catch {
+        framingSurvives = false;
+      }
+    }
+    // Fresh visit: reload resets the dialog scroll to the top.
+    await reloadSettings(page);
+    await waitUntil(async () => (await galleryInlineTiles().count()) === 6, 8000);
+    const freshOpened = await openGalleryDialog();
+    const scrollFresh = freshOpened ? await galleryGridScrollTop() : -1;
+    await closeGalleryDialog();
+    const ok =
+      dialogOpened &&
+      loaded24 &&
+      trapped &&
+      tile13Found &&
+      escaped &&
+      focusBackAfterEscape &&
+      picksKeptAfterEscape &&
+      moveUpShown &&
+      deepEq(orderAfterMove, [`gallery:${id13}`, `gallery:${id1}`]) &&
+      applyOk &&
+      refreshed &&
+      titleAfterRefresh &&
+      imageAfterRefresh &&
+      deepEq(orderAfterRefresh, [`gallery:${id13}`, `gallery:${id1}`]) &&
+      reopened &&
+      positionSurvives &&
+      scrollSurvives &&
+      closedWithButton &&
+      focusBackAfterClose &&
+      framingSurvives &&
+      freshOpened &&
+      scrollFresh === 0;
+    return {
+      ok,
+      detail: `opened=${dialogOpened} loaded24=${loaded24} trapped=${trapped} tile13=${tile13Found} escape=${escaped} focusEscape=${focusBackAfterEscape} kept=${picksKeptAfterEscape} moveUp=${moveUpShown} order=${JSON.stringify(orderAfterMove)} apply=${applyOk} refreshed=${refreshed} title=${titleAfterRefresh} image=${imageAfterRefresh} orderAfterRefresh=${JSON.stringify(orderAfterRefresh)} reopened=${reopened} position=${positionSurvives} scroll=${scrollBeforeClose}->${scrollAfterReopen} closeButton=${closedWithButton} focusClose=${focusBackAfterClose} framing=${framingSurvives} fresh=${freshOpened} scrollFresh=${scrollFresh}`,
+    };
+  });
+
+  // Case: at 5/5 browsing, selected toggles and strip removal stay
+  // available, only additions are disabled and the copy explains how to
+  // free a slot; toggling off re-enables, re-picking syncs both views.
+  await runGalleryCase('gallery-five-slots-toggle-repick', async () => {
+    const photos = makeGallerySet(25);
+    reset394Fixture();
+    state.galleryPhotos = photos;
+    state.staffReel = {
+      rotationEnabled: false,
+      frames: photos.slice(0, 5).map((photo) => ({
+        id: photo.id,
+        photoUrl: photo.photoUrl,
+        title: photo.title,
+        galleryPhotoId: photo.id,
+        isPublic: true,
+        source: 'gallery',
+      })),
+    };
+    await reloadSettings(page);
+    await waitUntil(async () => (await rowOrder(page)).length === 5, 8000);
+    await waitUntil(async () => (await galleryInlineTiles().count()) === 6, 8000);
+    const stripRemoveEnabled = await galleryLocatorEnabled(
+      page.getByRole('button', { name: 'Remove Gallery photo 1 from the reel', exact: true })
+    );
+    const opened = await openGalleryDialog();
+    if (!opened) {
+      return { ok: false, detail: 'missing See more dialog (five slots case)' };
+    }
+    await waitUntil(async () => (await galleryDialogTiles().count()) >= 12, 8000);
+    const guideText = await galleryDialogText();
+    const explainsFreeSlot = guideText.includes('free a slot');
+    const selectedTile2 = galleryDialog().locator(`[data-gallery-photo-id="${photos[1].id}"]`);
+    const unselectedTile6 = galleryDialog().locator(`[data-gallery-photo-id="${photos[5].id}"]`);
+    const selectedLabelBefore =
+      (await selectedTile2.count()) === 1
+        ? ((await selectedTile2.getAttribute('aria-label', { timeout: 800 }).catch(() => null)) ??
+          '')
+        : '';
+    const unselectedLabelBefore =
+      (await unselectedTile6.count()) === 1
+        ? ((await unselectedTile6.getAttribute('aria-label', { timeout: 800 }).catch(() => null)) ??
+          '')
+        : '';
+    const selectedEnabled = await galleryLocatorEnabled(selectedTile2);
+    const unselectedDisabled =
+      (await unselectedTile6.count()) === 1
+        ? !(await galleryLocatorEnabled(unselectedTile6))
+        : false;
+    // Keyboard Load more at 5/5 (an auto observer page may land first).
+    await waitUntil(async () => {
+      if ((await galleryDialogTiles().count()) >= 24) return true;
+      return (
+        (await galleryDialog().getByRole('button', { name: 'Load more', exact: true }).count()) > 0
+      );
+    }, 6000);
+    const more = galleryDialog().getByRole('button', { name: 'Load more', exact: true });
+    const browsingAvailable = (await more.count()) > 0;
+    let keyboardLoad = false;
+    if (browsingAvailable) {
+      const tilesStart = await galleryDialogTiles().count();
+      await more.first().focus();
+      await page.keyboard.press('Enter');
+      keyboardLoad = await waitUntil(
+        async () => (await galleryDialogTiles().count()) > tilesStart,
+        8000
+      );
+    }
+    // Toggle photo 2 off at 5/5 without closing the dialog.
+    await selectedTile2.click();
+    const slotsFreeImmediate = await waitUntil(async () => {
+      const text = await gallerySectionText();
+      return text.includes('4 of 5 frames');
+    }, 4000);
+    const unselectedNowEnabled = await waitUntil(
+      () => galleryLocatorEnabled(unselectedTile6),
+      3000
+    );
+    const tile2AfterOff =
+      (await selectedTile2.count()) === 1
+        ? ((await selectedTile2.getAttribute('aria-label', { timeout: 800 }).catch(() => null)) ??
+          '')
+        : '';
+    const tile2OffState = tile2AfterOff.includes('Add to reel');
+    const rowsAfterOff = await rowOrder(page);
+    // Re-pick the same photo from the dialog: appends at position 5.
+    await selectedTile2.click();
+    const slotsRefilled = await waitUntil(async () => {
+      const text = await gallerySectionText();
+      return text.includes('5 of 5 frames');
+    }, 4000);
+    const tile2AfterRepick =
+      (await selectedTile2.count()) === 1
+        ? ((await selectedTile2.getAttribute('aria-label', { timeout: 800 }).catch(() => null)) ??
+          '')
+        : '';
+    const tile2RepickState =
+      tile2AfterRepick.includes('Remove from reel') && tile2AfterRepick.includes('position 5');
+    const unselectedDisabledAgain =
+      (await unselectedTile6.count()) === 1
+        ? !(await galleryLocatorEnabled(unselectedTile6))
+        : false;
+    const rowsAfterRepick = await rowOrder(page);
+    const expectedOrderAfterRepick = [
+      photos[0].id,
+      photos[2].id,
+      photos[3].id,
+      photos[4].id,
+      photos[1].id,
+    ].map((id) => `gallery:${id}`);
+    // Close with Escape: draft kept, focus returns to See more.
+    const escaped = await closeGalleryDialog();
+    const focusBack = await waitUntil(galleryTriggerFocused, 3000);
+    const orderAfterClose = await rowOrder(page);
+    const ok =
+      opened &&
+      explainsFreeSlot &&
+      selectedLabelBefore.includes('Remove from reel') &&
+      selectedLabelBefore.includes('position 2') &&
+      unselectedLabelBefore.includes('Add to reel') &&
+      selectedEnabled &&
+      unselectedDisabled &&
+      browsingAvailable &&
+      stripRemoveEnabled &&
+      keyboardLoad &&
+      slotsFreeImmediate &&
+      unselectedNowEnabled &&
+      tile2OffState &&
+      deepEq(
+        rowsAfterOff,
+        [photos[0], photos[2], photos[3], photos[4]].map((p) => `gallery:${p.id}`)
+      ) &&
+      slotsRefilled &&
+      tile2RepickState &&
+      unselectedDisabledAgain &&
+      deepEq(rowsAfterRepick, expectedOrderAfterRepick) &&
+      escaped &&
+      focusBack &&
+      deepEq(orderAfterClose, expectedOrderAfterRepick);
+    return {
+      ok,
+      detail: `opened=${opened} explainsFree=${explainsFreeSlot} selected="${selectedLabelBefore}" unselected="${unselectedLabelBefore}" selectedEnabled=${selectedEnabled} unselectedDisabled=${unselectedDisabled} browsing=${browsingAvailable} stripRemove=${stripRemoveEnabled} keyboardLoad=${keyboardLoad} slotsFree=${slotsFreeImmediate} reenabled=${unselectedNowEnabled} tile2Off=${tile2OffState} rowsOff=${JSON.stringify(rowsAfterOff)} refilled=${slotsRefilled} tile2Repick=${tile2RepickState} disabledAgain=${unselectedDisabledAgain} rowsRepick=${JSON.stringify(rowsAfterRepick)} escape=${escaped} focus=${focusBack}`,
+    };
+  });
+
+  // Case: by-ID read failure is not proof of removal: draft and selected
+  // image survive, Save stays unblocked, and Retry recovers the check.
+  await runGalleryCase('gallery-selected-read-failure-retry', async () => {
+    const id13 = makeGalleryPhoto(13).id;
+    const row13 = page.locator(`[data-reel-row="gallery:${id13}"]`);
+    reset394Fixture();
+    state.galleryPhotos = makeGallerySet(25);
+    await reloadSettings(page);
+    await waitUntil(async () => (await galleryInlineTiles().count()) === 6, 8000);
+    const opened = await openGalleryDialog();
+    if (!opened) {
+      return { ok: false, detail: 'missing See more dialog (selected read failure case)' };
+    }
+    const loaded = await loadGalleryPagesUntil(24);
+    state.galleryByIdFailIds.add(id13);
+    const tile13 = galleryDialog().locator(`[data-gallery-photo-id="${id13}"]`);
+    const tileFound = (await tile13.count()) === 1;
+    if (tileFound) {
+      await tile13.scrollIntoViewIfNeeded().catch(() => undefined);
+      await tile13.click();
+    }
+    const failedResponse = await waitUntil(
+      () =>
+        state.galleryByIdResponses.some(
+          (response) => response.id === id13 && response.status === 500
+        ),
+      6000
+    );
+    await closeGalleryDialog();
+    const failureShown = await waitUntil(
+      async () => (await page.getByText('Couldn’t check selected photos.').count()) > 0,
+      5000
+    );
+    const retryButton = page.getByRole('button', { name: 'Retry selected photos', exact: true });
+    const retryShown = (await retryButton.count()) === 1;
+    const draftKept = (await row13.count()) === 1;
+    const imageKept = draftKept
+      ? await row13
+          .locator('img')
+          .first()
+          .evaluate((img) => img.complete && img.naturalWidth > 0)
+          .catch(() => false)
+      : false;
+    const saveUnblocked = await sectionButton(page, 'homepage-reel', 'Save').isEnabled();
+    const blockerAlert = await page
+      .getByText('A newly added pick is no longer public. Remove it before saving.', {
+        exact: true,
+      })
+      .count();
+    state.galleryByIdFailIds.delete(id13);
+    if (retryShown) await retryButton.click();
+    const retrySucceeded = await waitUntil(
+      () =>
+        state.galleryByIdResponses.some(
+          (response) => response.id === id13 && response.status === 200
+        ),
+      6000
+    );
+    const failureCleared = await waitUntil(
+      async () => (await page.getByText('Couldn’t check selected photos.').count()) === 0,
+      5000
+    );
+    const ok =
+      opened &&
+      loaded &&
+      tileFound &&
+      failedResponse &&
+      failureShown &&
+      retryShown &&
+      draftKept &&
+      imageKept &&
+      saveUnblocked &&
+      blockerAlert === 0 &&
+      retrySucceeded &&
+      failureCleared;
+    return {
+      ok,
+      detail: `opened=${opened} loaded=${loaded} tile=${tileFound} failed=${failedResponse} shown=${failureShown} retry=${retryShown} draft=${draftKept} image=${imageKept} save=${saveUnblocked} blocker=${blockerAlert} retried=${retrySucceeded} cleared=${failureCleared}`,
+    };
+  });
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  check(
+    'gallery-no-mutations-before-save',
+    state.galleryWrites === 0 &&
+      state.reelPuts === reelPutsBeforeTask3 &&
+      state.siteSettingsPuts.length === sitePutsBeforeTask3 &&
+      state.unexpectedWrites.length === 0,
+    `galleryWrites=${state.galleryWrites} reelPuts=${state.reelPuts - reelPutsBeforeTask3} sitePuts=${state.siteSettingsPuts.length - sitePutsBeforeTask3} unexpectedWrites=[${state.unexpectedWrites.join('; ')}]`
+  );
+
   await context.close();
   check(
     'framing-no-unexpected-writes',
@@ -2810,6 +3976,10 @@ console.log(
       unexpectedWrites: state.unexpectedWrites,
       unexpectedGets: state.unexpectedGets,
       requestCounts: state.requestCounts,
+      galleryPageRequests: state.galleryPageLog,
+      galleryByIdRequests: state.galleryByIdLog,
+      galleryByIdResponses: state.galleryByIdResponseLog,
+      galleryListReads: state.galleryListReads,
       staffReads: state.staffReadAuth.length,
       staffAuthEvery: state.staffReadAuth.length > 0 && state.staffReadAuth.every(Boolean),
       externalRequests: state.externalRequests,

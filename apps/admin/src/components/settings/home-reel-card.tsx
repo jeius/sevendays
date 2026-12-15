@@ -33,7 +33,6 @@ import type {
   MediaPresignRequest,
   SaveHomeReelInput,
 } from '@sevendays/types';
-import { isGalleryPhotoPublic } from '@sevendays/types';
 import { Badge } from '@sevendays/ui/components/badge';
 import { Button } from '@sevendays/ui/components/button';
 import { Card, CardContent } from '@sevendays/ui/components/card';
@@ -42,11 +41,12 @@ import { Input } from '@sevendays/ui/components/input';
 import { Label } from '@sevendays/ui/components/label';
 import { Skeleton } from '@sevendays/ui/components/skeleton';
 import { toast } from '@sevendays/ui/components/sonner';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronDown, ChevronUp, Crop, GripVertical, ImageIcon, X } from 'lucide-react';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ChevronDown, ChevronUp, Crop, GripVertical, ImageIcon, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { QUERY_ERROR_LINE, QueryErrorState } from '#/components/cms/shared';
+import { ReelGalleryPicker } from '#/components/settings/ReelGalleryPicker';
 import { FramedReelImage, ReelFramingDialog } from '#/components/settings/ReelFramingDialog';
 import { SectionActions } from '#/components/settings/SectionActions';
 import { presignAdminCoverUpload, saveAdminHomeReel } from '#/lib/admin.functions';
@@ -76,7 +76,12 @@ import {
   reinstateRemovedReelFrame,
   rememberedReelFraming,
   rememberReelFraming,
+  reelGalleryBlockerIds,
+  reelGalleryPhotoRead,
+  reelGalleryPositions,
+  reelGalleryRetryableIds,
   reorderHomeReelDraft,
+  resolveReelGallerySelection,
   retainFramingRowId,
   setReelRotationEnabled,
   takeDeferredReseed,
@@ -104,10 +109,6 @@ type RemovedReelRow = {
 };
 const BUILT_IN_CATEGORY = "The studio's own photo";
 const MAX_FRAMES = HOME_REEL_MAX_FRAMES;
-
-function photoLabel(photo: GalleryPhoto): string {
-  return photo.title ?? photo.caption ?? 'Untitled photo';
-}
 
 // The reel's alt/title law is title-first (the landing lead's law): the
 // staff frame's title, else the chosen photo's title, else the untitled
@@ -203,19 +204,6 @@ export function HomeReelCard() {
     isError: reelError,
     refetch: refetchReel,
   } = useQuery(adminHomeReelQuery.all());
-  // #380 final fix: this card explicitly revalidates its Gallery read on
-  // mount/focus too (the reel factory pins 'always' itself), so a draft's
-  // eligibility and the strip never ride the 5-minute staleness window.
-  const {
-    data: photos,
-    isPending: photosPending,
-    isError: photosError,
-    refetch: refetchPhotos,
-  } = useQuery({
-    ...adminGalleryQueries.photos(),
-    refetchOnMount: 'always',
-    refetchOnWindowFocus: 'always',
-  });
   const { data: categories } = useQuery(adminGalleryQueries.categories());
 
   const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
@@ -255,6 +243,28 @@ export function HomeReelCard() {
     rotationEnabled: false,
     removedReelOnlyFrameIds: [],
     frames: [],
+  });
+  // #394: picked Gallery DTOs retained by ID so an off-page pic still has
+  // its title/thumbnail/category while the independent by-ID read refreshes.
+  const [pickedPhotos, setPickedPhotos] = useState<Record<string, GalleryPhoto>>({});
+  const pickedPhotosRef = useRef<Record<string, GalleryPhoto>>({});
+  const rememberPickedPhoto = (photo: GalleryPhoto) => {
+    pickedPhotosRef.current = { ...pickedPhotosRef.current, [photo.id]: photo };
+    setPickedPhotos(pickedPhotosRef.current);
+  };
+  const draftGalleryIds = draft.frames.flatMap((frame) =>
+    frame.source === 'gallery' ? [frame.galleryPhotoId] : []
+  );
+  const selectedGalleryIds = [...new Set(draftGalleryIds)];
+  // #394: only selected Gallery IDs are refreshed by ID (at most five),
+  // with the card's established mount/focus revalidation posture.
+  const selectedPhotoQueries = useQueries({
+    queries: selectedGalleryIds.map((id) => ({
+      ...adminGalleryQueries.photo(id),
+      refetchOnMount: 'always' as const,
+      refetchOnWindowFocus: 'always' as const,
+      retry: false,
+    })),
   });
   const [isSeeded, setIsSeeded] = useState(false);
   const [prevSaved, setPrevSaved] = useState<HomeReelDraft | null>(null);
@@ -486,7 +496,7 @@ export function HomeReelCard() {
   const categoryName = (photo: GalleryPhoto): string =>
     categories?.find((category) => category.id === photo.categoryId)?.name ?? 'Gallery';
 
-  if ((reelError || photosError) && !framingRowId) {
+  if (reelError && !framingRowId) {
     return (
       <Card className={SITE_TAB_CARD_CLASSES}>
         <CardContent className={SITE_TAB_CARD_CONTENT_CLASSES}>
@@ -494,7 +504,6 @@ export function HomeReelCard() {
             line={QUERY_ERROR_LINE}
             onRetry={() => {
               if (reelError) void refetchReel();
-              if (photosError) void refetchPhotos();
             }}
           />
         </CardContent>
@@ -502,7 +511,7 @@ export function HomeReelCard() {
     );
   }
 
-  if (reelPending || photosPending || !isSeeded || !savedDraft || !reel) {
+  if (reelPending || !isSeeded || !savedDraft || !reel) {
     return (
       <Card className={SITE_TAB_CARD_CLASSES} aria-busy='true'>
         <CardContent className={SITE_TAB_CARD_CONTENT_CLASSES}>
@@ -512,9 +521,6 @@ export function HomeReelCard() {
     );
   }
 
-  const allPhotos = photos ?? [];
-  const eligible = allPhotos.filter(isGalleryPhotoPublic);
-  const photoById = new Map(allPhotos.map((photo) => [photo.id, photo]));
   const allSavedFrames = reel?.frames ?? [];
   const savedFrameByGalleryId = new Map(
     allSavedFrames.flatMap((frame) =>
@@ -526,15 +532,43 @@ export function HomeReelCard() {
       frame.source === 'reel-only' ? [[frame.id, frame] as const] : []
     )
   );
-  // Current public-ness from the Gallery read; a photo the Gallery list no
-  // longer carries falls back to its saved staff frame for display/lead.
-  const isCurrentlyPublic = (id: string): boolean => {
-    const photo = photoById.get(id);
-    if (photo) {
-      return isGalleryPhotoPublic(photo);
+  const savedGalleryIds = savedDraft.frames.flatMap((frame) =>
+    frame.source === 'gallery' ? [frame.galleryPhotoId] : []
+  );
+  const selectedQueryById = new Map(
+    selectedGalleryIds.map((id, index) => [id, selectedPhotoQueries[index]] as const)
+  );
+  const selectedReads = new Map(
+    selectedGalleryIds.map((id) => [id, reelGalleryPhotoRead(selectedQueryById.get(id))] as const)
+  );
+  const selectedResolutions = new Map(
+    selectedGalleryIds.map((id) => {
+      const read = selectedReads.get(id) ?? { status: 'unconfirmed' as const };
+      const saved = savedFrameByGalleryId.get(id);
+      return [
+        id,
+        resolveReelGallerySelection({
+          id,
+          read,
+          retained: pickedPhotos[id],
+          ...(saved ? { saved: { isPublic: saved.isPublic } } : {}),
+        }),
+      ] as const;
+    })
+  );
+  const photoById = new Map<string, GalleryPhoto>();
+  for (const [id, resolved] of selectedResolutions) {
+    if (resolved.photo) {
+      photoById.set(id, resolved.photo);
     }
-    return savedFrameByGalleryId.get(id)?.isPublic ?? false;
-  };
+  }
+  const isCurrentlyPublic = (id: string): boolean => selectedResolutions.get(id)?.isPublic ?? false;
+  const eligibilityPhotos: Pick<GalleryPhoto, 'id' | 'isActive' | 'categoryId'>[] = [];
+  for (const resolved of selectedResolutions.values()) {
+    if (resolved.eligibility) {
+      eligibilityPhotos.push(resolved.eligibility);
+    }
+  }
 
   // #394: dirty compares against the edit baseline, never the newest
   // successful read (a deferred read must not turn a dirty draft clean or
@@ -543,38 +577,35 @@ export function HomeReelCard() {
   const baselineDraft = prevSaved ?? savedDraft;
   const dirty = isHomeReelDraftDirty(draft, baselineDraft) || pendingUploads.length > 0;
   const saving = save.isPending;
-  const draftGalleryIds = draft.frames.flatMap((f) =>
-    f.source === 'gallery' ? [f.galleryPhotoId] : []
-  );
-  const savedGalleryIds = savedDraft.frames.flatMap((f) =>
-    f.source === 'gallery' ? [f.galleryPhotoId] : []
-  );
   // Pending uploads reserve a slot: the shared five-slot count covers
   // publishable frames plus in-flight uploads alike.
   const slotsUsed = draft.frames.length + pendingUploads.length;
-  const leadRowId = firstEligibleReelPick(draft, allPhotos);
+  const leadRowId = firstEligibleReelPick(draft, eligibilityPhotos);
   const leadDraftFrame = leadRowId
     ? draft.frames.find((f) => homeReelFrameRowId(f) === leadRowId)
     : undefined;
   const eligibleInDraft = draft.frames.filter(
     (f) => f.source !== 'gallery' || isCurrentlyPublic(f.galleryPhotoId)
   ).length;
-  // A NEWLY added pick that stopped being public blocks this draft; an
-  // already-saved retained (hidden) row never blocks retaining it. The
-  // API remains the final authority either way.
-  const blockerIds = draftGalleryIds.filter(
-    (id) => !savedGalleryIds.includes(id) && !isCurrentlyPublic(id)
-  );
+  // A NEWLY added pick whose independent by-ID read confirms 404 or
+  // non-public blocks this draft; a cache miss/pending/transport error is
+  // not proof of removal, and an already-saved retained (hidden) row never
+  // blocks retaining it. The API remains the final authority either way.
+  const blockerIds = reelGalleryBlockerIds({
+    draftGalleryIds,
+    savedGalleryIds,
+    reads: selectedReads,
+  });
   const hasBlocker = blockerIds.length > 0;
+  const retryableSelectedIds = reelGalleryRetryableIds({
+    selectedIds: selectedGalleryIds,
+    reads: selectedQueryById,
+  });
   const hasBlankAlt = draft.frames.some((f) => f.source !== 'gallery' && !f.alt.trim());
   const atCap = slotsUsed >= MAX_FRAMES;
-  const draftPosition = new Map(
-    draft.frames.flatMap((f, index) =>
-      f.source === 'gallery' ? [[f.galleryPhotoId, index + 1] as const] : []
-    )
-  );
+  const draftPosition = reelGalleryPositions(draft.frames);
 
-  const leadMode = leadRowId ? reelFramingMode(draft, allPhotos, leadRowId) : 'static';
+  const leadMode = leadRowId ? reelFramingMode(draft, eligibilityPhotos, leadRowId) : 'static';
   const leadGalleryId = leadDraftFrame?.source === 'gallery' ? leadDraftFrame.galleryPhotoId : null;
   const leadPhoto = leadGalleryId ? photoById.get(leadGalleryId) : undefined;
   const leadSavedGallery = leadGalleryId ? savedFrameByGalleryId.get(leadGalleryId) : undefined;
@@ -591,13 +622,18 @@ export function HomeReelCard() {
       ? reelTitle(leadPhoto?.title ?? leadSavedGallery?.title)
       : leadDraftFrame.alt
     : BUILT_IN_TITLE;
-  const leadCategory = leadPhoto
-    ? categoryName(leadPhoto)
-    : leadDraftFrame?.source === 'reel-only'
-      ? 'Reel photo'
-      : leadDraftFrame?.source === 'reel-upload'
-        ? 'New reel upload'
-        : BUILT_IN_CATEGORY;
+  const leadCategory =
+    leadDraftFrame?.source === 'gallery'
+      ? leadPhoto
+        ? categoryName(leadPhoto)
+        : 'Gallery'
+      : leadPhoto
+        ? categoryName(leadPhoto)
+        : leadDraftFrame?.source === 'reel-only'
+          ? 'Reel photo'
+          : leadDraftFrame?.source === 'reel-upload'
+            ? 'New reel upload'
+            : BUILT_IN_CATEGORY;
   const leadEyebrow = hasBlocker
     ? 'Draft: a new pick cannot publish'
     : dirty
@@ -722,7 +758,7 @@ export function HomeReelCard() {
     updateDraft((draft) => reorderHomeReelDraft(draft, id, target));
   };
 
-  const removeRow = (id: string, index: number) => {
+  const removeRow = (id: string, index: number, options?: { focusStrip?: boolean }) => {
     const current = draftRef.current;
     const removed = current.frames.find((f) => homeReelFrameRowId(f) === id);
     if (removed?.source === 'reel-upload') {
@@ -735,9 +771,11 @@ export function HomeReelCard() {
     }
     const remaining = current.frames.filter((f) => homeReelFrameRowId(f) !== id);
     const target = remaining[index] ?? remaining[index - 1];
-    pendingFocusRef.current = target
-      ? { rowId: homeReelFrameRowId(target), target: 'grip' }
-      : { heading: true };
+    if (options?.focusStrip !== false) {
+      pendingFocusRef.current = target
+        ? { rowId: homeReelFrameRowId(target), target: 'grip' }
+        : { heading: true };
+    }
     if (removed?.source === 'reel-only') {
       // Capture the FULL row (edited alt, preview, draft neighbours AND
       // draft index) for Undo, and acknowledge the removal explicitly so
@@ -769,8 +807,60 @@ export function HomeReelCard() {
     }));
   };
 
+  // #394: toggles from the Gallery picker use the same draft paths as the
+  // strip: a selected tile removes via removeRow (never deletes Gallery),
+  // an unselected tile appends once and restores remembered framing.
+  const toggleGalleryPhoto = (photo: GalleryPhoto) => {
+    const current = draftRef.current;
+    const existingIndex = current.frames.findIndex(
+      (frame) => frame.source === 'gallery' && frame.galleryPhotoId === photo.id
+    );
+    if (existingIndex >= 0) {
+      const existing = current.frames[existingIndex];
+      if (existing) {
+        removeRow(homeReelFrameRowId(existing), existingIndex, { focusStrip: false });
+      }
+      return;
+    }
+    if (current.frames.length + pendingUploadsRef.current.length >= MAX_FRAMES) {
+      return;
+    }
+    rememberPickedPhoto(photo);
+    const remembered = rememberedReelFraming(rememberedFramingRef.current, `gallery:${photo.id}`);
+    updateDraft((draft) => {
+      if (
+        draft.frames.length + pendingUploadsRef.current.length >= MAX_FRAMES ||
+        draft.frames.some(
+          (frame) => frame.source === 'gallery' && frame.galleryPhotoId === photo.id
+        )
+      ) {
+        return draft;
+      }
+      return {
+        ...draft,
+        frames: [
+          ...draft.frames,
+          {
+            source: 'gallery',
+            galleryPhotoId: photo.id,
+            ...(remembered !== undefined ? { framing: remembered } : {}),
+          },
+        ],
+      };
+    });
+  };
+
   const updateFrameAlt = (index: number, alt: string) => {
     updateDraft((draft) => editReelFrameAlt(draft, index, alt));
+  };
+
+  const retrySelectedPhotos = () => {
+    for (let index = 0; index < selectedGalleryIds.length; index += 1) {
+      const id = selectedGalleryIds[index];
+      if (id && retryableSelectedIds.includes(id)) {
+        void selectedPhotoQueries[index]?.refetch();
+      }
+    }
   };
 
   // Undo a draft-only removal of a published reel-only frame: reinserts
@@ -928,7 +1018,7 @@ export function HomeReelCard() {
       />
       <Card className={SITE_TAB_CARD_CLASSES}>
         <CardContent className='min-w-0 px-4 sm:px-(--card-spacing)'>
-          {reelError || photosError ? (
+          {reelError ? (
             <p
               role='alert'
               className='mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-muted px-3 py-2 text-[13px] text-muted-foreground'
@@ -940,7 +1030,6 @@ export function HomeReelCard() {
                 type='button'
                 onClick={() => {
                   if (reelError) void refetchReel();
-                  if (photosError) void refetchPhotos();
                 }}
               >
                 Retry
@@ -1092,7 +1181,7 @@ export function HomeReelCard() {
                         ? savedGalleryIds.includes(galleryId ?? '')
                         : frame.source === 'reel-only';
                       const isBlocker = isGalleryFrame && blockerIds.includes(galleryId ?? '');
-                      const rowMode = reelFramingMode(draft, allPhotos, rowId);
+                      const rowMode = reelFramingMode(draft, eligibilityPhotos, rowId);
                       const atTop = index === 0;
                       const atBottom = index === draft.frames.length - 1;
                       return (
@@ -1349,104 +1438,6 @@ export function HomeReelCard() {
 
           <div className='mt-[18px] min-w-0 border-border border-t pt-4'>
             <div className='flex min-w-0 flex-col items-start gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3'>
-              <h3 className='font-semibold text-[13px]'>Choose from Gallery</h3>
-              <p className='min-w-0 text-muted-foreground text-xs'>
-                Public photos only{atCap ? ' · reel is full (5 of 5)' : ''}
-              </p>
-            </div>
-
-            {eligible.length === 0 ? (
-              <p className='mt-3 text-[13px] text-muted-foreground'>
-                No public Gallery photos to choose from yet.
-              </p>
-            ) : (
-              <div
-                className={`mt-2.5 grid min-w-0 grid-cols-3 gap-x-2.5 gap-y-3 sm:grid-cols-6 ${saving ? 'pointer-events-none opacity-60' : ''}`}
-              >
-                {eligible.map((photo) => {
-                  const position = draftPosition.get(photo.id);
-                  const inDraft = position !== undefined;
-                  const label = photoLabel(photo);
-                  const category = categoryName(photo);
-                  return (
-                    <button
-                      key={photo.id}
-                      type='button'
-                      aria-pressed={inDraft}
-                      aria-label={`${label}, ${category}${
-                        inDraft ? `, In reel at position ${position}` : `, Add to reel`
-                      }`}
-                      disabled={saving || inDraft || atCap}
-                      onClick={() => {
-                        if (
-                          inDraft ||
-                          draftRef.current.frames.length + pendingUploadsRef.current.length >=
-                            MAX_FRAMES
-                        ) {
-                          return;
-                        }
-                        const remembered = rememberedReelFraming(
-                          rememberedFramingRef.current,
-                          `gallery:${photo.id}`
-                        );
-                        updateDraft((draft) => ({
-                          ...draft,
-                          frames: [
-                            ...draft.frames,
-                            {
-                              source: 'gallery',
-                              galleryPhotoId: photo.id,
-                              ...(remembered !== undefined ? { framing: remembered } : {}),
-                            },
-                          ],
-                        }));
-                      }}
-                      className='block w-full min-w-0 text-left disabled:cursor-not-allowed'
-                    >
-                      <span
-                        className={`relative block aspect-[4/3] overflow-hidden rounded-[10px] bg-muted ring-1 ring-foreground/10 ${
-                          inDraft ? 'shadow-[0_0_0_2px_var(--card),0_0_0_4px_var(--primary)]' : ''
-                        }`}
-                      >
-                        <img
-                          src={thumbUrl(photo)}
-                          alt=''
-                          loading='lazy'
-                          decoding='async'
-                          className='size-full object-cover'
-                        />
-                        {inDraft ? (
-                          <Badge className='absolute top-2 left-2 max-w-[calc(100%-2rem)] truncate text-[11px]'>
-                            <Check aria-hidden='true' />#{position}
-                          </Badge>
-                        ) : null}
-                      </span>
-                      <span className='block min-w-0 px-0.5 pt-1.5'>
-                        <span className='block truncate font-medium text-xs'>{label}</span>
-                        <span className='block truncate text-[11px] text-muted-foreground'>
-                          {category}
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            <div className='mt-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground text-xs'>
-              <span className='inline-flex items-center gap-1.5'>
-                <span aria-hidden='true' className='inline-block h-3 w-[18px] rounded bg-primary' />
-                In reel · position shown
-              </span>
-              <span className='min-w-0 sm:ml-auto'>
-                {eligible.length} public {eligible.length === 1 ? 'photo' : 'photos'} · first
-                eligible frame leads
-              </span>
-            </div>
-          </div>
-
-          <div className='mt-[18px] min-w-0 border-border border-t pt-4'>
-            <div className='flex min-w-0 flex-col items-start gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3'>
               <h3 className='font-semibold text-[13px]'>Upload to Reel</h3>
               <p className='min-w-0 text-muted-foreground text-xs'>
                 {atCap
@@ -1504,6 +1495,24 @@ export function HomeReelCard() {
             ) : null}
           </div>
 
+          {retryableSelectedIds.length > 0 ? (
+            <div className='mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-muted px-3 py-2'>
+              <p role='alert' className='text-destructive text-xs'>
+                Couldn’t check selected photos.
+              </p>
+              <Button type='button' variant='outline' size='sm' onClick={retrySelectedPhotos}>
+                Retry selected photos
+              </Button>
+            </div>
+          ) : null}
+
+          <ReelGalleryPicker
+            positions={draftPosition}
+            slotsUsed={slotsUsed}
+            saving={saving}
+            onToggle={toggleGalleryPhoto}
+          />
+
           {pendingUploads.length > 0 ? (
             <p className='mt-3 text-xs text-muted-foreground'>
               An upload is in progress; Save unlocks when it is ready or removed.
@@ -1546,7 +1555,7 @@ export function HomeReelCard() {
               src={framingSrc}
               alt={framingTitle}
               initial={framingSessionRef.current?.initial ?? framingFrame.framing ?? null}
-              mode={reelFramingMode(draft, allPhotos, activeFramingRowId)}
+              mode={reelFramingMode(draft, eligibilityPhotos, activeFramingRowId)}
               inactiveReason={
                 framingFrame.source !== 'gallery' || isCurrentlyPublic(framingGalleryId ?? '')
                   ? 'not-shown'

@@ -1208,3 +1208,151 @@ describe('final review: framing session protection and rotation-off previews (#3
     expect(seam.reelFramingMode(off, [hiddenB], `gallery:${idB}`)).toBe('inactive');
   });
 });
+
+describe('#394 off-page Gallery selection and blockers', () => {
+  const confirmed = (value: ReturnType<typeof photo>): seam.ReelGalleryPhotoRead => ({
+    status: 'confirmed',
+    photo: value,
+  });
+  const unconfirmed: seam.ReelGalleryPhotoRead = { status: 'unconfirmed' };
+  const missing: seam.ReelGalleryPhotoRead = { status: 'missing' };
+
+  it('numbers every frame, including hidden slots and reel-only rows', () => {
+    const draft: seam.HomeReelDraft = {
+      rotationEnabled: false,
+      removedReelOnlyFrameIds: [],
+      frames: [
+        galFrame(idA),
+        { source: 'reel-only', frameId: reelOnlyId, alt: 'Studio portrait' },
+        galFrame(idB),
+      ],
+    };
+    expect([...seam.reelGalleryPositions(draft.frames).entries()]).toEqual([
+      [idA, 1],
+      [idB, 3],
+    ]);
+  });
+
+  it('keeps a retained off-page DTO while its by-ID read is pending', () => {
+    expect(
+      seam.resolveReelGallerySelection({ id: idA, read: unconfirmed, retained: publicA })
+    ).toEqual({
+      photo: publicA,
+      isPublic: true,
+      blocked: false,
+      eligibility: publicA,
+    });
+  });
+
+  it('a confirmed inactive or missing new pick blocks Save but keeps its retained image', () => {
+    const inactive = seam.resolveReelGallerySelection({
+      id: idB,
+      read: confirmed(hiddenB),
+      retained: publicB,
+    });
+    expect(inactive).toEqual({
+      photo: hiddenB,
+      isPublic: false,
+      blocked: true,
+      eligibility: hiddenB,
+    });
+
+    const gone = seam.resolveReelGallerySelection({
+      id: idA,
+      read: missing,
+      retained: publicA,
+    });
+    expect(gone).toEqual({
+      photo: publicA,
+      isPublic: false,
+      blocked: true,
+      eligibility: { id: idA, isActive: false, categoryId: null },
+    });
+  });
+
+  it('a saved hidden photo keeps its numbered slot and never blocks', () => {
+    const draft: seam.HomeReelDraft = {
+      rotationEnabled: false,
+      removedReelOnlyFrameIds: [],
+      frames: [galFrame(idB), { source: 'reel-only', frameId: reelOnlyId, alt: 'Studio portrait' }],
+    };
+    const pending = seam.resolveReelGallerySelection({
+      id: idB,
+      read: unconfirmed,
+      saved: { isPublic: false },
+    });
+    expect(pending).toEqual({
+      photo: null,
+      isPublic: false,
+      blocked: false,
+      eligibility: { id: idB, isActive: false, categoryId: null },
+    });
+    const confirmedHidden = seam.resolveReelGallerySelection({
+      id: idB,
+      read: confirmed(hiddenB),
+      saved: { isPublic: false },
+    });
+    expect(confirmedHidden.blocked).toBe(false);
+    expect(confirmedHidden.isPublic).toBe(false);
+    expect(seam.reelGalleryPositions(draft.frames).get(idB)).toBe(1);
+    const eligibility = confirmedHidden.eligibility ? [confirmedHidden.eligibility] : [];
+    expect(seam.firstEligibleReelPick(draft, eligibility)).toBe(`reel-only:${reelOnlyId}`);
+    expect(seam.reelFramingMode(draft, eligibility, `gallery:${idB}`)).toBe('inactive');
+  });
+
+  it('maps by-ID query results and only confirmed non-public or 404 blocks new picks', () => {
+    expect(seam.reelGalleryPhotoRead(undefined)).toEqual(unconfirmed);
+    expect(seam.reelGalleryPhotoRead({ data: { ok: true, data: publicA } })).toEqual(
+      confirmed(publicA)
+    );
+    expect(
+      seam.reelGalleryPhotoRead({ data: { ok: false, status: 404, message: 'Photo not found.' } })
+    ).toEqual(missing);
+    expect(
+      seam.reelGalleryPhotoRead({ data: { ok: false, status: 500, message: 'Server error.' } })
+    ).toEqual(unconfirmed);
+    expect(seam.reelGalleryPhotoRead({ data: { ok: true, data: publicA }, isError: true })).toEqual(
+      unconfirmed
+    );
+
+    const reads = new Map<string, seam.ReelGalleryPhotoRead>([
+      ['new-pending', unconfirmed],
+      ['new-inactive', confirmed(hiddenB)],
+      ['new-missing', missing],
+      ['new-error', unconfirmed],
+      ['saved-hidden', confirmed(hiddenB)],
+      ['public-saved', confirmed(publicA)],
+    ]);
+    const blockerIds = seam.reelGalleryBlockerIds({
+      draftGalleryIds: [
+        'new-pending',
+        'new-inactive',
+        'new-missing',
+        'new-error',
+        'saved-hidden',
+        'public-saved',
+      ],
+      savedGalleryIds: ['saved-hidden', 'public-saved'],
+      reads,
+    });
+    expect(blockerIds).toEqual(['new-inactive', 'new-missing']);
+    expect(blockerIds).not.toContain('new-pending');
+    expect(blockerIds).not.toContain('saved-hidden');
+  });
+
+  it('offers retry only for failed reads, never for a confirmed 404 or pending read', () => {
+    const reads = new Map<string, seam.ReelGalleryQueryRead>([
+      ['transport', { isError: true }],
+      ['server-error', { data: { ok: false, status: 500, message: 'Server error.' } }],
+      ['not-found', { data: { ok: false, status: 404, message: 'Photo not found.' } }],
+      ['confirmed', { data: { ok: true, data: publicA } }],
+      ['pending', undefined],
+    ]);
+    expect(
+      seam.reelGalleryRetryableIds({
+        selectedIds: ['transport', 'server-error', 'not-found', 'confirmed', 'pending'],
+        reads,
+      })
+    ).toEqual(['transport', 'server-error']);
+  });
+});

@@ -619,3 +619,168 @@ export function retainFramingRowId(
     ? framingRowId
     : null;
 }
+
+// --- #394 Gallery selection: metadata and eligibility by ID -------------
+// The picker loads only eligible pages, so a selected Gallery photo's
+// fresh DTO is verified independently by Task 1's by-ID read. Absence from
+// a loaded page (or a pending/failed read) is never proof of removal; only
+// a confirmed non-public photo or a confirmed 404 blocks a NEW pick.
+
+export type ReelGalleryQueryRead =
+  | {
+      data?: { ok: true; data: GalleryPhoto } | { ok: false; status: number; message: string };
+      isError?: boolean;
+    }
+  | undefined;
+
+export type ReelGalleryPhotoRead =
+  | { status: 'confirmed'; photo: GalleryPhoto }
+  | { status: 'missing' }
+  | { status: 'unconfirmed' };
+
+/** Every frame counts in the one-based numbering, including hidden saved
+ * Gallery slots and reel-only/upload rows (the picker shows positions only
+ * for Gallery IDs). */
+export function reelGalleryPositions(frames: readonly HomeReelSaveFrame[]): Map<string, number> {
+  const positions = new Map<string, number>();
+  frames.forEach((frame, index) => {
+    if (frame.source === 'gallery') {
+      positions.set(frame.galleryPhotoId, index + 1);
+    }
+  });
+  return positions;
+}
+
+/** Normalise one by-ID query result: a transport error or a non-404 API
+ * failure stays unconfirmed; only an OK DTO or a 404 is evidence. */
+export function reelGalleryPhotoRead(query: ReelGalleryQueryRead): ReelGalleryPhotoRead {
+  if (!query || query.isError) {
+    return { status: 'unconfirmed' };
+  }
+  const result = query.data;
+  if (!result) {
+    return { status: 'unconfirmed' };
+  }
+  if (result.ok) {
+    return { status: 'confirmed', photo: result.data };
+  }
+  if (result.status === 404) {
+    return { status: 'missing' };
+  }
+  return { status: 'unconfirmed' };
+}
+
+/** Newly picked Gallery IDs whose independent read confirmed removal
+ * (404) or non-publicness. Saved frames never block retaining their slot. */
+export function reelGalleryBlockerIds(input: {
+  draftGalleryIds: readonly string[];
+  savedGalleryIds: readonly string[];
+  reads: ReadonlyMap<string, ReelGalleryPhotoRead>;
+}): string[] {
+  const saved = new Set(input.savedGalleryIds);
+  const seen = new Set<string>();
+  const blockers: string[] = [];
+  for (const id of input.draftGalleryIds) {
+    if (seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    if (saved.has(id)) {
+      continue;
+    }
+    const read = input.reads.get(id);
+    if (!read) {
+      continue;
+    }
+    if (
+      read.status === 'missing' ||
+      (read.status === 'confirmed' && !isGalleryPhotoPublic(read.photo))
+    ) {
+      blockers.push(id);
+    }
+  }
+  return blockers;
+}
+
+/** Selected IDs whose read failed (transport or non-404 API error) and can
+ * be retried; a 404 is confirmed, pending/OK reads need no retry. */
+export function reelGalleryRetryableIds(input: {
+  selectedIds: readonly string[];
+  reads: ReadonlyMap<string, ReelGalleryQueryRead>;
+}): string[] {
+  const seen = new Set<string>();
+  const retryable: string[] = [];
+  for (const id of input.selectedIds) {
+    if (seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    const query = input.reads.get(id);
+    if (!query) {
+      continue;
+    }
+    if (query.isError || (query.data && !query.data.ok && query.data.status !== 404)) {
+      retryable.push(id);
+    }
+  }
+  return retryable;
+}
+
+export type ResolvedReelGallerySelection = {
+  /** Fresh confirmed DTO, else the retained picked DTO (null when a saved
+   * pick only has its saved-frame fallback). Missing picks keep their
+   * retained DTO so the selected image still renders. */
+  photo: GalleryPhoto | null;
+  isPublic: boolean;
+  /** Confirmed non-public or 404 on a NEW pick. */
+  blocked: boolean;
+  /** Synthetic photo metadata for firstEligibleReelPick/reelFramingMode;
+   * saved frames fall back to their saved isPublic bit. */
+  eligibility: Pick<GalleryPhoto, 'id' | 'isActive' | 'categoryId'> | null;
+};
+
+export function resolveReelGallerySelection(input: {
+  id: string;
+  read: ReelGalleryPhotoRead;
+  retained?: GalleryPhoto;
+  saved?: { isPublic: boolean };
+}): ResolvedReelGallerySelection {
+  const confirmed = input.read.status === 'confirmed' ? input.read.photo : null;
+  const missing = input.read.status === 'missing';
+  const isSaved = input.saved !== undefined;
+  const photo = confirmed ?? input.retained ?? null;
+
+  let isPublic: boolean;
+  if (confirmed) {
+    isPublic = isGalleryPhotoPublic(confirmed);
+  } else if (missing && !isSaved) {
+    isPublic = false;
+  } else if (input.retained) {
+    isPublic = isGalleryPhotoPublic(input.retained);
+  } else if (input.saved) {
+    isPublic = input.saved.isPublic;
+  } else {
+    isPublic = false;
+  }
+
+  const blocked = !isSaved && (missing || (confirmed !== null && !isGalleryPhotoPublic(confirmed)));
+
+  let eligibility: Pick<GalleryPhoto, 'id' | 'isActive' | 'categoryId'> | null;
+  if (confirmed) {
+    eligibility = confirmed;
+  } else if (missing && !isSaved) {
+    eligibility = { id: input.id, isActive: false, categoryId: null };
+  } else if (input.retained) {
+    eligibility = input.retained;
+  } else if (input.saved) {
+    eligibility = {
+      id: input.id,
+      isActive: input.saved.isPublic,
+      categoryId: input.saved.isPublic ? input.id : null,
+    };
+  } else {
+    eligibility = null;
+  }
+
+  return { photo, isPublic, blocked, eligibility };
+}
