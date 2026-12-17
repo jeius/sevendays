@@ -21,6 +21,7 @@ import { HERO_PHOTO, HERO_PHOTO_ALT } from './home-copy';
 import { HomeReelPlayback } from './home-reel-playback';
 import { inclusionPhrase } from './inclusions-list';
 import { PhotoViewer } from './photo-viewer';
+import { Placeholder } from './skeletons';
 
 // The production home composition (Darkroom × Atelier, #366): B's cinematic
 // viewfinder hero carrying the CMS-curated reel (#380 lead, #381 playback), the
@@ -40,6 +41,94 @@ export interface HomeCompositionProps {
   gallery: GalleryRead;
   testimonials: PublicTestimonial[];
   homeReel: HomeReel | null;
+}
+
+type HomeSlots = Record<
+  | 'background'
+  | 'heading'
+  | 'copy'
+  | 'actions'
+  | 'featured'
+  | 'gallery'
+  | 'services'
+  | 'testimonials',
+  React.ReactNode
+>;
+
+export function HomeFrame({
+  background,
+  heading,
+  copy,
+  actions,
+  featured,
+  gallery,
+  services,
+  testimonials,
+}: HomeSlots): React.JSX.Element {
+  const titleClass =
+    'font-serif text-balance text-5xl font-normal leading-[0.98] tracking-[-0.03em] text-white sm:text-6xl lg:text-7xl';
+  const copyClass =
+    'mt-5 max-w-[46ch] text-pretty text-base leading-relaxed text-white/90 md:text-lg';
+
+  return (
+    <div data-home-composition='darkroom-atelier'>
+      <section className='relative -mt-14 flex min-h-[82vh] items-end overflow-hidden bg-brand-ink pt-24 pb-14 md:pb-20'>
+        {background}
+        <div
+          aria-hidden='true'
+          className='pointer-events-none absolute inset-0 bg-gradient-to-r from-brand-ink/95 via-brand-ink/65 to-brand-ink/20'
+        />
+        <div
+          aria-hidden='true'
+          className='pointer-events-none absolute inset-0 bg-gradient-to-t from-brand-ink/85 via-transparent to-brand-ink/30'
+        />
+
+        {/* Optical viewfinder corner ticks (pure geometric framing) */}
+        <div
+          aria-hidden='true'
+          className='pointer-events-none absolute inset-x-6 top-20 bottom-8 mx-auto hidden max-w-6xl md:block'
+        >
+          <span className='absolute top-0 left-0 size-5 border-t border-l border-brand-300/45' />
+          <span className='absolute top-0 right-0 size-5 border-t border-r border-brand-300/45' />
+          <span className='absolute bottom-0 left-0 size-5 border-b border-l border-brand-300/45' />
+          <span className='absolute right-0 bottom-0 size-5 border-r border-b border-brand-300/45' />
+        </div>
+
+        <div className='relative mx-auto w-full max-w-6xl px-6'>
+          <div className='max-w-2xl'>
+            {heading === undefined ? (
+              <Placeholder className={cn(titleClass, 'h-[1lh] w-4/5 bg-white/15')} />
+            ) : (
+              <h1 className={titleClass}>{heading}</h1>
+            )}
+            {copy === undefined ? (
+              <Placeholder className={cn(copyClass, 'h-[2lh] bg-white/10')} />
+            ) : (
+              <p className={copyClass}>{copy}</p>
+            )}
+            <div className='mt-7 flex flex-wrap items-center gap-3'>{actions}</div>
+          </div>
+        </div>
+      </section>
+
+      {featured && (
+        <section data-strip='featured' className='mx-auto max-w-6xl px-6 py-24'>
+          <div className='grid gap-12 lg:grid-cols-12'>{featured}</div>
+        </section>
+      )}
+      <section data-strip='gallery' className='bg-brand-ink py-24 text-white'>
+        <div className='mx-auto max-w-6xl px-6'>{gallery}</div>
+      </section>
+      {services && (
+        <section data-strip='services' className='mx-auto max-w-6xl px-6 py-12'>
+          {services}
+        </section>
+      )}
+      <section data-strip='testimonials' className='bg-wash-b py-24'>
+        <div className='mx-auto max-w-6xl px-6'>{testimonials}</div>
+      </section>
+    </div>
+  );
 }
 
 export function HomeComposition({
@@ -155,61 +244,32 @@ export function HomeComposition({
   };
 
   return (
-    <div data-home-composition='darkroom-atelier'>
-      {/* 1. Hero: Full-Viewport Viewfinder with Rack-Focus Entrance */}
-      <section className='relative -mt-14 flex min-h-[82vh] items-end overflow-hidden bg-brand-ink pt-24 pb-14 md:pb-20'>
+    <HomeFrame
+      background={
         <HomeReelPlayback reel={resolvedReel} fallback={builtinLead} backgroundRef={heroBgRef} />
-        <div
-          aria-hidden='true'
-          className='pointer-events-none absolute inset-0 bg-gradient-to-r from-brand-ink/95 via-brand-ink/65 to-brand-ink/20'
-        />
-        <div
-          aria-hidden='true'
-          className='pointer-events-none absolute inset-0 bg-gradient-to-t from-brand-ink/85 via-transparent to-brand-ink/30'
-        />
-
-        {/* Optical viewfinder corner ticks (pure geometric framing) */}
-        <div
-          aria-hidden='true'
-          className='pointer-events-none absolute inset-x-6 top-20 bottom-8 mx-auto hidden max-w-6xl md:block'
-        >
-          <span className='absolute top-0 left-0 size-5 border-t border-l border-brand-300/45' />
-          <span className='absolute top-0 right-0 size-5 border-t border-r border-brand-300/45' />
-          <span className='absolute bottom-0 left-0 size-5 border-b border-l border-brand-300/45' />
-          <span className='absolute right-0 bottom-0 size-5 border-r border-b border-brand-300/45' />
-        </div>
-
-        <div className='relative mx-auto w-full max-w-6xl px-6'>
-          <div className='max-w-2xl'>
-            <h1 className='font-serif text-balance text-5xl font-normal leading-[0.98] tracking-[-0.03em] text-white sm:text-6xl lg:text-7xl'>
-              {settings.homeTitle}
-            </h1>
-            <p className='mt-5 max-w-[46ch] text-pretty text-base leading-relaxed text-white/90 md:text-lg'>
-              {settings.homeDescription}
-            </p>
-            <div className='mt-7 flex flex-wrap items-center gap-3'>
-              <Link
-                to='/book'
-                className='inline-flex h-11 items-center gap-2 rounded-lg bg-primary px-6 text-sm font-medium text-primary-foreground transition-colors hover:bg-brand-primary-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring'
-              >
-                <CalendarPlus className='size-4' aria-hidden='true' />
-                Book now
-              </Link>
-              <Link
-                to='/services'
-                className='inline-flex h-11 items-center rounded-lg border border-white/40 bg-brand-ink/40 px-6 text-sm font-medium text-white backdrop-blur-sm transition-colors hover:bg-white/15 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring'
-              >
-                Services
-              </Link>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 2. Featured Packages: Sticky Index Rail + Exhibition Plates */}
-      {selection.packages.length > 0 && (
-        <section data-strip='featured' className='mx-auto max-w-6xl px-6 py-24'>
-          <div className='grid gap-12 lg:grid-cols-12'>
+      }
+      heading={settings.homeTitle}
+      copy={settings.homeDescription}
+      actions={
+        <>
+          <Link
+            to='/book'
+            className='inline-flex h-11 items-center gap-2 rounded-lg bg-primary px-6 text-sm font-medium text-primary-foreground transition-colors hover:bg-brand-primary-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring'
+          >
+            <CalendarPlus className='size-4' aria-hidden='true' />
+            Book now
+          </Link>
+          <Link
+            to='/services'
+            className='inline-flex h-11 items-center rounded-lg border border-white/40 bg-brand-ink/40 px-6 text-sm font-medium text-white backdrop-blur-sm transition-colors hover:bg-white/15 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring'
+          >
+            Services
+          </Link>
+        </>
+      }
+      featured={
+        selection.packages.length > 0 && (
+          <>
             <div className='lg:sticky lg:top-24 lg:col-span-4 lg:self-start'>
               <h2 className='font-serif text-balance text-3xl font-normal tracking-[-0.025em] text-brand-ink sm:text-4xl dark:text-foreground'>
                 {featuredHeading}
@@ -319,13 +379,11 @@ export function HomeComposition({
                 );
               })}
             </div>
-          </div>
-        </section>
-      )}
-
-      {/* 3. The Work: Dark-Floor Exhibition Wall with Parallax Columns */}
-      <section data-strip='gallery' className='bg-brand-ink py-24 text-white'>
-        <div className='mx-auto max-w-6xl px-6'>
+          </>
+        )
+      }
+      gallery={
+        <>
           <div className='flex flex-wrap items-end justify-between gap-4'>
             <h2 className='font-serif text-balance text-3xl font-normal tracking-[-0.025em] text-white sm:text-4xl'>
               {settings.kickerGallery}
@@ -377,71 +435,69 @@ export function HomeComposition({
           )}
 
           <PhotoViewer slides={slides} index={viewerIndex} onClose={() => setViewerIndex(null)} />
-        </div>
-      </section>
+        </>
+      }
+      services={
+        services.length > 0 && (
+          <>
+            <div className='flex flex-wrap items-end justify-between gap-4'>
+              <h2 className='font-serif text-balance text-3xl font-normal tracking-[-0.015em] text-brand-ink sm:text-4xl dark:text-foreground'>
+                {settings.kickerServices}
+              </h2>
+              <Link
+                to='/services'
+                className='text-sm font-medium text-brand-700 underline underline-offset-4 hover:text-brand-800 dark:text-brand-300 dark:hover:text-brand-200'
+              >
+                View all services
+              </Link>
+            </div>
 
-      {/* 2. Services: Interactive Expanding Accordion Strip (elevated for instant clarity) */}
-      {services.length > 0 && (
-        <section data-strip='services' className='mx-auto max-w-6xl px-6 py-12'>
-          <div className='flex flex-wrap items-end justify-between gap-4'>
-            <h2 className='font-serif text-balance text-3xl font-normal tracking-[-0.015em] text-brand-ink sm:text-4xl dark:text-foreground'>
-              {settings.kickerServices}
-            </h2>
-            <Link
-              to='/services'
-              className='text-sm font-medium text-brand-700 underline underline-offset-4 hover:text-brand-800 dark:text-brand-300 dark:hover:text-brand-200'
-            >
-              View all services
-            </Link>
-          </div>
-
-          <div className='mt-8 flex flex-col gap-3 md:h-80 md:flex-row'>
-            {services.map((service) => {
-              const price = peso(service.priceCents);
-              return (
-                <Link
-                  key={service.id}
-                  to='/book'
-                  search={{ service: service.id }}
-                  aria-label={bookAriaLabel(service.name, service.priceCents)}
-                  className='group relative flex h-44 overflow-hidden rounded-2xl border border-line-soft bg-brand-ink transition-[flex-grow] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring md:h-full md:min-w-0 md:flex-1 md:hover:flex-[1.85] md:focus-visible:flex-[1.85] motion-reduce:transition-none'
-                >
-                  <img
-                    src={serviceImage(service)}
-                    alt=''
-                    aria-hidden='true'
-                    loading='lazy'
-                    className='absolute inset-0 size-full object-cover object-[50%_20%] transition-transform duration-500 group-hover:scale-105 motion-reduce:transition-none'
-                  />
-                  <div className='absolute inset-0 bg-brand-ink/35' aria-hidden='true' />
-                  <div
-                    className='absolute inset-0 bg-gradient-to-t from-brand-ink via-brand-ink/55 to-transparent'
-                    aria-hidden='true'
-                  />
-                  <div className='relative mt-auto flex w-full flex-col gap-3 p-5'>
-                    <div>
-                      <h3 className='font-sans text-2xl font-medium leading-tight text-white'>
-                        {service.name}
-                      </h3>
-                      {price && <p className='mt-1 font-mono text-xs text-brand-200'>{price}</p>}
+            <div className='mt-8 flex flex-col gap-3 md:h-80 md:flex-row'>
+              {services.map((service) => {
+                const price = peso(service.priceCents);
+                return (
+                  <Link
+                    key={service.id}
+                    to='/book'
+                    search={{ service: service.id }}
+                    aria-label={bookAriaLabel(service.name, service.priceCents)}
+                    className='group relative flex h-44 overflow-hidden rounded-2xl border border-line-soft bg-brand-ink transition-[flex-grow] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring md:h-full md:min-w-0 md:flex-1 md:hover:flex-[1.85] md:focus-visible:flex-[1.85] motion-reduce:transition-none'
+                  >
+                    <img
+                      src={serviceImage(service)}
+                      alt=''
+                      aria-hidden='true'
+                      loading='lazy'
+                      className='absolute inset-0 size-full object-cover object-[50%_20%] transition-transform duration-500 group-hover:scale-105 motion-reduce:transition-none'
+                    />
+                    <div className='absolute inset-0 bg-brand-ink/35' aria-hidden='true' />
+                    <div
+                      className='absolute inset-0 bg-gradient-to-t from-brand-ink via-brand-ink/55 to-transparent'
+                      aria-hidden='true'
+                    />
+                    <div className='relative mt-auto flex w-full flex-col gap-3 p-5'>
+                      <div>
+                        <h3 className='font-sans text-2xl font-medium leading-tight text-white'>
+                          {service.name}
+                        </h3>
+                        {price && <p className='mt-1 font-mono text-xs text-brand-200'>{price}</p>}
+                      </div>
+                      <div>
+                        <span className='inline-flex items-center gap-1.5 rounded-full border border-white/35 bg-brand-ink/70 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-sm transition-colors group-hover:border-primary group-hover:bg-primary'>
+                          <CalendarPlus className='size-3.5' aria-hidden='true' />
+                          Book
+                        </span>
+                      </div>
                     </div>
-                    <div>
-                      <span className='inline-flex items-center gap-1.5 rounded-full border border-white/35 bg-brand-ink/70 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-sm transition-colors group-hover:border-primary group-hover:bg-primary'>
-                        <CalendarPlus className='size-3.5' aria-hidden='true' />
-                        Book
-                      </span>
-                    </div>
-                  </div>
-                </Link>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* 5. Testimonials: Interactive Spotlight Selector */}
-      <section data-strip='testimonials' className='bg-wash-b py-24'>
-        <div className='mx-auto max-w-6xl px-6'>
+                  </Link>
+                );
+              })}
+            </div>
+          </>
+        )
+      }
+      testimonials={
+        <>
           <div className='flex flex-wrap items-end justify-between gap-4'>
             <h2 className='font-serif text-balance text-3xl font-normal tracking-[-0.025em] text-brand-ink sm:text-4xl dark:text-foreground'>
               {settings.kickerTestimonials}
@@ -499,8 +555,8 @@ export function HomeComposition({
               Client words are on their way! Check back soon.
             </p>
           )}
-        </div>
-      </section>
-    </div>
+        </>
+      }
+    />
   );
 }

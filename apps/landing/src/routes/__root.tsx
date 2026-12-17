@@ -102,9 +102,13 @@ function RootDocument({ children }: { children: React.ReactNode }) {
         >
           <PostHogProvider>
             <div className='flex min-h-screen flex-col'>
-              <AnnouncementBanner settings={resolved} />
-              <SiteHeader settings={resolved} />
-              <main className='flex-1'>{children}</main>
+              {/* Only while reserving, let the banner, responsive header and
+                  main fill a screen together, before the in-flow footer. */}
+              <div className='contents has-data-reserve:flex has-data-reserve:min-h-screen has-data-reserve:flex-col'>
+                <AnnouncementBanner settings={resolved} />
+                <SiteHeader settings={resolved} />
+                <main className='flex-1'>{children}</main>
+              </div>
               <SiteFooter settings={resolved} branches={branches ?? []} />
             </div>
             <TanStackDevtools

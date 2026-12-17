@@ -14,6 +14,7 @@
 // Usage:
 //   pnpm exec playwright install chromium   (once)
 //   node scripts/probe-home-reel.mjs --checkout <path> --port <port>
+//   Add --loading [home,services] for loading only (omit IDs for all routes).
 // The stub API port is derived (10000 + landing port) so it can never
 // collide with the real API on 8787.
 
@@ -24,11 +25,16 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium } from '@playwright/test';
+import { loadingCaseIds, loadingResponses, runLoadingChecks } from './probe-landing-loading.mjs';
 
 const args = process.argv.slice(2);
 const checkoutArg = args[args.indexOf('--checkout') + 1];
 const portArg = args[args.indexOf('--port') + 1];
-const usage = 'Usage: node scripts/probe-home-reel.mjs --checkout <path> --port <port>';
+const usage =
+  'Usage: node scripts/probe-home-reel.mjs --checkout <path> --port <port> [--loading [ids]]';
+const loading = args.includes('--loading');
+const list = args[args.indexOf('--loading') + 1];
+const cases = loading && list != null && !list.startsWith('--') ? list.split(',') : loadingCaseIds;
 if (
   args.indexOf('--checkout') === -1 ||
   !checkoutArg ||
@@ -122,7 +128,35 @@ const framedFrame = (n, title, framing, image = 'asymmetric.svg') => ({
 const scenario = { status: 200, body: { rotationEnabled: false, frames: [] } };
 let writeAttempts = 0;
 
-const stub = createServer((req, res) => {
+// Only the loading run gates reads. Resolve every waiter on a path together,
+// including any retries. A cache hit instead of a real GET is a test failure.
+const gates = new Map();
+let responses;
+const fixtures = {
+  select(id, outcome) {
+    responses = loadingResponses(id, outcome, EMPTY_SITE_SETTINGS, frame);
+  },
+  hold(path) {
+    if (gates.has(path)) throw new Error(`already holding ${path}`);
+    gates.set(path, { read: Promise.withResolvers(), released: Promise.withResolvers() });
+  },
+  async waitForRead(path) {
+    const gate = gates.get(path);
+    if (!gate) throw new Error(`not holding ${path}`);
+    const timer = setTimeout(() => gate.read.reject(new Error(`no held GET ${path}`)), 10_000);
+    try {
+      await gate.read.promise;
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+  release(path) {
+    gates.get(path)?.released.resolve();
+    gates.delete(path);
+  },
+};
+
+const stub = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', stubOrigin);
   const json = (status, body) => {
     res.writeHead(status, { 'content-type': 'application/json' });
@@ -132,6 +166,15 @@ const stub = createServer((req, res) => {
     writeAttempts += 1;
     json(405, { error: 'probe stub rejects writes' });
     return;
+  }
+  if (loading && responses?.has(url.pathname)) {
+    const { status = 200, body } = responses.get(url.pathname);
+    const gate = gates.get(url.pathname);
+    if (gate) {
+      gate.read.resolve();
+      await gate.released.promise;
+    }
+    return json(status, body);
   }
   switch (url.pathname) {
     case '/api/v1/site-settings':
@@ -181,6 +224,7 @@ let exitCode = 0;
 let teardownPromise = null;
 function teardown() {
   if (!teardownPromise) {
+    for (const path of gates.keys()) fixtures.release(path);
     teardownPromise = (async () => {
       const step = async (fn, timeoutMs) => {
         try {
@@ -803,6 +847,7 @@ async function runMotionCases(threeFrames, staticCases) {
 }
 
 try {
+  if (loading) fixtures.select(cases[0], 'long');
   await new Promise((resolveListen) => stub.listen(stubPort, '127.0.0.1', resolveListen));
   tmp = await mkdtemp(join(tmpdir(), 'probe-home-reel-'));
   const envFile = join(tmp, 'fixture.env');
@@ -854,7 +899,9 @@ try {
   while (Date.now() < deadline) {
     if (landing.exitCode !== null) break;
     try {
-      const res = await fetch(`${base}/`, { signal: AbortSignal.timeout(3000) });
+      const res = await fetch(loading ? `${base}/share-your-story` : `${base}/`, {
+        signal: AbortSignal.timeout(3000),
+      });
       if (res.status < 500) {
         up = true;
         break;
@@ -867,6 +914,10 @@ try {
   if (!up) {
     console.error(`landing dev server did not come up on ${base}\n${landingLog.slice(-3000)}`);
     process.exitCode = 1;
+  } else if (loading) {
+    browser = await chromium.launch();
+    await runLoadingChecks({ browser, base, cases, fixtures });
+    check('loading', true, `all selected routes: ${cases.join(', ')}`);
   } else {
     browser = await chromium.launch();
     const context = await browser.newContext();
@@ -1173,6 +1224,7 @@ try {
     await context.close();
   }
 } catch (err) {
+  if (loading) check('loading', false, err.message);
   console.error('probe error:', err);
   exitCode = 1;
 } finally {
@@ -1186,7 +1238,7 @@ console.log(
       checkout,
       port,
       stubPort,
-      cases: results.length,
+      ...(loading ? { loading: cases } : { cases: results.length }),
       failures: failures.map((f) => f.caseName),
       writeAttempts,
     },

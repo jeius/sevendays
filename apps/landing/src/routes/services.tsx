@@ -1,11 +1,11 @@
-import { SITE_SETTINGS_DEFAULTS } from '@sevendays/types';
+import { SITE_SETTINGS_DEFAULTS, type SiteSettings } from '@sevendays/types';
 import { buttonVariants } from '@sevendays/ui/components/button';
-import { useSuspenseQuery } from '@tanstack/react-query';
+import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { Reveal } from '../components/reveal';
 import { ServiceCard } from '../components/service-card';
-import { ServicesSkeleton } from '../components/skeletons';
+import { PendingRegion, Placeholder } from '../components/skeletons';
 import { bookableBranchNames } from '../lib/bookable-branches';
 import { pageMetaFor } from '../lib/page-head';
 import { branchQueries, siteSettingsQueries, studioServiceQueries } from '../lib/queries';
@@ -27,9 +27,22 @@ export const Route = createFileRoute('/services')({
     return { meta: pageMetaFor(settings.servicesTitle, settings.servicesDescription, settings) };
   },
   component: ServicesPage,
-  // The ruled skeleton grammar (#164 Round 5): client navigations only.
-  pendingComponent: ServicesSkeleton,
+  pendingComponent: ServicesPending,
 });
+
+function ServicesPending(): React.JSX.Element {
+  const { data: settings } = useQuery(siteSettingsQueries.all());
+  return (
+    <PendingRegion label='Services' reserve>
+      <ServicesFrame
+        intro={<ServicesIntro settings={settings} />}
+        grid={[1, 2, 3, 4, 5, 6].map((slot) => (
+          <Placeholder key={slot} className='min-h-72 rounded-xl' />
+        ))}
+      />
+    </PendingRegion>
+  );
+}
 
 function ServicesPage() {
   const { data: services } = useSuspenseQuery(studioServiceQueries.all());
@@ -37,25 +50,42 @@ function ServicesPage() {
   const { settings } = Route.useLoaderData();
 
   return (
+    <ServicesFrame
+      intro={<ServicesIntro settings={settings} />}
+      grid={services.map((s, i) => (
+        <Reveal key={s.id} delay={(i % 2) * 90}>
+          <ServiceCard service={s} branchNames={bookableBranchNames(s, branches)} />
+        </Reveal>
+      ))}
+    />
+  );
+}
+
+function ServicesIntro({ settings }: { settings: SiteSettings | undefined }) {
+  const titleClass = 'font-normal font-serif text-4xl text-brand-ink dark:text-foreground';
+  return (
+    <>
+      {settings ? (
+        <h1 className={titleClass}>{settings.servicesTitle}</h1>
+      ) : (
+        <Placeholder className={cn(titleClass, 'h-[1lh] w-48')} />
+      )}
+      {settings?.servicesDescription && (
+        <p className='mt-2 max-w-prose text-muted-foreground'>{settings.servicesDescription}</p>
+      )}
+    </>
+  );
+}
+
+export function ServicesFrame({
+  intro,
+  grid,
+}: Record<'intro' | 'grid', React.ReactNode>): React.JSX.Element {
+  return (
     <div>
       <section className='mx-auto max-w-5xl px-6 pt-12'>
-        <h1 className='font-normal font-serif text-4xl text-brand-ink dark:text-foreground'>
-          {settings.servicesTitle}
-        </h1>
-        {/* The ruled intro (#164 Round 3): the add-ons line is GONE, the
-            Services page carries Studio Services only (add-ons live inside
-            the booking flow, per the landing CONTEXT); the ruled draft is
-            the settings default. */}
-        {settings.servicesDescription && (
-          <p className='mt-2 max-w-prose text-muted-foreground'>{settings.servicesDescription}</p>
-        )}
-        <div className='mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2'>
-          {services.map((s, i) => (
-            <Reveal key={s.id} delay={(i % 2) * 90}>
-              <ServiceCard service={s} branchNames={bookableBranchNames(s, branches)} />
-            </Reveal>
-          ))}
-        </div>
+        {intro}
+        <div className='mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2'>{grid}</div>
       </section>
       {/* Closing call-or-visit strip (#60 ruling), the #97 emphasis-strip
           pattern, KEPT VERBATIM as landed (theme-aware pair included).
