@@ -373,8 +373,8 @@ const near = (actual, expected, tolerance = 1) => Math.abs(actual - expected) <=
 // #383: a framed hero must place the scaled image exactly where the shared
 // projection says, cover the whole visible box, and show the magenta marker
 // at its predicted pixel when it is not legitimately cropped away.
-async function checkFramed(page, caseName, framing, alignment) {
-  await settleHero(page);
+async function checkFramed(page, caseName, framing, alignment, holdScale = null) {
+  if (holdScale === null) await settleHero(page);
   const sectionBox = await heroSection(page).boundingBox();
   const imgBox = await heroImg(page).boundingBox();
   if (!sectionBox || !imgBox) {
@@ -383,12 +383,25 @@ async function checkFramed(page, caseName, framing, alignment) {
   }
   const box = { width: sectionBox.width, height: sectionBox.height };
   const expected = expectedPlacement(ASYMMETRIC, box, framing, alignment);
-  const expectedLeft = sectionBox.x + box.width / 2 - expected.size.width / 2 + expected.offset.x;
-  const expectedTop = sectionBox.y + box.height / 2 - expected.size.height / 2 + expected.offset.y;
+  // The hold scales the projected rectangle about the saved source point.
+  const width = expected.size.width * (holdScale ?? 1);
+  const height = expected.size.height * (holdScale ?? 1);
+  const expectedLeft =
+    sectionBox.x +
+    box.width / 2 -
+    expected.size.width / 2 +
+    expected.offset.x +
+    (expected.size.width - width) * framing.x;
+  const expectedTop =
+    sectionBox.y +
+    box.height / 2 -
+    expected.size.height / 2 +
+    expected.offset.y +
+    (expected.size.height - height) * framing.y;
   const dx = Math.abs(imgBox.x - expectedLeft);
   const dy = Math.abs(imgBox.y - expectedTop);
-  const dw = Math.abs(imgBox.width - expected.size.width);
-  const dh = Math.abs(imgBox.height - expected.size.height);
+  const dw = Math.abs(imgBox.width - width);
+  const dh = Math.abs(imgBox.height - height);
   const covered =
     imgBox.x <= sectionBox.x + 1 &&
     imgBox.y <= sectionBox.y + 1 &&
@@ -435,7 +448,8 @@ async function checkFramed(page, caseName, framing, alignment) {
     markerX <= clip.x + clip.width &&
     markerY >= clip.y &&
     markerY <= clip.y + clip.height;
-  let markerOk = true;
+  // Motion fixtures put the saved focus on the marker: it must remain visible.
+  let markerOk = holdScale === null;
   let pixelDetail = 'marker cropped away (skipped)';
   if (markerInClip) {
     const [[r, g, b]] = await samplePixels(page, clip, [[markerX - clip.x, markerY - clip.y]]);
@@ -486,6 +500,18 @@ async function checkUnframed(page, caseName, alignment) {
 const FRAMING_A = { x: 0.3, y: 0.3, zoom: 1.5 };
 const FRAMING_B = { x: 0.7, y: 0.7, zoom: 2 };
 
+// Pause freezes a possibly non-unit scale. Disable the hold just for the
+// original at-rest crop measurements, leaving the real-time advance intact.
+async function pauseAtCrop(page) {
+  await page.getByLabel('Pause studio reel').click();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.waitForFunction(() => {
+    const img = document.querySelector('[data-home-composition="darkroom-atelier"] section img');
+    const transform = getComputedStyle(img).transform;
+    return transform === 'none' || new DOMMatrixReadOnly(transform).a === 1;
+  });
+}
+
 async function runFramingCases(page, viewport) {
   const vp = `${viewport.width}x${viewport.height}`;
   await page.setViewportSize(viewport);
@@ -500,20 +526,23 @@ async function runFramingCases(page, viewport) {
     frames: [framedFrame(31, 'Framed A', FRAMING_A), framedFrame(32, 'Framed B', FRAMING_B)],
   };
   await gotoHome(page);
-  await page.getByLabel('Pause studio reel').click();
+  await pauseAtCrop(page);
   await checkFramed(page, `framing/${vp}/rotating-first`, FRAMING_A, { x: 0.5, y: 0.2 });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.getByLabel('Resume studio reel').click();
   await waitForCounter(page, '02 / 02', 9000);
-  await page.getByLabel('Pause studio reel').click();
+  await pauseAtCrop(page);
   await checkFramed(page, `framing/${vp}/rotating-advance`, FRAMING_B, { x: 0.5, y: 0.2 });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
 
   scenario.body = {
     rotationEnabled: true,
     frames: [framedFrame(32, 'Framed B', FRAMING_B), framedFrame(31, 'Framed A', FRAMING_A)],
   };
   await gotoHome(page);
-  await page.getByLabel('Pause studio reel').click();
+  await pauseAtCrop(page);
   await checkFramed(page, `framing/${vp}/reorder`, FRAMING_B, { x: 0.5, y: 0.2 });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
 
   scenario.body = { rotationEnabled: false, frames: [framedFrame(31, 'Unframed static')] };
   await gotoHome(page);
@@ -524,8 +553,9 @@ async function runFramingCases(page, viewport) {
     frames: [framedFrame(31, 'Unframed first'), framedFrame(32, 'Framed second', FRAMING_B)],
   };
   await gotoHome(page);
-  await page.getByLabel('Pause studio reel').click();
+  await pauseAtCrop(page);
   await checkUnframed(page, `framing/${vp}/reset-rotating`, { x: 0.5, y: 0.2 });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
 
   // Resize without reload: the ResizeObserver must re-measure the new box.
   const other = viewport.width === 390 ? { width: 1280, height: 720 } : { width: 390, height: 844 };
@@ -539,6 +569,237 @@ async function runFramingCases(page, viewport) {
   // Cached image load: the same URL again, complete before hydration.
   await gotoHome(page);
   await checkFramed(page, `framing/${vp}/cached-reload`, FRAMING_A, { x: 1, y: 0.5 });
+}
+
+// #400: measure the image's own transform, not the section bounds or the
+// wrapper's 420 ms dissolve. The virtual clock only advances between samples.
+async function sampleHold(page, ms = 0) {
+  if (ms) await page.clock.runFor(ms);
+  return heroImg(page).evaluate((img) => {
+    const style = getComputedStyle(img);
+    const matrix = new DOMMatrixReadOnly(style.transform === 'none' ? undefined : style.transform);
+    const [x, y] = style.transformOrigin.split(' ').map(parseFloat);
+    return {
+      scale: matrix.a,
+      counter: document.body.innerText.match(/\d\d \/ \d\d/)?.[0],
+      paused: !!document.querySelector('[aria-label="Resume studio reel"]'),
+      atRest: style.transform === 'none',
+      dissolve: getComputedStyle(img.parentElement).animationName,
+      legacyAnchor:
+        style.objectPosition === '50% 20%' &&
+        Math.abs(x - img.offsetWidth * 0.5) <= 1 &&
+        Math.abs(y - img.offsetHeight * 0.2) <= 1 &&
+        matrix.a === matrix.d &&
+        matrix.e === 0 &&
+        matrix.f === 0,
+    };
+  });
+}
+
+async function checkAlternation(page) {
+  await gotoHome(page);
+  for (const [i, counter] of ['01 / 03', '02 / 03', '03 / 03', '01 / 03'].entries()) {
+    const inward = i % 2 === 0;
+    const samples = [];
+    for (const ms of [0, 499, 751, 1250, 1250, 1249]) samples.push(await sampleHold(page, ms));
+    const scales = samples.map((s) => s.scale);
+    check(
+      `motion/hold-${i + 1}-${inward ? 'in' : 'out'}`,
+      samples.every((s) => s.counter === counter) &&
+        near(scales[0], inward ? 1 : 1.03, 0.001) &&
+        near(scales.at(-1), inward ? 1.03 : 1, 0.001) &&
+        scales.slice(1).every((s, j) => (inward ? s > scales[j] : s < scales[j])),
+      `${samples[0].counter} scales=${scales.join(' → ')} (0…4999 ms)`
+    );
+    if (i === 0) {
+      check(
+        'motion/legacy-anchor',
+        samples.every((s) => s.legacyAnchor && s.dissolve === 'plateDissolve'),
+        `image anchored at 50% 20%=${samples[2].legacyAnchor} wrapper=${samples[2].dissolve}`
+      );
+    }
+    await page.clock.runFor(1);
+  }
+}
+
+async function checkSelections(page) {
+  await gotoHome(page);
+  const late = await sampleHold(page, 4500);
+  await page.getByLabel('Show studio frame 3').click();
+  const jump = await sampleHold(page);
+  const truncated = await sampleHold(page, 499);
+  const cut = await sampleHold(page, 1);
+  check(
+    'motion/late-skip',
+    late.counter === '01 / 03' &&
+      jump.counter === '03 / 03' &&
+      near(jump.scale, 1.03, 0.001) &&
+      truncated.counter === jump.counter &&
+      truncated.scale < jump.scale &&
+      truncated.scale > 1.027 &&
+      cut.counter === '01 / 03' &&
+      near(cut.scale, 1, 0.001),
+    `4500 ms jump=${jump.scale} 4999 ms=${truncated.scale} 5000 ms=${cut.counter} @ ${cut.scale}`
+  );
+
+  for (const retarget of [false, true]) {
+    await gotoHome(page);
+    const moving = await sampleHold(page, 2100);
+    await page.getByLabel('Pause studio reel').click();
+    const frozen = await sampleHold(page);
+    await page.getByLabel('Show studio frame 1').click();
+    const held = await sampleHold(page, 6000);
+    check(
+      `motion/paused-same${retarget ? '-before-skip' : ''}`,
+      moving.scale > 1 &&
+        moving.scale < 1.03 &&
+        near(frozen.scale, moving.scale, 0.001) &&
+        held.paused &&
+        held.counter === '01 / 03' &&
+        held.scale === frozen.scale,
+      `2100 ms=${moving.scale} frozen=${frozen.scale} held=${held.counter} @ ${held.scale}`
+    );
+    if (retarget) await page.getByLabel('Show studio frame 3').click();
+    const start = await sampleHold(page);
+    const still = await sampleHold(page, 5500);
+    await page.getByLabel('Resume studio reel').click();
+    const resumed = await sampleHold(page);
+    const continued = await sampleHold(page, 1200);
+    const remaining = await sampleHold(page, 1700);
+    const end = await sampleHold(page, 2099);
+    const next = await sampleHold(page, 1);
+    check(
+      `motion/resume-${retarget ? 'after-skip' : 'same'}`,
+      start.counter === (retarget ? '03 / 03' : '01 / 03') &&
+        near(start.scale, retarget ? 1.03 : frozen.scale, 0.001) &&
+        still.paused &&
+        still.scale === start.scale &&
+        still.counter === start.counter &&
+        resumed.scale === still.scale &&
+        (retarget
+          ? continued.scale < resumed.scale &&
+            remaining.scale < continued.scale &&
+            remaining.scale > 1
+          : continued.scale > resumed.scale && near(remaining.scale, 1.03, 0.001)) &&
+        end.counter === start.counter &&
+        near(end.scale, retarget ? 1 : 1.03, 0.001) &&
+        next.counter === (retarget ? '01 / 03' : '02 / 03'),
+      `${start.counter} @ ${start.scale} held=${still.scale} resumed=${resumed.scale} → ${continued.scale} → ${remaining.scale} → ${end.scale} cut=${next.counter}`
+    );
+  }
+}
+
+async function checkLiveReduction(page) {
+  await gotoHome(page);
+  const moving = await sampleHold(page, 2100);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.waitForFunction(() => {
+    const img = document.querySelector('[data-home-composition="darkroom-atelier"] section img');
+    return getComputedStyle(img).transform === 'none';
+  });
+  const reduced = await sampleHold(page, 5500);
+  await page.getByLabel('Show studio frame 3').click();
+  const manual = await sampleHold(page, 5500);
+  await page.getByLabel('Pause studio reel').click();
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.waitForFunction(() => {
+    const img = document.querySelector('[data-home-composition="darkroom-atelier"] section img');
+    return getComputedStyle(img).transform !== 'none';
+  });
+  const restored = await sampleHold(page, 5500);
+  check(
+    'motion/live-reduction',
+    moving.scale > 1 &&
+      reduced.atRest &&
+      reduced.counter === '01 / 03' &&
+      manual.atRest &&
+      manual.counter === '03 / 03' &&
+      restored.paused &&
+      restored.counter === manual.counter &&
+      near(restored.scale, 1.03, 0.001),
+    `moving=${moving.scale} reduced=${reduced.scale} manual=${manual.counter} @ ${manual.scale} restored paused=${restored.paused} @ ${restored.scale}`
+  );
+}
+
+async function checkMovingFocus(page) {
+  // The magenta marker is the focus. Clamp it off the hero center on
+  // opposite axes at phone and desktop widths to catch center-based zoom.
+  const focus = FRAMING_A;
+  scenario.body = {
+    rotationEnabled: true,
+    frames: [framedFrame(31, 'Framed A', focus), framedFrame(32, 'Framed B', FRAMING_B)],
+  };
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoHome(page);
+  const alignment = { x: 0.5, y: 0.2 };
+  const first = await sampleHold(page, 1250);
+  await checkFramed(page, 'motion/focus-phone', focus, alignment, first.scale);
+  const second = await sampleHold(page, 3250);
+  await checkFramed(page, 'motion/focus-phone-closer', focus, alignment, second.scale);
+  const before = await heroImg(page).evaluate((img) => img.offsetWidth);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.waitForFunction(
+    (width) =>
+      document.querySelector('[data-home-composition="darkroom-atelier"] section img')
+        .offsetWidth !== width,
+    before
+  );
+  const resized = await sampleHold(page);
+  await checkFramed(page, 'motion/focus-desktop-resized', focus, alignment, resized.scale);
+  check(
+    'motion/framed-hold',
+    first.scale > 1 &&
+      second.scale > first.scale &&
+      second.scale === resized.scale &&
+      first.dissolve === 'plateDissolve',
+    `${first.scale} → ${second.scale} resized=${resized.scale} wrapper=${first.dissolve}`
+  );
+}
+
+async function runMotionCases(threeFrames, staticCases) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const now = Date.now();
+  await page.clock.install({ time: new Date(now - 60_000) });
+  await page.clock.pauseAt(new Date(now));
+  scenario.status = 200;
+  scenario.body = threeFrames;
+  await checkAlternation(page);
+  await checkSelections(page);
+  await checkLiveReduction(page);
+  await checkMovingFocus(page);
+
+  for (const c of [
+    ...staticCases,
+    {
+      name: 'failure/image',
+      body: { rotationEnabled: true, frames: [frame(1, 'Broken', 'broken.png'), frame(2, 'Two')] },
+      alt: BUILTIN_ALT,
+    },
+    { name: 'failure/read', status: 500, body: { error: 'fixture failure' }, alt: BUILTIN_ALT },
+  ]) {
+    scenario.status = c.status ?? 200;
+    scenario.body = c.body;
+    await gotoHome(page);
+    // Only the original rack-focus entrance is allowed on these stills.
+    await heroImg(page).evaluate((img) =>
+      Promise.all(
+        [img, img.parentElement]
+          .flatMap((node) => node.getAnimations())
+          .filter((a) => a.animationName === 'rackFocus')
+          .map((a) => a.finished)
+      )
+    );
+    const mid = await sampleHold(page, 2100);
+    const after = await sampleHold(page, 3500);
+    const alt = await heroImg(page).getAttribute('alt');
+    check(
+      `motion/${c.name}`,
+      alt === c.alt && mid.scale === 1 && after.scale === 1 && !mid.counter && !after.counter,
+      `alt="${alt}" at 2100 ms=${mid.scale} 5600 ms=${after.scale}`
+    );
+  }
+  await context.close();
 }
 
 try {
@@ -908,6 +1169,7 @@ try {
     );
     await delayedContext.close();
 
+    await runMotionCases(threeFrames, staticCases);
     await context.close();
   }
 } catch (err) {
