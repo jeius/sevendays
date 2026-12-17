@@ -18,7 +18,12 @@ const usePlaybackEffect = typeof window === 'undefined' ? useEffect : useLayoutE
 
 // Keep the frame clock off React's render path. React owns placement and
 // origin (including resize); the clock writes only the image's hold scale.
-function useHoldScale(imgRef: RefObject<HTMLImageElement | null>, hold: Hold, enabled: boolean) {
+function useHoldScale(
+  imgRef: RefObject<HTMLImageElement | null>,
+  imageId: string,
+  hold: Hold,
+  enabled: boolean
+) {
   const elapsed = useRef(hold.elapsedMs);
   // A preference switch stops painting but isn't a new hold.
   usePlaybackEffect(() => {
@@ -40,7 +45,7 @@ function useHoldScale(imgRef: RefObject<HTMLImageElement | null>, hold: Hold, en
       cancelAnimationFrame(frame);
       img.style.removeProperty('--reel-scale');
     };
-  }, [imgRef, hold, enabled]);
+  }, [imgRef, imageId, hold, enabled]);
 
   return elapsed;
 }
@@ -67,17 +72,42 @@ export function HomeReelPlayback({
   const frames = rotating?.frames ?? [];
   const frameCount = frames.length;
 
-  const [{ index: reelIndex, hold }, setPlayback] = useState<{ index: number; hold: Hold }>({
-    index: 0,
+  const [reelIndex, setReelIndex] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const safeReelIndex = Math.min(reelIndex, Math.max(0, frameCount - 1));
+  const active =
+    !failed && rotating
+      ? (frames[safeReelIndex] ?? frames[0] ?? fallback)
+      : !failed && reel.mode === 'static'
+        ? reel.lead
+        : fallback;
+  const isBuiltin = active.id === fallback.id && active.src === fallback.src;
+  const showControls = !failed && rotating !== null && frameCount > 1;
+
+  // A timer tick, a selection and a refreshed staff order all go through
+  // the same boundary: the keyed photo changed, not necessarily its index.
+  // Reconcile before commit so even a paused replacement paints its start.
+  const imageId = showControls ? active.id : null;
+  const [playback, setPlayback] = useState<{ imageId: string | null; hold: Hold }>({
+    imageId,
     hold: { direction: 'in', elapsedMs: 0, running: true },
   });
+  const { hold } = playback;
+  if (playback.imageId !== imageId) {
+    setPlayback({
+      imageId,
+      hold:
+        playback.imageId !== null && imageId !== null
+          ? advance(hold, playback.imageId, imageId)
+          : hold,
+    });
+  }
   const reelPaused = !hold.running;
-  const [failed, setFailed] = useState(false);
   // Do not start motion until the client's preference is known.
   const [reducedMotion, setReducedMotion] = useState(true);
   const zoom = canZoom(rotating !== null, frameCount, failed, reducedMotion);
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const elapsed = useHoldScale(imgRef, hold, zoom);
+  const elapsed = useHoldScale(imgRef, active.id, hold, zoom);
 
   useEffect(() => {
     const query = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -89,12 +119,7 @@ export function HomeReelPlayback({
 
   const showFrame = useCallback(
     (selection?: number) => {
-      setPlayback((current) => {
-        const from = Math.min(current.index, frameCount - 1);
-        const index = selection ?? (from + 1) % frameCount;
-        const next = advance(current.hold, from, index);
-        return next === current.hold ? current : { index, hold: next };
-      });
+      setReelIndex((current) => selection ?? (Math.min(current, frameCount - 1) + 1) % frameCount);
     },
     [frameCount]
   );
@@ -115,16 +140,6 @@ export function HomeReelPlayback({
     const id = window.setInterval(() => showFrame(), 5000);
     return () => window.clearInterval(id);
   }, [showFrame, reelPaused, zoom]);
-
-  const safeReelIndex = Math.min(reelIndex, Math.max(0, frameCount - 1));
-  const active =
-    !failed && rotating
-      ? (frames[safeReelIndex] ?? frames[0] ?? fallback)
-      : !failed && reel.mode === 'static'
-        ? reel.lead
-        : fallback;
-  const isBuiltin = active.id === fallback.id && active.src === fallback.src;
-  const showControls = !failed && rotating !== null && frameCount > 1;
 
   // An SSR image whose 404 completes before hydration never fires
   // React's onError. On attach (and each active change), latch the same

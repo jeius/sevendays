@@ -46,9 +46,7 @@ function BranchesPending(): React.JSX.Element {
   return (
     <PendingRegion label='Branches' reserve>
       <BranchesFrame
-        intro={
-          <PageIntro title={settings?.branchesTitle} description={settings?.branchesDescription} />
-        }
+        intro={<PageIntro page='branches' settings={settings} />}
         cards={[1, 2, 3].map((slot) => (
           <div
             key={slot}
@@ -100,9 +98,7 @@ function BranchesPage() {
 
   return (
     <BranchesFrame
-      intro={
-        <PageIntro title={settings.branchesTitle} description={settings.branchesDescription} />
-      }
+      intro={<PageIntro page='branches' settings={settings} />}
       cards={branches.map((b, i) => (
         <Reveal key={b.id} delay={(i % 2) * 90}>
           <BranchCard branch={b} />

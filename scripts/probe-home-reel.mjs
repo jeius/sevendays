@@ -179,6 +179,9 @@ const stub = createServer(async (req, res) => {
   switch (url.pathname) {
     case '/api/v1/site-settings':
       return json(200, EMPTY_SITE_SETTINGS);
+    // The root also revalidates with Home. A missing branch fixture would
+    // leave its retries waiting on the paused motion clock.
+    case '/api/v1/branches':
     case '/api/v1/service-packages':
     case '/api/v1/studio-services':
     case '/api/v1/testimonials':
@@ -733,6 +736,54 @@ async function checkSelections(page) {
   }
 }
 
+async function checkRevalidation(page, threeFrames) {
+  const [one, two, three] = threeFrames.frames;
+  for (const [change, frames] of [
+    ['replacement', [frame(4, 'Frame Four'), two, three]],
+    ['reorder', [three, one, two]],
+  ]) {
+    for (const paused of [false, true]) {
+      scenario.body = threeFrames;
+      await gotoHome(page);
+      const moving = await sampleHold(page, 2100);
+      if (paused) await page.getByLabel('Pause studio reel').click();
+      const previous = await heroImg(page).elementHandle();
+      // Re-run the home loader in place. A reload would discard the hold,
+      // the interval and the user's pause choice along with the old image.
+      scenario.body = { rotationEnabled: true, frames };
+      await page.evaluate(() => window.__TSR_ROUTER__.invalidate());
+      await page.getByAltText(frames[0].title, { exact: true }).waitFor({ timeout: 8000 });
+      const start = await sampleHold(page);
+      const frozen = paused ? await sampleHold(page, 5500) : start;
+      if (paused) await page.getByLabel('Resume studio reel').click();
+      const continued = await sampleHold(page, 1200);
+      const detached = await previous.evaluate((img) => !img.isConnected);
+      await previous.dispose();
+      const end = await sampleHold(page, paused ? 3799 : 1699);
+      const next = await sampleHold(page, 1);
+      check(
+        `motion/revalidate-${change}-${paused ? 'paused' : 'playing'}`,
+        detached &&
+          moving.scale > 1 &&
+          start.dissolve === 'plateDissolve' &&
+          start.paused === paused &&
+          near(start.scale, 1.03, 0.001) &&
+          frozen.scale === start.scale &&
+          frozen.paused === paused &&
+          !continued.paused &&
+          continued.scale < start.scale &&
+          end.scale < continued.scale &&
+          [start, frozen, continued, end].every((s) => s.counter === '01 / 03') &&
+          next.counter === '02 / 03' &&
+          near(next.scale, 1, 0.001) &&
+          (await heroImg(page).getAttribute('alt')) === frames[1].title,
+        `detached=${detached} ${moving.scale} → ${frames[0].title} @ ${start.scale} held=${frozen.scale} → ${continued.scale} → ${end.scale} cut=${next.counter} @ ${next.scale}`
+      );
+    }
+  }
+  scenario.body = threeFrames;
+}
+
 async function checkLiveReduction(page) {
   await gotoHome(page);
   const moving = await sampleHold(page, 2100);
@@ -810,6 +861,7 @@ async function runMotionCases(threeFrames, staticCases) {
   scenario.body = threeFrames;
   await checkAlternation(page);
   await checkSelections(page);
+  await checkRevalidation(page, threeFrames);
   await checkLiveReduction(page);
   await checkMovingFocus(page);
 

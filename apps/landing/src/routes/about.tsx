@@ -6,7 +6,7 @@ import { cn } from 'cn';
 import { PenLine } from 'lucide-react';
 import { useState } from 'react';
 import { MosaicPhotoGrid, MosaicWall } from '../components/mosaic-photo-grid';
-import { PageIntro, PendingRegion, Placeholder } from '../components/skeletons';
+import { CopyLines, PageIntro, PendingRegion, Placeholder } from '../components/skeletons';
 import { ABOUT_ANCHOR_IDS, ABOUT_ANCHOR_SCROLL_MARGIN } from '../lib/about-anchors';
 import { isEmptyJudgingParam } from '../lib/empty-override';
 import {
@@ -43,14 +43,19 @@ export const Route = createFileRoute('/about')({
   pendingComponent: AboutPending,
 });
 
-function AboutStory({ story }: { story: string | null }) {
-  const paragraphs = storyParagraphs(story);
+function AboutStory({ story }: { story: string | null | undefined }) {
+  const paragraphs = storyParagraphs(
+    story === undefined ? SITE_SETTINGS_DEFAULTS.aboutStory : story
+  );
   if (!paragraphs.length) return null;
   return (
     <div className='mt-4 max-w-prose space-y-3'>
       {paragraphs.map((paragraph, i) => {
         // CMS story paragraphs can repeat verbatim, but never reorder.
         const storyKey = `${i}-${paragraph}`;
+        if (story === undefined) {
+          return <CopyLines key={storyKey} measure={paragraph} className='leading-relaxed' />;
+        }
         return (
           <p key={storyKey} className='text-muted-foreground leading-relaxed'>
             {paragraph}
@@ -74,8 +79,8 @@ function AboutPending(): React.JSX.Element {
   return (
     <PendingRegion label='About' reserve>
       <AboutFrame
-        intro={<PageIntro title={settings?.aboutTitle} description={settings?.aboutDescription} />}
-        story={<AboutStory story={settings?.aboutStory ?? null} />}
+        intro={<PageIntro page='about' settings={settings} />}
+        story={<AboutStory story={settings?.aboutStory} />}
         portfolio={
           <>
             <div className='mt-4 border-transparent border-y py-1.5'>
@@ -118,7 +123,7 @@ function AboutPage() {
 
   return (
     <AboutFrame
-      intro={<PageIntro title={settings.aboutTitle} description={settings.aboutDescription} />}
+      intro={<PageIntro page='about' settings={settings} />}
       story={<AboutStory story={settings.aboutStory} />}
       portfolio={
         isEmpty || !hasPortfolioPhotos(gallery) ? (

@@ -4,7 +4,7 @@ export type Hold = {
   running: boolean;
 };
 
-export function advance(h: Hold, from: number, to: number): Hold {
+export function advance<T extends string | number>(h: Hold, from: T, to: T): Hold {
   if (from === to) return h;
   return {
     direction: h.direction === 'in' ? 'out' : 'in',

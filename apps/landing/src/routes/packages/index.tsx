@@ -45,9 +45,7 @@ function PackagesPending(): React.JSX.Element {
   return (
     <PendingRegion label='Packages' reserve>
       <PackagesFrame
-        intro={
-          <PageIntro title={settings?.packagesTitle} description={settings?.packagesDescription} />
-        }
+        intro={<PageIntro page='packages' settings={settings} />}
         plates={
           <PlateGrid>
             {[1, 2, 3, 4, 5, 6].map((slot) => (
@@ -96,9 +94,7 @@ function PackagesPage() {
 
   return (
     <PackagesFrame
-      intro={
-        <PageIntro title={settings.packagesTitle} description={settings.packagesDescription} />
-      }
+      intro={<PageIntro page='packages' settings={settings} />}
       plates={<CatalogPlates strip={packages} />}
     />
   );

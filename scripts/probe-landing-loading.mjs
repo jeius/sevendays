@@ -7,7 +7,7 @@ import { join } from 'node:path';
 
 const catalogLandmarks = {
   heading: 'h1, .text-4xl:has(> [data-slot="skeleton"])',
-  copy: 'h1 + p.max-w-prose',
+  copy: '.text-4xl + .max-w-prose',
   grid: '.grid',
   card: '.grid > :first-child',
   cover: '.grid [class*="aspect-"]',
@@ -42,10 +42,10 @@ const routes = {
     path: '/api/v1/studio-services',
     queryKey: ['studio-services'],
     link: { name: 'Find a branch', to: '/branches', result: 'Studio 1' },
-    outcomes: ['short', 'empty', 'failure'],
+    outcomes: ['short', 'empty', 'failure', 'missing-settings'],
     landmarks: {
-      heading: 'h1',
-      copy: 'h1 + p',
+      heading: catalogLandmarks.heading,
+      copy: catalogLandmarks.copy,
       grid: 'section:first-child > .grid',
       card: 'section:first-child > .grid > :first-child',
     },
@@ -91,8 +91,8 @@ const routes = {
     outcomes: ['short', 'empty', 'failure', 'testimonials-failure', 'missing-settings'],
     landmarks: {
       heading: catalogLandmarks.heading,
-      copy: 'h1 + p',
-      story: 'h1 + p + div',
+      copy: catalogLandmarks.copy,
+      story: '.text-4xl + .max-w-prose + div',
       portfolio: '#gallery h2',
       tabs: '#gallery h2 + div',
       grid: '#gallery .grid',
@@ -479,6 +479,11 @@ function measure({ landmarks, to }) {
       type.letterSpacing,
     ],
     description: surface.querySelector('h1 + p')?.innerText,
+    copyPlaceholders: ['copy', 'story'].filter((name) => {
+      const box = landmarks[name] && surface.querySelector(landmarks[name]);
+      const shape = '[data-slot="skeleton"][aria-hidden="true"]';
+      return box && !box.textContent && (box.matches(shape) || box.querySelector(shape));
+    }),
     story: [...surface.querySelectorAll('[data-about-anchors] h1 ~ div p')].map((p) => p.innerText),
     photos: surface.querySelectorAll('[data-portfolio-grid] img').length,
     quotes: surface.querySelectorAll('blockquote').length,
@@ -561,15 +566,7 @@ function differences({ pending, loaded, outcome, viewport }) {
 
 // Keep the raw coordinates AND deltas in evidence, even where the loaded
 // page changes its content-dependent position by design.
-function positionException({ id, outcome, viewport }, key) {
-  if (!key.endsWith('.y')) return;
-  if (outcome === 'missing-settings' && key !== 'heading.y') {
-    return 'Optional copy unavailable until the loader falls back to defaults';
-  }
-  if (id === 'package-detail' && outcome === 'short') {
-    if (viewport.width >= 768 && key === 'heading.y') return 'Unpriced, vertically centered panel';
-    if (viewport.width < 768 && key === 'sheet.y') return 'Mobile sheet follows unpriced panel';
-  }
+function positionException({ id, outcome }, key) {
   if (
     id === 'about' &&
     ['short', 'empty'].includes(outcome) &&
@@ -749,9 +746,11 @@ function checkPending(report) {
     assert.equal(pending.heading, id === 'book' ? bookQuestion : copy[`${id}Title`]);
     assert(pending.accessibleHeading, 'pending heading hidden from assistive technology');
   }
-  const noCopy =
-    unresolved || (outcome === 'short' && ['services', 'packages', 'branches'].includes(id));
-  assert.equal(pending.description, noCopy ? undefined : copy[`${id}Description`]);
+  const omittedCopy = outcome === 'short' && ['services', 'packages', 'branches'].includes(id);
+  assert.equal(
+    pending.description,
+    unresolved || omittedCopy ? undefined : copy[`${id}Description`]
+  );
   if (route.pendingText !== undefined) {
     assert.equal(trace.unverified, undefined, 'unverified booking content during pending');
     assert.equal(pending.text.replaceAll('\n', ''), route.pendingText);
@@ -799,9 +798,14 @@ function checkPending(report) {
     assert.match(pending.text, /Kind words/);
     assert.match(pending.text, /Shot with us recently/);
   }
-  const long =
+  const expectedLong =
     (reserve && ['long', 'reel-failure', 'missing-settings'].includes(outcome)) ||
     (id === 'book' && outcome === 'prefill' && viewport.width < 768);
+  // Even a sparse catalog can leave enough static content to fill the screen.
+  // Use the settled content, not the footer itself, to decide which traces to guard.
+  const measuredLong = reserve && loaded.contentBottom >= viewport.height;
+  const long = expectedLong || measuredLong;
+  report.footerGuard = expectedLong ? 'fixture' : measuredLong ? 'geometry' : null;
   assert(pending.footerVisible && pending.footerPosition === 'static');
   if (reserve) assert(pending.footer.top >= viewport.height);
   assert(
@@ -814,9 +818,20 @@ function checkPending(report) {
       assert(frame.top >= viewport.height, `footer intrusion: ${JSON.stringify(frame)}`);
   }
   if (long) assert(loaded.footer.top >= viewport.height);
+  for (const name of Object.keys(report.expectedDisplacements)) {
+    assert(Object.hasOwn(report.deltas, name), `missing displacement measurement: ${name}`);
+  }
+  for (const [name, delta] of Object.entries(report.deltas)) {
+    if (report.exceptions[name]) continue;
+    const expected = report.expectedDisplacements[name] ?? 0;
+    assert(Math.abs(delta - expected) <= 1, `${name} moved ${delta} CSS px; expected ${expected}`);
+  }
+  if (outcome === 'missing-settings') {
+    assert.deepEqual(pending.copyPlaceholders, id === 'about' ? ['copy', 'story'] : ['copy']);
+  }
   for (const name of Object.keys(route.landmarks)) {
-    if ((name === 'copy' && noCopy) || (name === 'story' && unresolved)) {
-      if (!unresolved) assert(!loaded.boxes.copy);
+    if (name === 'copy' && omittedCopy) {
+      assert(!loaded.boxes.copy);
       continue;
     }
     const before = pending.boxes[name];
@@ -840,10 +855,6 @@ function checkPending(report) {
   const emptyLine = outcome === 'empty' && ['packages', 'branches'].includes(id);
   if (!unresolved && !emptyLine) assert.equal(pending.description, loaded.description);
   if (id === 'home') assert.equal(pending.minHeight, loaded.minHeight);
-  for (const [name, delta] of Object.entries(report.deltas)) {
-    if (report.exceptions[name]) continue;
-    assert(Math.abs(delta) <= 1, `${name} moved ${delta} CSS px`);
-  }
 }
 
 async function visit(page, fixtures, report, prefix) {
@@ -913,11 +924,19 @@ async function visit(page, fixtures, report, prefix) {
   if (!fast) {
     report.deltas = differences(report);
     report.exceptions = {};
+    report.expectedDisplacements = {};
+    if (id === 'package-detail' && outcome === 'short') {
+      // #400 owner waiver: preserve the loaded panel's vertical centering.
+      // Without the 28px price and 4px gap, only these offsets are permitted.
+      report.displacementReason = 'Owner-approved unpriced package: no price row or gap';
+      report.expectedDisplacements =
+        report.viewport.width >= 768 ? { 'heading.y': 16 } : { 'sheet.y': -32 };
+    }
     const distances = [];
     for (const [name, delta] of Object.entries(report.deltas)) {
       const reason = positionException(report, name);
       if (reason) report.exceptions[name] = reason;
-      else distances.push(Math.abs(delta));
+      else distances.push(Math.abs(delta - (report.expectedDisplacements[name] ?? 0)));
     }
     report.worstDelta = distances.length ? Math.max(...distances) : null;
     report.minimumFooterTop = Math.min(...report.trace.frames.map((frame) => frame.top));
@@ -944,7 +963,7 @@ export async function runLoadingChecks({ browser, base, cases, fixtures }) {
   for (const id of cases) assert(Object.hasOwn(routes, id), `unknown loading case: ${id}`);
   const dir = await mkdtemp(join(tmpdir(), 'probe-landing-loading-'));
   console.log(`Loading evidence: ${dir}`);
-  const totals = { base: 0, outcomes: 0, navigation: 0 };
+  const totals = { base: 0, outcomes: 0, navigation: 0, geometryOnlyFooterGuards: 0 };
   const failures = [];
   async function run(ids, outcome, viewport, theme, motion) {
     // Hydrate the root with real branches even when the *next* read is
@@ -979,6 +998,7 @@ export async function runLoadingChecks({ browser, base, cases, fixtures }) {
                 ? 'base'
                 : 'outcomes';
           totals[group]++;
+          if (report.footerGuard === 'geometry') totals.geometryOnlyFooterGuards++;
           const elapsed = report.trace ? `${report.trace.elapsed.toFixed(0)}ms` : 'link followed';
           console.log(
             `PASS ${key}: ${report.held} ${elapsed}, Δ=${report.worstDelta ?? 'n/a'} footer=${report.minimumFooterTop ?? 'n/a'}`

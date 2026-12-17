@@ -1,11 +1,11 @@
-import { SITE_SETTINGS_DEFAULTS, type SiteSettings } from '@sevendays/types';
+import { SITE_SETTINGS_DEFAULTS } from '@sevendays/types';
 import { buttonVariants } from '@sevendays/ui/components/button';
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { Reveal } from '../components/reveal';
 import { ServiceCard } from '../components/service-card';
-import { PendingRegion, Placeholder } from '../components/skeletons';
+import { PageIntro, PendingRegion, Placeholder } from '../components/skeletons';
 import { bookableBranchNames } from '../lib/bookable-branches';
 import { pageMetaFor } from '../lib/page-head';
 import { branchQueries, siteSettingsQueries, studioServiceQueries } from '../lib/queries';
@@ -35,7 +35,7 @@ function ServicesPending(): React.JSX.Element {
   return (
     <PendingRegion label='Services' reserve>
       <ServicesFrame
-        intro={<ServicesIntro settings={settings} />}
+        intro={<PageIntro page='services' settings={settings} />}
         grid={[1, 2, 3, 4, 5, 6].map((slot) => (
           <Placeholder key={slot} className='min-h-72 rounded-xl' />
         ))}
@@ -51,29 +51,13 @@ function ServicesPage() {
 
   return (
     <ServicesFrame
-      intro={<ServicesIntro settings={settings} />}
+      intro={<PageIntro page='services' settings={settings} />}
       grid={services.map((s, i) => (
         <Reveal key={s.id} delay={(i % 2) * 90}>
           <ServiceCard service={s} branchNames={bookableBranchNames(s, branches)} />
         </Reveal>
       ))}
     />
-  );
-}
-
-function ServicesIntro({ settings }: { settings: SiteSettings | undefined }) {
-  const titleClass = 'font-normal font-serif text-4xl text-brand-ink dark:text-foreground';
-  return (
-    <>
-      {settings ? (
-        <h1 className={titleClass}>{settings.servicesTitle}</h1>
-      ) : (
-        <Placeholder className={cn(titleClass, 'h-[1lh] w-48')} />
-      )}
-      {settings?.servicesDescription && (
-        <p className='mt-2 max-w-prose text-muted-foreground'>{settings.servicesDescription}</p>
-      )}
-    </>
   );
 }
 
