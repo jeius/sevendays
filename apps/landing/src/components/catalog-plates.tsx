@@ -12,6 +12,44 @@ import { peso } from '../lib/format';
 import { useTruncated } from '../lib/use-truncated';
 import { CoverPanel } from './cover-panel';
 import { Reveal } from './reveal';
+import { Placeholder } from './skeletons';
+
+export function PlateGrid({ children }: { children: React.ReactNode }): React.JSX.Element {
+  return <div className='grid gap-6 sm:grid-cols-2'>{children}</div>;
+}
+
+function PlateContents({
+  cover,
+  body,
+}: Record<'cover' | 'body', React.ReactNode>): React.JSX.Element {
+  return (
+    <>
+      <div className='relative aspect-[4/3] overflow-hidden'>{cover}</div>
+      <div className='relative p-5'>{body}</div>
+    </>
+  );
+}
+
+const descriptionClass = 'mt-1 min-h-10 w-full text-left text-muted-foreground text-sm leading-5';
+
+export function PendingPlate(): React.JSX.Element {
+  return (
+    <div className='overflow-hidden rounded-xl border border-line-soft bg-card shadow-sm'>
+      <PlateContents
+        cover={<Placeholder className='size-full rounded-none' />}
+        body={
+          <>
+            <Placeholder className='h-7 w-2/3 rounded-md' />
+            <div className={cn(descriptionClass, 'space-y-2 py-1')}>
+              <Placeholder className='h-3 w-full' />
+              <Placeholder className='h-3 w-4/5' />
+            </div>
+          </>
+        }
+      />
+    </div>
+  );
+}
 
 // The packages index, OWNER-RULED index A "the plates" (#164 Round 3, "I
 // love the index A"; the losing ledger variant stays on the prototype
@@ -30,13 +68,13 @@ import { Reveal } from './reveal';
 // an inner scrollview; the tap never navigates).
 export function CatalogPlates({ strip }: { strip: ServicePackageRead[] }) {
   return (
-    <div className='grid gap-6 sm:grid-cols-2'>
+    <PlateGrid>
       {strip.map((pkg, i) => (
         <Reveal key={pkg.id} delay={(i % 2) * 90}>
           <CatalogPlate pkg={pkg} />
         </Reveal>
       ))}
-    </div>
+    </PlateGrid>
   );
 }
 
@@ -59,7 +97,7 @@ function CatalogPlate({ pkg }: { pkg: ServicePackageRead }) {
         }
       }}
       className={cn(
-        'mt-1 min-h-10 w-full text-left text-muted-foreground text-sm leading-5',
+        descriptionClass,
         expanded ? '' : 'line-clamp-2',
         truncated
           ? 'pointer-coarse:cursor-pointer pointer-fine:cursor-help'
@@ -76,34 +114,40 @@ function CatalogPlate({ pkg }: { pkg: ServicePackageRead }) {
       params={{ slug: pkg.slug }}
       className='group block overflow-hidden rounded-xl border border-line-soft bg-card shadow-sm transition-all duration-300 ease-out hover:-translate-y-1 hover:shadow-lg focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring motion-reduce:transition-none motion-reduce:hover:translate-y-0'
     >
-      <div className='relative aspect-[4/3] overflow-hidden'>
-        <CoverPanel
-          name={pkg.name}
-          coverImageUrl={pkg.coverImageUrl}
-          className='absolute inset-0 size-full rounded-none object-cover transition-transform duration-700 group-hover:scale-[1.02] motion-reduce:transition-none motion-reduce:group-hover:scale-100'
-        />
-      </div>
-      <div className='relative p-5'>
-        <div className='flex items-baseline justify-between gap-3'>
-          <h3 className='font-medium font-sans text-brand-ink text-xl dark:text-foreground'>
-            {pkg.name}
-          </h3>
-          {/* The unpriced law: nothing renders where the price would be. */}
-          {price && <p className='font-mono text-brand-700 text-sm dark:text-brand-300'>{price}</p>}
-        </div>
-        <TooltipProvider>
-          {truncated ? (
-            <Tooltip>
-              <TooltipTrigger render={description} />
-              <TooltipContent className='max-w-72 break-words'>
-                <p className='leading-5'>{pkg.description}</p>
-              </TooltipContent>
-            </Tooltip>
-          ) : (
-            description
-          )}
-        </TooltipProvider>
-      </div>
+      <PlateContents
+        cover={
+          <CoverPanel
+            name={pkg.name}
+            coverImageUrl={pkg.coverImageUrl}
+            className='absolute inset-0 size-full rounded-none object-cover transition-transform duration-700 group-hover:scale-[1.02] motion-reduce:transition-none motion-reduce:group-hover:scale-100'
+          />
+        }
+        body={
+          <>
+            <div className='flex items-baseline justify-between gap-3'>
+              <h3 className='font-medium font-sans text-brand-ink text-xl dark:text-foreground'>
+                {pkg.name}
+              </h3>
+              {/* The unpriced law: nothing renders where the price would be. */}
+              {price && (
+                <p className='font-mono text-brand-700 text-sm dark:text-brand-300'>{price}</p>
+              )}
+            </div>
+            <TooltipProvider>
+              {truncated ? (
+                <Tooltip>
+                  <TooltipTrigger render={description} />
+                  <TooltipContent className='max-w-72 break-words'>
+                    <p className='leading-5'>{pkg.description}</p>
+                  </TooltipContent>
+                </Tooltip>
+              ) : (
+                description
+              )}
+            </TooltipProvider>
+          </>
+        }
+      />
     </Link>
   );
 }

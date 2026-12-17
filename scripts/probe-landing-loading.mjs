@@ -5,6 +5,15 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+const catalogLandmarks = {
+  heading: 'h1, .text-4xl:has(> [data-slot="skeleton"])',
+  copy: 'h1 + p.max-w-prose',
+  grid: '.grid',
+  card: '.grid > :first-child',
+  cover: '.grid [class*="aspect-"]',
+  body: '.grid [class*="aspect-"] + div',
+};
+
 const routes = {
   home: {
     label: 'Home',
@@ -24,6 +33,7 @@ const routes = {
     to: '/services',
     path: '/api/v1/studio-services',
     queryKey: ['studio-services'],
+    link: { name: 'Find a branch', to: '/branches', result: 'Studio 1' },
     outcomes: ['short', 'empty', 'failure'],
     landmarks: {
       heading: 'h1',
@@ -32,14 +42,93 @@ const routes = {
       card: 'section:first-child > .grid > :first-child',
     },
   },
+  packages: {
+    label: 'Packages',
+    to: '/packages',
+    path: '/api/v1/service-packages',
+    queryKey: ['service-packages'],
+    outcomes: ['short', 'empty', 'failure', 'missing-settings'],
+    landmarks: catalogLandmarks,
+  },
+  'package-detail': {
+    label: 'Package details',
+    to: '/packages/$slug',
+    link: { name: 'All packages', to: '/packages', result: 'Portrait package 1' },
+    outcomes: ['short', 'unknown', 'inactive', 'failure'],
+    landmarks: {
+      back: 'a[href="/packages"]',
+      split: 'a[href="/packages"] + .grid',
+      plate: '.grid > :first-child',
+      panel: '.grid > :nth-child(2)',
+      heading: 'h1, [data-slot="skeleton"].text-2xl',
+      sheet: 'h2',
+      groups: 'h2 + .grid',
+    },
+  },
+  branches: {
+    label: 'Branches',
+    to: '/branches',
+    path: '/api/v1/branches',
+    queryKey: ['branches'],
+    outcomes: ['short', 'empty', 'failure', 'missing-settings'],
+    landmarks: catalogLandmarks,
+  },
+  about: {
+    label: 'About',
+    to: '/about',
+    path: '/api/v1/gallery',
+    queryKey: ['gallery'],
+    alsoHold: { path: '/api/v1/testimonials', queryKey: ['testimonials'] },
+    link: { name: 'Share your story', to: '/share-your-story', result: 'Your experience' },
+    outcomes: ['short', 'empty', 'failure', 'testimonials-failure', 'missing-settings'],
+    landmarks: {
+      heading: catalogLandmarks.heading,
+      copy: 'h1 + p',
+      story: 'h1 + p + div',
+      portfolio: '#gallery h2',
+      tabs: '#gallery h2 + div',
+      grid: '#gallery .grid',
+      tile: '#gallery .grid > :first-child',
+      testimonials: '#testimonials h2',
+      submission: '#testimonials > div:last-child',
+    },
+  },
 };
 export const loadingCaseIds = Object.keys(routes);
+
+function routeFor(id, outcome) {
+  const route = routes[id];
+  if (id !== 'package-detail') return route;
+  const slug = isMissing(outcome) ? `${outcome}-package` : 'portrait-package-1';
+  return {
+    ...route,
+    params: { slug },
+    pathname: `/packages/${slug}`,
+    path: `/api/v1/service-packages/${slug}`,
+    queryKey: ['service-packages', 'by-slug', slug],
+  };
+}
+
+function isMissing(outcome) {
+  return outcome === 'unknown' || outcome === 'inactive';
+}
+
+function isFailure(outcome) {
+  return outcome === 'failure' || outcome === 'testimonials-failure';
+}
 
 const copy = {
   homeTitle: 'Portraits in natural light.',
   homeDescription: 'From graduation photos to family portraits, plan a session at our studio.',
   servicesTitle: 'Studio services',
   servicesDescription: 'Find portraits, printing and framing at a studio near you.',
+  packagesTitle: 'Portrait packages',
+  packagesDescription: 'Browse our studio packages and see what each session includes.',
+  branchesTitle: 'Our studios',
+  branchesDescription: 'Call or visit one of our three branches.',
+  aboutTitle: 'About our studio',
+  aboutDescription: 'Meet the people behind the portraits.',
+  aboutStory: 'We began in a small studio.\nToday our team works in three cities.',
 };
 const dates = { createdAt: '2026-09-04T00:00:00.000Z', updatedAt: '2026-09-04T00:00:00.000Z' };
 const widths = [
@@ -52,7 +141,8 @@ const widths = [
 // selected data deterministic even when several loaders race the held GET.
 export function loadingResponses(id, outcome, emptySettings, frame) {
   const rows = (count, row) => Array.from({ length: count }, (_, i) => row(i + 1));
-  const branches = rows(3, (i) => ({
+  const count = outcome === 'empty' ? 0 : outcome === 'minimal' || outcome === 'short' ? 1 : 6;
+  const branches = rows(id === 'branches' ? Math.min(count, 3) : 3, (i) => ({
     ...dates,
     id: frame(10 + i).id,
     name: `Studio ${i}`,
@@ -63,9 +153,8 @@ export function loadingResponses(id, outcome, emptySettings, frame) {
     longitude: null,
     googleMapsUrl: null,
     appleMapsUrl: null,
-    coverImageUrl: frame(i).photoUrl,
+    coverImageUrl: outcome === 'short' ? null : frame(i).photoUrl,
   }));
-  const count = outcome === 'empty' ? 0 : outcome === 'minimal' || outcome === 'short' ? 1 : 6;
   const packages = rows(count, (i) => ({
     ...dates,
     id: frame(20 + i).id,
@@ -76,7 +165,7 @@ export function loadingResponses(id, outcome, emptySettings, frame) {
     durationMinutes: 30,
     isActive: true,
     isFeatured: i <= 3,
-    coverImageUrl: frame(i).photoUrl,
+    coverImageUrl: outcome === 'short' ? null : frame(i).photoUrl,
     inclusions: [],
     frames: [],
   }));
@@ -103,7 +192,9 @@ export function loadingResponses(id, outcome, emptySettings, frame) {
     quote: 'The photos came out better than we hoped.',
   }));
   const settings = { ...emptySettings, ...copy };
-  if (outcome === 'short') settings.servicesDescription = '';
+  if (outcome === 'short' && ['services', 'packages', 'branches'].includes(id)) {
+    settings[`${id}Description`] = '';
+  }
   const reel = {
     rotationEnabled: true,
     frames: [frame(1, 'Portrait one'), frame(2, 'Portrait two')],
@@ -117,13 +208,55 @@ export function loadingResponses(id, outcome, emptySettings, frame) {
     ['/api/v1/testimonials', { body: testimonials }],
     ['/api/v1/home-reel', { body: reel }],
   ]);
+  const route = routeFor(id, outcome);
+  if (id === 'package-detail') {
+    if (isMissing(outcome)) {
+      // Public API deliberately gives both slugs the same response.
+      responses.set(route.path, { status: 404, body: { error: 'Package not found.' } });
+    } else {
+      responses.set(route.path, { body: detailFixture(packages[0], outcome, frame) });
+    }
+  }
   const failure = { status: 500, body: { error: 'fixture failure' } };
-  if (outcome === 'failure') responses.set(routes[id].path, failure);
+  if (outcome === 'failure') responses.set(route.path, failure);
+  if (outcome === 'testimonials-failure') responses.set(route.alsoHold.path, failure);
+  if (outcome === 'missing-settings') responses.set('/api/v1/site-settings', failure);
   if (outcome === 'reel-failure') responses.set('/api/v1/home-reel', failure);
   return responses;
 }
 
-async function enter(page, base, theme) {
+function detailFixture(pkg, outcome, frame) {
+  if (outcome === 'short') return { ...pkg, priceCents: null };
+  const frameId = frame(60).id;
+  return {
+    ...pkg,
+    frames: [{ id: frameId, frameNumber: 1 }],
+    inclusions: Array.from({ length: 21 }, (_, index) => {
+      const kind = ['framed_picture', 'print', 'privilege'][index % 3];
+      return {
+        ...dates,
+        id: frame(70 + index).id,
+        kind,
+        quantity: kind === 'privilege' ? null : 1,
+        printSize:
+          kind === 'privilege' ? null : { id: frame(61).id, code: '8R', description: '8R' },
+        attires: [{ id: frame(62).id, name: 'Toga' }],
+        frameId: kind === 'framed_picture' ? frameId : null,
+        description: `Portrait ${index + 1}`,
+      };
+    }),
+  };
+}
+
+async function checkStoryForm(page) {
+  const form = page.locator('main form');
+  assert(await form.getByLabel('Your experience').isEditable());
+  assert(await form.getByLabel('Your name').isEditable());
+  assert(await form.getByRole('button', { name: 'Send my story' }).isDisabled());
+  assert.equal(await page.locator('main [aria-busy=true], main [data-slot=skeleton]').count(), 0);
+}
+
+async function enter(page, base, theme, outcome) {
   page.setDefaultTimeout(10_000);
   await page.addInitScript((value) => localStorage.setItem('theme', value), theme);
   await page.goto(`${base}/share-your-story`, { waitUntil: 'load', timeout: 30_000 });
@@ -136,21 +269,28 @@ async function enter(page, base, theme) {
       throw new Error('missing window.__TSR_ROUTER__ (router-core 1.172.0)');
     });
   // The root's useQuery observer attaches on mount, not during SSR.
-  await page.waitForFunction(() => {
+  await page.waitForFunction((missing) => {
     const router = window.__TSR_ROUTER__;
     const cache = router.options.context.queryClient.getQueryCache();
     const settings = cache.find({ queryKey: ['site-settings'], exact: true });
-    return router.state.status === 'idle' && settings?.getObserversCount() && settings.state.data;
-  });
+    return (
+      router.state.status === 'idle' &&
+      settings?.getObserversCount() &&
+      (missing ? !settings.state.data : !!settings.state.data)
+    );
+  }, outcome === 'missing-settings');
   await page.waitForFunction(() => document.fonts.status === 'loaded');
+  await checkStoryForm(page);
 }
 
 // Runs in Chromium. Record even the first pending paint, then every frame
 // (including any gap between trees) until the real destination has settled.
-function navigate({ to, params, search, queryKey }) {
+function navigate({ to, params, search, queryKey, alsoHold }) {
   const router = window.__TSR_ROUTER__;
   const client = router.options.context.queryClient;
-  if (client.getQueryState(queryKey)) client.removeQueries({ queryKey, exact: true });
+  for (const key of [queryKey, alsoHold?.queryKey]) {
+    if (key && client.getQueryState(key)) client.removeQueries({ queryKey: key, exact: true });
+  }
   const started = performance.now();
   const trace = { started, frames: [], done: false };
   window.loadingTrace = trace;
@@ -199,11 +339,23 @@ function measure(landmarks) {
     const { x, y, width, height } = el.getBoundingClientRect();
     boxes[name] = { x, y, width, height };
   }
-  const type = heading && getComputedStyle(heading);
+  const line = surface.querySelector(landmarks.heading);
+  const type = line && getComputedStyle(line);
+  const visible = (selector) =>
+    document.querySelector(selector)?.checkVisibility({
+      visibilityProperty: true,
+      opacityProperty: true,
+    });
   const interactive =
     'input, textarea, select, button, a, [role=button], [contenteditable], [tabindex]';
   return {
     boxes,
+    chrome:
+      visible('header a[href="/"]') &&
+      visible('footer nav a') &&
+      visible(
+        innerWidth >= 768 ? 'header [aria-label="Toggle theme"]' : 'header [aria-label="Menu"]'
+      ),
     pathname: location.pathname,
     theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light',
     motion: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'reduce' : 'no-preference',
@@ -229,6 +381,16 @@ function measure(landmarks) {
       type.letterSpacing,
     ],
     description: surface.querySelector('h1 + p')?.innerText,
+    story: [...surface.querySelectorAll('[data-about-anchors] h1 ~ div p')].map((p) => p.innerText),
+    photos: surface.querySelectorAll('[data-portfolio-grid] img').length,
+    quotes: surface.querySelectorAll('blockquote').length,
+    groups: surface.querySelectorAll('section h3').length,
+    plates: surface.querySelectorAll('a[href^="/packages/"]').length,
+    bodyPadding: boxes.body && getComputedStyle(surface.querySelector(landmarks.body)).padding,
+    gridColumns:
+      boxes.grid &&
+      getComputedStyle(surface.querySelector(landmarks.grid)).gridTemplateColumns.split(' ').length,
+    rowSize: boxes.grid && getComputedStyle(surface.querySelector(landmarks.grid)).gridAutoRows,
     minHeight: hero && parseFloat(getComputedStyle(hero).minHeight),
     image: hero?.querySelector('img')?.getAttribute('src'),
     actions: hero?.querySelector('h1 + p + div')?.childElementCount,
@@ -252,14 +414,19 @@ async function capture(page, route, file) {
   sample.namedRegion = await page
     .getByRole('region', { name: `Loading ${route.label}`, exact: true })
     .isVisible();
-  sample.accessibleHeading = await page
-    .locator('main')
-    .getByRole('heading', {
-      level: 1,
-      name: sample.heading,
-      exact: true,
-    })
-    .isVisible();
+  sample.accessibleHeading =
+    !!sample.heading &&
+    (await page
+      .locator('main')
+      .getByRole('heading', { level: 1, name: sample.heading, exact: true })
+      .isVisible());
+  if (route.link) {
+    const link = page.locator('main').getByRole('link', { name: route.link.name, exact: true });
+    sample.linkUsable =
+      (await link.isVisible()) &&
+      (await link.isEnabled()) &&
+      (await link.getAttribute('href')) === route.link.to;
+  }
   if (sample.branchLink) {
     const branch = page.locator('[data-strip="call-visit"]').getByRole('link', {
       name: 'Find a branch',
@@ -271,26 +438,54 @@ async function capture(page, route, file) {
   return sample;
 }
 
-function differences({ pending, loaded, outcome }) {
+function differences({ pending, loaded, outcome, viewport }) {
   const deltas = {};
-  // The global error page has no shared first-screen landmarks.
-  if (outcome === 'failure') return deltas;
+  // Global replacements have no shared first-screen landmarks.
+  if (isFailure(outcome) || isMissing(outcome)) return deltas;
   for (const [name, before] of Object.entries(pending.boxes)) {
     const after = loaded.boxes[name];
     if (!after) continue;
     for (const key of Object.keys(before)) {
-      // The list's length is unknown. Measure its start and the actual
-      // first card's height, not the bottom of an arbitrarily long grid.
-      if (name === 'grid' && key === 'height') continue;
+      // Only compare stable heights, not arbitrary list lengths.
+      if (key === 'height' && ['grid', 'groups'].includes(name)) continue;
+      if (
+        key === 'height' &&
+        viewport.width < 768 &&
+        outcome === 'short' &&
+        ['panel', 'split'].includes(name)
+      )
+        continue;
       deltas[`${name}.${key}`] = after[key] - before[key];
     }
   }
   return deltas;
 }
 
+// Keep the raw coordinates AND deltas in evidence, even where the loaded
+// page changes its content-dependent position by design.
+function positionException({ id, outcome, viewport }, key) {
+  if (!key.endsWith('.y')) return;
+  if (outcome === 'missing-settings' && key !== 'heading.y') {
+    return 'Optional copy unavailable until the loader falls back to defaults';
+  }
+  if (id === 'package-detail' && outcome === 'short') {
+    if (viewport.width >= 768 && key === 'heading.y') return 'Unpriced, vertically centered panel';
+    if (viewport.width < 768 && key === 'sheet.y') return 'Mobile sheet follows unpriced panel';
+  }
+  if (
+    id === 'about' &&
+    ['short', 'empty'].includes(outcome) &&
+    ['testimonials.y', 'submission.y'].includes(key)
+  ) {
+    return 'Fewer portfolio rows before this section';
+  }
+}
+
 function checkResult({ id, outcome, viewport, theme, motion, loaded, trace }) {
   assert.equal(trace.error, undefined);
-  assert.equal(loaded.pathname, routes[id].to);
+  const route = routeFor(id, outcome);
+  assert.equal(loaded.pathname, route.pathname ?? route.to);
+  assert(loaded.chrome, 'missing loaded chrome');
   assert.deepEqual(loaded.viewport, viewport);
   assert.equal(loaded.theme, theme);
   assert.equal(loaded.motion, motion);
@@ -305,12 +500,21 @@ function checkResult({ id, outcome, viewport, theme, motion, loaded, trace }) {
     Math.abs(loaded.footer.top - flowTop) <= 1,
     `footer outside flow: ${loaded.footer.top} vs ${flowTop}`
   );
-  if (outcome === 'failure') {
+  if (isFailure(outcome)) {
     assert.equal(loaded.heading, 'Something went wrong.');
     assert.match(loaded.text, /Try again/);
     return;
   }
-  assert.equal(loaded.heading, copy[`${id}Title`]);
+  if (isMissing(outcome)) {
+    assert.equal(loaded.heading, 'This page never developed.');
+    assert.match(loaded.text, /Back to home/);
+    assert.deepEqual(loaded.controls, ['/', '/branches']);
+    return;
+  }
+  const title = id === 'package-detail' ? 'Portrait package 1' : copy[`${id}Title`];
+  assert.equal(loaded.heading, outcome === 'missing-settings' ? route.label : title);
+  if (route.link) assert(loaded.linkUsable, `missing loaded ${route.link.name} link`);
+  const count = outcome === 'empty' ? 0 : outcome === 'short' ? 1 : 6;
   if (id === 'home') {
     assert.equal(loaded.packages, outcome === 'empty' ? 0 : outcome === 'minimal' ? 1 : 3);
     assert.equal(loaded.services, outcome === 'empty' ? 0 : outcome === 'minimal' ? 1 : 6);
@@ -329,6 +533,42 @@ function checkResult({ id, outcome, viewport, theme, motion, loaded, trace }) {
   } else if (id === 'services') {
     assert.equal(loaded.cards, outcome === 'empty' ? 0 : outcome === 'short' ? 1 : 6);
     assert(loaded.branchLinkUsable);
+  } else if (id === 'packages' || id === 'branches') {
+    const packages = id === 'packages';
+    assert.equal(packages ? loaded.plates : loaded.cards, packages ? count : Math.min(count, 3));
+    if (!count) {
+      assert.match(loaded.text, packages ? /No packages to show/ : /Our branches are being set up/);
+      assert.match(loaded.text, /Back to home/);
+      assert.deepEqual(loaded.controls, ['/']);
+    } else {
+      assert.match(loaded.text, packages ? /Portrait package 1/ : /Studio 1/);
+      if (count === 1) assert.match(loaded.text, /Cover photo coming soon/);
+      if (!packages) assert.doesNotMatch(loaded.text, /Open in Maps/);
+    }
+  } else if (id === 'package-detail') {
+    assert.match(loaded.text, /What's included/);
+    if (outcome === 'short') {
+      assert.match(loaded.text, /Cover photo coming soon/);
+      assert.doesNotMatch(loaded.text, /₱/);
+      assert.equal(loaded.groups, 0);
+      assert(!loaded.controls.includes('BUTTON'));
+    } else {
+      assert.equal(loaded.groups, 3);
+      assert.match(loaded.text, /₱/);
+      assert(loaded.controls.includes('BUTTON'));
+    }
+  } else if (id === 'about') {
+    assert.equal(loaded.photos, count);
+    assert.equal(loaded.quotes, count);
+    if (outcome !== 'missing-settings') assert.deepEqual(loaded.story, copy.aboutStory.split('\n'));
+    if (!count) {
+      assert.match(loaded.text, /Portfolio coming soon/);
+      assert.match(loaded.text, /What clients say is coming soon/);
+      assert.deepEqual(loaded.controls, ['/share-your-story']);
+    } else {
+      assert.match(loaded.text, /Graduation/);
+      assert.match(loaded.text, /The photos came out better/);
+    }
   }
 }
 
@@ -344,6 +584,7 @@ function checkPending(report) {
     `missing named busy region: Loading ${route.label}`
   );
   assert(pending.reserved);
+  assert(pending.chrome, 'missing pending chrome');
   assert.equal(pending.viewportMinimum, `${viewport.height}px`);
   assert.deepEqual(pending.viewport, viewport);
   assert.equal(pending.theme, theme);
@@ -351,10 +592,17 @@ function checkPending(report) {
   assert(pending.shapes && pending.decorative, 'missing or exposed decorative shapes');
   assert.deepEqual(pending.animations, ['none']);
   assert.deepEqual(pending.sweeps, [motion === 'reduce' ? 'none' : 'skeletonSweep']);
-  assert.deepEqual(pending.controls, id === 'services' ? ['/branches'] : []);
-  assert.equal(pending.heading, copy[`${id}Title`]);
-  assert(pending.accessibleHeading, 'pending heading hidden from assistive technology');
-  const noCopy = id === 'services' && outcome === 'short';
+  assert.deepEqual(pending.controls, route.link ? [route.link.to] : []);
+  if (route.link) assert(pending.linkUsable, `missing pending ${route.link.name} link`);
+  const unresolved = outcome === 'missing-settings' || id === 'package-detail';
+  if (unresolved) {
+    assert.equal(pending.heading, undefined, 'invented unresolved heading');
+  } else {
+    assert.equal(pending.heading, copy[`${id}Title`]);
+    assert(pending.accessibleHeading, 'pending heading hidden from assistive technology');
+  }
+  const noCopy =
+    unresolved || (outcome === 'short' && ['services', 'packages', 'branches'].includes(id));
   assert.equal(pending.description, noCopy ? undefined : copy[`${id}Description`]);
   if (id === 'home') {
     assert.equal(pending.image, undefined);
@@ -366,8 +614,35 @@ function checkPending(report) {
     assert.equal(pending.branchLink, '/branches');
     assert(pending.branchLinkUsable);
     assert(pending.boxes.card.height >= 288);
+  } else if (id === 'packages' || id === 'branches') {
+    const ratio = id === 'packages' ? 4 / 3 : 16 / 9;
+    assert.equal(pending.gridColumns, viewport.width < 640 ? 1 : 2);
+    assert.equal(pending.bodyPadding, id === 'packages' ? '20px' : '24px');
+    assert(Math.abs(pending.boxes.cover.width / ratio - pending.boxes.cover.height) <= 1);
+    assert.doesNotMatch(pending.text, /Open in Maps/);
+  } else if (id === 'package-detail') {
+    const { plate, panel } = pending.boxes;
+    assert(plate.height >= (viewport.width < 768 ? 256 : 416));
+    assert(
+      viewport.width < 768 ? panel.y >= plate.y + plate.height : panel.x >= plate.x + plate.width
+    );
+    assert.match(pending.text, /What's included/);
+    if (outcome === 'short' && viewport.width < 768) {
+      // These two heights are content-sized. Verify the only difference
+      // is the omitted price (28px) and its 4px flex gap.
+      for (const name of ['panel', 'split']) {
+        assert.equal(pending.boxes[name].height - loaded.boxes[name].height, 32);
+      }
+    }
+  } else if (id === 'about') {
+    if (!unresolved) assert.deepEqual(pending.story, copy.aboutStory.split('\n'));
+    assert.equal(pending.gridColumns, viewport.width < 768 ? 2 : 4);
+    assert.equal(pending.rowSize, viewport.width < 768 ? '144px' : '176px');
+    assert.match(pending.text, /Portfolio/);
+    assert.match(pending.text, /Kind words/);
+    assert.match(pending.text, /Shot with us recently/);
   }
-  const long = outcome === 'long' || outcome === 'reel-failure';
+  const long = ['long', 'reel-failure', 'missing-settings'].includes(outcome);
   assert(pending.footerVisible && pending.footer.top >= viewport.height);
   assert(
     trace.frames.some((frame) => !frame.pending),
@@ -380,28 +655,36 @@ function checkPending(report) {
   }
   if (long) assert(loaded.footer.top >= viewport.height);
   for (const name of Object.keys(route.landmarks)) {
-    if (name === 'copy' && noCopy) {
-      assert(!loaded.boxes.copy);
+    if ((name === 'copy' && noCopy) || (name === 'story' && unresolved)) {
+      if (!unresolved) assert(!loaded.boxes.copy);
       continue;
     }
     const before = pending.boxes[name];
     assert(before?.width && before.height, `missing pending ${name}`);
-    if (outcome === 'failure' || (name === 'card' && outcome === 'empty')) continue;
+    if (isFailure(outcome) || isMissing(outcome)) continue;
+    if (outcome === 'empty') {
+      if (['packages', 'branches'].includes(id) && name !== 'heading') continue;
+      if (id === 'about' && ['tabs', 'grid', 'tile'].includes(name)) continue;
+      if (name === 'card') continue;
+    }
+    if (name === 'groups' && outcome === 'short') continue;
     const after = loaded.boxes[name];
     assert(after?.width && (after.height || name === 'grid'), `missing loaded ${name}`);
   }
-  if (outcome === 'failure') return;
+  if (isFailure(outcome) || isMissing(outcome)) return;
   assert.deepEqual(pending.type, loaded.type);
-  assert.equal(pending.description, loaded.description);
+  const emptyLine = outcome === 'empty' && ['packages', 'branches'].includes(id);
+  if (!unresolved && !emptyLine) assert.equal(pending.description, loaded.description);
   if (id === 'home') assert.equal(pending.minHeight, loaded.minHeight);
   for (const [name, delta] of Object.entries(report.deltas)) {
+    if (report.exceptions[name]) continue;
     assert(Math.abs(delta) <= 1, `${name} moved ${delta} CSS px`);
   }
 }
 
 async function visit(page, fixtures, report, prefix) {
   const { id, outcome } = report;
-  const route = routes[id];
+  const route = routeFor(id, outcome);
   const fast = outcome === 'fast';
   if (fast) {
     // Time a fast data read, not compilation of a cold Vite chunk. This
@@ -412,11 +695,12 @@ async function visit(page, fixtures, report, prefix) {
       return true;
     }, route.to);
   }
-  fixtures.hold(route.path);
+  const paths = route.alsoHold ? [route.path, route.alsoHold.path] : [route.path];
   try {
+    for (const path of paths) fixtures.hold(path);
     await page.evaluate(navigate, route);
-    await fixtures.waitForRead(route.path);
-    report.held = route.path;
+    await Promise.all(paths.map((path) => fixtures.waitForRead(path)));
+    report.held = paths.join(',');
     if (!fast) {
       // Also accept the old unlabelled skeleton here: capture BOTH states
       // and verify routing/fixtures before checking pending semantics.
@@ -426,24 +710,29 @@ async function visit(page, fixtures, report, prefix) {
       });
       report.pending = await capture(page, route, `${prefix}-pending.png`);
       if (outcome === 'follow-link') {
-        // Exercise the actual link before releasing Services, without
+        // Exercise the actual link before releasing the reads, without
         // hovering a preload target or disturbing a geometry measurement.
-        const strip = page.locator('[data-strip="call-visit"]');
-        await strip.getByRole('link', { name: 'Find a branch' }).press('Enter');
-        await page.locator('main').getByText('Studio 1', { exact: true }).waitFor();
-        assert.equal(new URL(page.url()).pathname, '/branches');
+        const main = page.locator('main');
+        await main.getByRole('link', { name: route.link.name, exact: true }).press('Enter');
+        await main.getByText(route.link.result, { exact: true }).waitFor();
+        assert.equal(new URL(page.url()).pathname, route.link.to);
+        if (id === 'about') await checkStoryForm(page);
         await page.screenshot({ path: `${prefix}-loaded.png` });
         return;
       }
     }
   } finally {
-    fixtures.release(route.path);
+    for (const path of paths) fixtures.release(path);
   }
   await page.waitForFunction(
     () => window.loadingTrace.done && window.__TSR_ROUTER__.state.status === 'idle'
   );
   await page.locator('main h1').waitFor();
-  if (id === 'services' && outcome !== 'empty' && outcome !== 'failure') {
+  if (
+    ['services', 'packages', 'branches', 'about'].includes(id) &&
+    outcome !== 'empty' &&
+    !isFailure(outcome)
+  ) {
     // Reveal has an existing 16px entrance. Sample the actual settled
     // card, not an intermediate animation transform.
     await page.waitForFunction(() => {
@@ -458,7 +747,13 @@ async function visit(page, fixtures, report, prefix) {
   });
   if (!fast) {
     report.deltas = differences(report);
-    const distances = Object.values(report.deltas).map(Math.abs);
+    report.exceptions = {};
+    const distances = [];
+    for (const [name, delta] of Object.entries(report.deltas)) {
+      const reason = positionException(report, name);
+      if (reason) report.exceptions[name] = reason;
+      else distances.push(Math.abs(delta));
+    }
     report.worstDelta = distances.length ? Math.max(...distances) : null;
     report.minimumFooterTop = Math.min(...report.trace.frames.map((frame) => frame.top));
   }
@@ -468,6 +763,14 @@ async function visit(page, fixtures, report, prefix) {
     assert(report.trace.elapsed < 500, `fast navigation took ${report.trace.elapsed}ms`);
   } else {
     checkPending(report);
+    if (isMissing(outcome)) {
+      await page
+        .locator('main')
+        .getByRole('link', { name: 'Call or visit a branch' })
+        .press('Enter');
+      await page.locator('main').getByText('Studio 1', { exact: true }).waitFor();
+      assert.equal(new URL(page.url()).pathname, '/branches');
+    }
   }
 }
 
@@ -479,7 +782,10 @@ export async function runLoadingChecks({ browser, base, cases, fixtures }) {
   const totals = { base: 0, outcomes: 0, navigation: 0 };
   const failures = [];
   async function run(ids, outcome, viewport, theme, motion) {
-    fixtures.select(ids[0], outcome);
+    // Hydrate the root with real branches even when the *next* read is
+    // empty or broken. navigate removes precisely that primed query.
+    const primeBranches = ids[0] === 'branches' && ['empty', 'failure'].includes(outcome);
+    fixtures.select(ids[0], primeBranches ? 'long' : outcome);
     const context = await browser.newContext({
       viewport,
       colorScheme: theme,
@@ -487,7 +793,8 @@ export async function runLoadingChecks({ browser, base, cases, fixtures }) {
     });
     const page = await context.newPage();
     try {
-      await enter(page, base, theme);
+      await enter(page, base, theme, outcome);
+      if (primeBranches) fixtures.select(ids[0], outcome);
       for (const id of ids) {
         const key = [
           ids.length > 1 ? `between-${id}` : id,
@@ -534,8 +841,9 @@ export async function runLoadingChecks({ browser, base, cases, fixtures }) {
           // Home primes Services; the second held read proves exact eviction.
           await run(['home', 'services'], 'long', viewport, theme, motion);
         }
-        if (cases.includes('services'))
-          await run(['services'], 'follow-link', viewport, theme, motion);
+        for (const id of cases) {
+          if (routes[id].link) await run([id], 'follow-link', viewport, theme, motion);
+        }
         for (const id of cases) await run([id], 'fast', viewport, theme, motion);
         assert(!failures.length, `failed navigations: ${failures.join(', ')}`);
         for (const id of cases) {

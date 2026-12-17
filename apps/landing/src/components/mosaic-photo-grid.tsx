@@ -17,6 +17,14 @@ import { Reveal } from './reveal';
 // law); the figcaption stays OUTSIDE the button (phrasing-only content).
 const ROW_HEIGHTS = 'auto-rows-[9rem] md:auto-rows-[11rem]';
 
+export function MosaicWall({ children }: { children: React.ReactNode }): React.JSX.Element {
+  return (
+    <div className={cn('mt-8 grid grid-flow-dense grid-cols-2 gap-4 md:grid-cols-4', ROW_HEIGHTS)}>
+      {children}
+    </div>
+  );
+}
+
 export function MosaicPhotoGrid({
   photos,
   captions = false,
@@ -31,7 +39,7 @@ export function MosaicPhotoGrid({
   const slides = useMemo(() => photoSlides(photos, { captions }), [photos, captions]);
 
   return (
-    <div className={cn('mt-8 grid grid-flow-dense grid-cols-2 gap-4 md:grid-cols-4', ROW_HEIGHTS)}>
+    <MosaicWall>
       {photos.map((photo, i) => (
         <Reveal key={photo.id} delay={(i % 4) * 90} className={spanFor(i)}>
           <figure className='border-line-soft bg-card h-full overflow-hidden rounded-xl border shadow-sm'>
@@ -56,6 +64,6 @@ export function MosaicPhotoGrid({
         </Reveal>
       ))}
       <PhotoViewer slides={slides} index={viewerIndex} onClose={() => setViewerIndex(null)} />
-    </div>
+    </MosaicWall>
   );
 }
