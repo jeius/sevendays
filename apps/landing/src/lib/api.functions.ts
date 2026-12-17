@@ -118,13 +118,17 @@ export const submitTestimonial = createServerFn()
 /**
  * Confirmation read-back (ticket 08). Callers pass the start-fn payload
  * ({ data: id }); the api-client RPC shape ({ param: { id } }) is wrapped
- * here. Unknown ids reject with ApiClientError(404), the loader maps that
- * to the router's not-found via lib/api-404.ts.
+ * here. As with package details, map only API 404s before Start serializes
+ * the error and loses ApiClientError.status.
  */
 export const getAppointment = createServerFn()
   .validator((input: string) => input)
   .handler(async ({ data }) => {
     return startSpan({ name: 'GET /api/v1/appointments/:id' }, async () => {
-      return getApiClient().appointments.get({ param: { id: data } });
+      try {
+        return await getApiClient().appointments.get({ param: { id: data } });
+      } catch (error) {
+        throw toNotFoundError(error);
+      }
     });
   });

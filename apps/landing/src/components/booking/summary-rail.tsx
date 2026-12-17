@@ -1,13 +1,21 @@
 import type { BookingWizard } from '../../lib/booking';
 import { labeledPrice, peso, phDateTime } from '../../lib/format';
 
-export function SummaryRail({ wizard }: { wizard: BookingWizard }) {
+export function SummaryRailFrame({ children }: { children: React.ReactNode }): React.JSX.Element {
   return (
     <aside
       data-summary-rail
       className='md:sticky md:top-6 h-fit rounded-xl border border-brand-gray-cool bg-card p-4 shadow-sm'
     >
       <p className='text-foreground font-semibold text-sm'>Your booking</p>
+      {children}
+    </aside>
+  );
+}
+
+export function SummaryRail({ wizard }: { wizard: BookingWizard }) {
+  return (
+    <SummaryRailFrame>
       <dl className='mt-3 space-y-2 text-sm'>
         <div className='flex justify-between gap-3'>
           <dt className='text-muted-foreground'>Branch</dt>
@@ -38,6 +46,6 @@ export function SummaryRail({ wizard }: { wizard: BookingWizard }) {
           </div>
         )}
       </dl>
-    </aside>
+    </SummaryRailFrame>
   );
 }

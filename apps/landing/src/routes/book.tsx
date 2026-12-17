@@ -2,7 +2,7 @@ import { buttonVariants } from '@sevendays/ui/components/button';
 import { Input } from '@sevendays/ui/components/input';
 import { Label } from '@sevendays/ui/components/label';
 import { Textarea } from '@sevendays/ui/components/textarea';
-import { useSuspenseQuery } from '@tanstack/react-query';
+import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { useState } from 'react';
@@ -11,7 +11,8 @@ import { ChoiceCard } from '../components/booking/choice-card';
 import { HourChipGrid } from '../components/booking/hour-chip-grid';
 import { RejectionCard } from '../components/booking/rejection-card';
 import { StepProgress } from '../components/booking/step-progress';
-import { SummaryRail } from '../components/booking/summary-rail';
+import { SummaryRail, SummaryRailFrame } from '../components/booking/summary-rail';
+import { PendingRegion, Placeholder } from '../components/skeletons';
 import { WalkInBadge } from '../components/walk-in-badge';
 import { createAppointment } from '../lib/api.functions';
 import {
@@ -46,6 +47,7 @@ export const Route = createFileRoute('/book')({
     ]);
   },
   component: BookPage,
+  pendingComponent: BookPending,
 });
 
 const QUESTIONS = [
@@ -55,6 +57,82 @@ const QUESTIONS = [
   'When? (Philippine time)',
   'Last: your details',
 ];
+
+function BookFrame({
+  progress,
+  question,
+  rail,
+}: Record<'progress' | 'question' | 'rail', React.ReactNode>): React.JSX.Element {
+  return (
+    <div className='mx-auto max-w-5xl px-6 py-12'>
+      {/* Position frozen (M2): the bar sits above the rail grid, full
+          container width. */}
+      {progress}
+      {/* Layout frozen (M2): 1fr + 16rem rail. The step content moves onto
+          the white card (#92 atmosphere), which also puts every
+          destructive-bearing text (past hint, inline errors, rejection
+          card) on a card surface per the spec placement rule. */}
+      <div className='mt-6 grid gap-8 md:grid-cols-[1fr_16rem]'>
+        <div className='rounded-xl border border-brand-gray-cool bg-card p-6 shadow-sm'>
+          {question}
+        </div>
+        {rail}
+      </div>
+    </div>
+  );
+}
+
+function QuestionHeading({ step }: { step: number }): React.JSX.Element {
+  return <h2 className='text-foreground font-bold text-2xl'>{QUESTIONS[step - 1]}</h2>;
+}
+
+function BranchArea({ children }: { children: React.ReactNode }): React.JSX.Element {
+  return (
+    <section data-step='1' className='mt-5 grid gap-3 sm:grid-cols-2'>
+      {children}
+    </section>
+  );
+}
+
+function BookPending(): React.JSX.Element {
+  // The chrome already knows how many branches there are. Reserve only
+  // their line groups, without names, buttons or search-dependent filtering.
+  const { data: branches } = useQuery(branchQueries.all());
+  const slots = branches?.map((branch) => branch.id) ?? [1, 2, 3];
+  return (
+    <PendingRegion label='Book' reserve>
+      <BookFrame
+        progress={<StepProgress step={1} className='mt-6' />}
+        question={
+          <>
+            <QuestionHeading step={1} />
+            <BranchArea>
+              {slots.map((slot) => (
+                <div key={slot} className='flex h-[7.1875rem] flex-col justify-center gap-2 px-4'>
+                  <Placeholder className='h-5 w-1/3 rounded-md' />
+                  <Placeholder className='h-4 w-2/3 rounded-md' />
+                  <Placeholder className='h-4 w-1/2 rounded-md' />
+                </div>
+              ))}
+            </BranchArea>
+          </>
+        }
+        rail={
+          <SummaryRailFrame>
+            <div className='mt-3 space-y-2'>
+              <Placeholder className='h-5 w-3/4 rounded-md' />
+              <Placeholder className='h-5 w-2/3 rounded-md' />
+              <Placeholder className='h-5 rounded-md' />
+              <div className='border-t pt-2'>
+                <Placeholder className='h-5 w-1/2 rounded-md' />
+              </div>
+            </div>
+          </SummaryRailFrame>
+        }
+      />
+    </PendingRegion>
+  );
+}
 
 function BookPage() {
   const search = Route.useSearch();
@@ -102,16 +180,10 @@ function BookPage() {
   const contactErrors = contactFieldErrors(contactFields);
 
   return (
-    <div className='mx-auto max-w-5xl px-6 py-12'>
-      {/* Position frozen (M2): the bar sits above the rail grid, full
-          container width. */}
-      <StepProgress step={wizard.step} className='mt-6' />
-      {/* Layout frozen (M2): 1fr + 16rem rail. The step content moves onto
-          the white card (#92 atmosphere), which also puts every
-          destructive-bearing text (past hint, inline errors, rejection
-          card) on a card surface per the spec placement rule. */}
-      <div className='mt-6 grid gap-8 md:grid-cols-[1fr_16rem]'>
-        <div className='rounded-xl border border-brand-gray-cool bg-card p-6 shadow-sm'>
+    <BookFrame
+      progress={<StepProgress step={wizard.step} className='mt-6' />}
+      question={
+        <>
           {wizard.step > 1 && (
             <button
               type='button'
@@ -122,10 +194,10 @@ function BookPage() {
               ← Back
             </button>
           )}
-          <h2 className='text-foreground font-bold text-2xl'>{QUESTIONS[wizard.step - 1]}</h2>
+          <QuestionHeading step={wizard.step} />
 
           {wizard.step === 1 && (
-            <section data-step='1' className='mt-5 grid gap-3 sm:grid-cols-2'>
+            <BranchArea>
               {wizard.branchChoices.map((b) => (
                 <ChoiceCard
                   key={b.id}
@@ -142,7 +214,7 @@ function BookPage() {
                   </span>
                 </ChoiceCard>
               ))}
-            </section>
+            </BranchArea>
           )}
 
           {wizard.step === 2 && (
@@ -368,10 +440,9 @@ function BookPage() {
               </button>
             </section>
           )}
-        </div>
-
-        <SummaryRail wizard={wizard} />
-      </div>
-    </div>
+        </>
+      }
+      rail={<SummaryRail wizard={wizard} />}
+    />
   );
 }

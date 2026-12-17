@@ -1,6 +1,7 @@
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
-import { ConfirmationCard } from '../components/booking/confirmation-card';
+import { ConfirmationCard, ConfirmationFrame } from '../components/booking/confirmation-card';
+import { PendingRegion, Placeholder } from '../components/skeletons';
 import { toNotFoundError } from '../lib/api-404';
 import { branchNameFor, offeringNameFor } from '../lib/booking-read';
 import {
@@ -30,7 +31,36 @@ export const Route = createFileRoute('/booking/$id')({
     }
   },
   component: BookingConfirmation,
+  pendingComponent: BookingDetailsPending,
 });
+
+function BookingDetailsFrame({ children }: { children: React.ReactNode }): React.JSX.Element {
+  return <div className='mx-auto max-w-5xl px-6 py-12'>{children}</div>;
+}
+
+function BookingDetailsPending(): React.JSX.Element {
+  return (
+    <PendingRegion label='Booking details' reserve={false}>
+      <BookingDetailsFrame>
+        <ConfirmationFrame>
+          <Placeholder className='h-7 w-2/5 rounded-md' />
+          <div className='mt-4 space-y-2'>
+            <Placeholder className='h-10 rounded-md sm:h-5' />
+            <Placeholder className='h-5 w-2/3 rounded-md' />
+            <Placeholder className='h-5 w-4/5 rounded-md' />
+            <Placeholder className='h-5 w-3/4 rounded-md' />
+            <Placeholder className='h-5 rounded-md' />
+            <div className='border-t pt-2'>
+              <Placeholder className='h-5 w-1/2 rounded-md' />
+            </div>
+          </div>
+          <Placeholder className='mt-4 h-10 rounded-md sm:h-5' />
+          <Placeholder className='mt-1 h-5 w-3/4 rounded-md' />
+        </ConfirmationFrame>
+      </BookingDetailsFrame>
+    </PendingRegion>
+  );
+}
 
 function BookingConfirmation() {
   const record = Route.useLoaderData();
@@ -39,12 +69,12 @@ function BookingConfirmation() {
   const { data: services } = useSuspenseQuery(studioServiceQueries.all());
 
   return (
-    <div className='mx-auto max-w-5xl px-6 py-12'>
+    <BookingDetailsFrame>
       <ConfirmationCard
         record={record}
         branchName={branchNameFor(record, branches)}
         offeringName={offeringNameFor(record, { packages, services })}
       />
-    </div>
+    </BookingDetailsFrame>
   );
 }

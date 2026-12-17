@@ -14,6 +14,14 @@ const catalogLandmarks = {
   body: '.grid [class*="aspect-"] + div',
 };
 
+const bookQuestion = 'Where would you like to book?';
+const prefill = {
+  branch: '00000000-0000-4000-8000-000000000012',
+  service: '00000000-0000-4000-8000-000000000031',
+};
+const appointmentId = '99999999-9999-4999-8999-999999999999';
+const missingId = '88888888-8888-4888-8888-888888888888';
+
 const routes = {
   home: {
     label: 'Home',
@@ -93,11 +101,45 @@ const routes = {
       submission: '#testimonials > div:last-child',
     },
   },
+  book: {
+    label: 'Book',
+    to: '/book',
+    // Base UI Progress includes a visually hidden presentation span ("x").
+    pendingText: `x${bookQuestion}Your booking`,
+    path: '/api/v1/service-packages',
+    queryKey: ['service-packages'],
+    outcomes: ['prefill', 'short', 'empty', 'failure'],
+    landmarks: {
+      heading: 'h2',
+      progress: '[role=progressbar][aria-label="Booking step 1 of 5"]',
+      panel: '.grid > :has(> h2)',
+      branchArea: 'section[data-step="1"]',
+      rail: '[data-summary-rail]',
+    },
+  },
+  'booking-details': {
+    label: 'Booking details',
+    to: '/booking/$id',
+    pendingText: '',
+    outcomes: ['missing', 'failure'],
+    landmarks: { confirmation: '.max-w-lg.rounded-xl.border' },
+  },
 };
 export const loadingCaseIds = Object.keys(routes);
 
 function routeFor(id, outcome) {
   const route = routes[id];
+  if (id === 'book' && outcome === 'prefill') return { ...route, search: prefill };
+  if (id === 'booking-details') {
+    const uuid = isMissing(outcome) ? missingId : appointmentId;
+    return {
+      ...route,
+      params: { id: uuid },
+      pathname: `/booking/${uuid}`,
+      path: `/api/v1/appointments/${uuid}`,
+      queryKey: ['appointments', 'by-id', uuid],
+    };
+  }
   if (id !== 'package-detail') return route;
   const slug = isMissing(outcome) ? `${outcome}-package` : 'portrait-package-1';
   return {
@@ -110,7 +152,7 @@ function routeFor(id, outcome) {
 }
 
 function isMissing(outcome) {
-  return outcome === 'unknown' || outcome === 'inactive';
+  return outcome === 'unknown' || outcome === 'inactive' || outcome === 'missing';
 }
 
 function isFailure(outcome) {
@@ -137,12 +179,21 @@ const widths = [
   { width: 1440, height: 900 },
 ];
 
+function bookBranchCount(outcome) {
+  if (outcome === 'empty') return 0;
+  if (outcome === 'short') return 1;
+  // Exercise a scrolling two-column layout on desktop as well as phones.
+  return outcome === 'long' ? 9 : 3;
+}
+
 // Public read shapes from packages/api-client/test/mock-api.ts. Keep the
 // selected data deterministic even when several loaders race the held GET.
 export function loadingResponses(id, outcome, emptySettings, frame) {
   const rows = (count, row) => Array.from({ length: count }, (_, i) => row(i + 1));
   const count = outcome === 'empty' ? 0 : outcome === 'minimal' || outcome === 'short' ? 1 : 6;
-  const branches = rows(id === 'branches' ? Math.min(count, 3) : 3, (i) => ({
+  const branchCount =
+    id === 'book' ? bookBranchCount(outcome) : id === 'branches' ? Math.min(count, 3) : 3;
+  const branches = rows(branchCount, (i) => ({
     ...dates,
     id: frame(10 + i).id,
     name: `Studio ${i}`,
@@ -177,7 +228,7 @@ export function loadingResponses(id, outcome, emptySettings, frame) {
     priceCents: 50000,
     isActive: true,
     coverImageUrl: frame(i).photoUrl,
-    bookableBranchIds: [branches[0].id],
+    bookableBranchIds: outcome === 'prefill' ? branches.map((b) => b.id) : [branches[0].id],
     applicableAddonServiceIds: [],
   }));
   const categories = [{ id: frame(40).id, name: 'Graduation' }];
@@ -209,6 +260,31 @@ export function loadingResponses(id, outcome, emptySettings, frame) {
     ['/api/v1/home-reel', { body: reel }],
   ]);
   const route = routeFor(id, outcome);
+  if (id === 'book') responses.set('/api/v1/addon-services', { body: [] });
+  if (id === 'booking-details') {
+    const appointment = {
+      ...dates,
+      id: appointmentId,
+      branchId: branches[0].id,
+      servicePackageId: packages[0].id,
+      studioServiceId: null,
+      customerName: 'Ada Lovelace',
+      customerEmail: 'ada@example.com',
+      customerPhone: '+63 917 222 2222',
+      scheduledAt: '2026-12-25T01:30:00.000Z',
+      status: 'pending',
+      kind: 'scheduled',
+      bookedPriceCents: 220000,
+      notes: null,
+      addonServices: [{ addonServiceId: frame(70).id, name: 'Extra print', priceCents: 12000 }],
+    };
+    responses.set(
+      route.path,
+      isMissing(outcome)
+        ? { status: 404, body: { error: 'Appointment not found.' } }
+        : { body: appointment }
+    );
+  }
   if (id === 'package-detail') {
     if (isMissing(outcome)) {
       // Public API deliberately gives both slugs the same response.
@@ -256,13 +332,15 @@ async function checkStoryForm(page) {
   assert.equal(await page.locator('main [aria-busy=true], main [data-slot=skeleton]').count(), 0);
 }
 
-async function enter(page, base, theme, outcome) {
+async function enter(page, base, theme, outcome, id) {
   page.setDefaultTimeout(10_000);
   await page.addInitScript((value) => localStorage.setItem('theme', value), theme);
   await page.goto(`${base}/share-your-story`, { waitUntil: 'load', timeout: 30_000 });
   await page.locator('header').waitFor();
   await page.locator('main textarea').waitFor();
-  await page.locator('footer').getByText('Studio 1', { exact: true }).waitFor();
+  if (id !== 'book' || outcome !== 'empty') {
+    await page.locator('footer').getByText('Studio 1', { exact: true }).waitFor();
+  }
   await page
     .waitForFunction(() => window.__TSR_ROUTER__ != null)
     .catch(() => {
@@ -285,7 +363,7 @@ async function enter(page, base, theme, outcome) {
 
 // Runs in Chromium. Record even the first pending paint, then every frame
 // (including any gap between trees) until the real destination has settled.
-function navigate({ to, params, search, queryKey, alsoHold }) {
+function navigate({ to, params, search, queryKey, alsoHold, pendingText }) {
   const router = window.__TSR_ROUTER__;
   const client = router.options.context.queryClient;
   for (const key of [queryKey, alsoHold?.queryKey]) {
@@ -295,9 +373,18 @@ function navigate({ to, params, search, queryKey, alsoHold }) {
   const trace = { started, frames: [], done: false };
   window.loadingTrace = trace;
   const sample = () => {
-    const pending = !!document.querySelector(
-      'main [aria-busy="true"], main [data-slot="skeleton"]'
-    );
+    const region = document.querySelector('main [aria-busy="true"]');
+    const pending = !!region || !!document.querySelector('main [data-slot="skeleton"]');
+    // A transient selection or confirmation is still a leak, even when
+    // it disappears before the screenshot. Ignore the previous Suspense tree.
+    if (region && pendingText !== undefined) {
+      const unexpected = region.querySelector(
+        'button, a, input, textarea, select, [role=button], [aria-pressed], [aria-selected], [data-offering], [data-back], dl, svg, img, [role=status]'
+      );
+      if (region.textContent !== pendingText || unexpected) {
+        trace.unverified ??= { text: region.textContent, element: unexpected?.outerHTML };
+      }
+    }
     if (pending || trace.frames.length) {
       trace.frames.push({
         ms: performance.now() - started,
@@ -320,7 +407,7 @@ function navigate({ to, params, search, queryKey, alsoHold }) {
   );
 }
 
-function measure(landmarks) {
+function measure({ landmarks, to }) {
   const main = document.querySelector('main');
   const footer = document.querySelector('footer');
   const region = main.querySelector('[aria-busy="true"]');
@@ -328,7 +415,7 @@ function measure(landmarks) {
   // destination's landmarks, never that tree's zero-sized heading.
   const surface = region ?? main;
   const shapes = [...surface.querySelectorAll('[data-slot="skeleton"]')];
-  const heading = surface.querySelector('h1');
+  const heading = surface.querySelector(to === '/book' ? 'h1, h2' : 'h1');
   const strip = surface.querySelector('[data-strip="call-visit"]');
   const link = strip?.querySelector('a');
   const hero = surface.querySelector('[data-home-composition] > section:first-child');
@@ -339,7 +426,7 @@ function measure(landmarks) {
     const { x, y, width, height } = el.getBoundingClientRect();
     boxes[name] = { x, y, width, height };
   }
-  const line = surface.querySelector(landmarks.heading);
+  const line = landmarks.heading && surface.querySelector(landmarks.heading);
   const type = line && getComputedStyle(line);
   const visible = (selector) =>
     document.querySelector(selector)?.checkVisibility({
@@ -373,6 +460,17 @@ function measure(landmarks) {
       .filter((el) => surface.contains(el) || el.checkVisibility())
       .map((el) => el.getAttribute('href') ?? el.tagName),
     heading: heading?.innerText,
+    headingLevel: heading && Number(heading.tagName[1]),
+    book: to === '/book' && {
+      search: Object.fromEntries(new URLSearchParams(location.search)),
+      step: surface.querySelector(landmarks.progress)?.getAttribute('aria-valuenow'),
+      choices: [...surface.querySelectorAll('section[data-step="1"] button')].map((button) => ({
+        name: button.firstElementChild?.innerText,
+        pressed: button.getAttribute('aria-pressed'),
+        enabled: !button.disabled && button.checkVisibility(),
+      })),
+      summary: [...surface.querySelectorAll('[data-summary-rail] dd')].map((dd) => dd.innerText),
+    },
     type: type && [
       type.fontFamily,
       type.fontSize,
@@ -410,7 +508,7 @@ function measure(landmarks) {
 
 async function capture(page, route, file) {
   await page.waitForFunction(() => document.fonts.status === 'loaded');
-  const sample = await page.evaluate(measure, route.landmarks);
+  const sample = await page.evaluate(measure, route);
   sample.namedRegion = await page
     .getByRole('region', { name: `Loading ${route.label}`, exact: true })
     .isVisible();
@@ -418,7 +516,7 @@ async function capture(page, route, file) {
     !!sample.heading &&
     (await page
       .locator('main')
-      .getByRole('heading', { level: 1, name: sample.heading, exact: true })
+      .getByRole('heading', { level: sample.headingLevel, name: sample.heading, exact: true })
       .isVisible());
   if (route.link) {
     const link = page.locator('main').getByRole('link', { name: route.link.name, exact: true });
@@ -447,7 +545,7 @@ function differences({ pending, loaded, outcome, viewport }) {
     if (!after) continue;
     for (const key of Object.keys(before)) {
       // Only compare stable heights, not arbitrary list lengths.
-      if (key === 'height' && ['grid', 'groups'].includes(name)) continue;
+      if (key === 'height' && ['grid', 'groups', 'confirmation'].includes(name)) continue;
       if (
         key === 'height' &&
         viewport.width < 768 &&
@@ -494,12 +592,23 @@ function checkResult({ id, outcome, viewport, theme, motion, loaded, trace }) {
   assert.equal(loaded.reserved, false);
   assert.equal(loaded.footerPosition, 'static');
   assert(loaded.footerVisible && loaded.footer.height > 0);
-  assert(loaded.accessibleHeading, 'missing loaded heading');
+  // The verified card opens with a paragraph, not a page heading.
+  const verified = id === 'booking-details' && !isFailure(outcome) && !isMissing(outcome);
+  if (!verified) assert(loaded.accessibleHeading, 'missing loaded heading');
   const flowTop = Math.max(loaded.contentBottom, viewport.height - loaded.footer.height);
   assert(
     Math.abs(loaded.footer.top - flowTop) <= 1,
     `footer outside flow: ${loaded.footer.top} vs ${flowTop}`
   );
+  if (id === 'book' && isFailure(outcome)) {
+    assert(!loaded.boxes.rail && !loaded.boxes.branchArea);
+    assert.deepEqual(loaded.book.choices, []);
+    assert.deepEqual(loaded.book.summary, []);
+  }
+  if (id === 'booking-details' && !verified) {
+    assert(!loaded.boxes.confirmation);
+    assert.doesNotMatch(loaded.text, /confirmed|✓|Confirmation #|Ada|ada@|PHT|₱/);
+  }
   if (isFailure(outcome)) {
     assert.equal(loaded.heading, 'Something went wrong.');
     assert.match(loaded.text, /Try again/);
@@ -509,6 +618,43 @@ function checkResult({ id, outcome, viewport, theme, motion, loaded, trace }) {
     assert.equal(loaded.heading, 'This page never developed.');
     assert.match(loaded.text, /Back to home/);
     assert.deepEqual(loaded.controls, ['/', '/branches']);
+    return;
+  }
+  if (id === 'book') {
+    const filled = outcome === 'prefill';
+    assert.equal(loaded.heading, bookQuestion);
+    assert.equal(loaded.book.step, '20');
+    assert.deepEqual(loaded.book.search, route.search ?? {});
+    assert.deepEqual(
+      loaded.book.choices,
+      Array.from({ length: bookBranchCount(outcome) }, (_, i) => ({
+        name: `Studio ${i + 1}`,
+        pressed: String(filled && i === 1),
+        enabled: true,
+      }))
+    );
+    assert.deepEqual(
+      loaded.book.summary,
+      filled
+        ? ['Studio 2', 'Studio session 1', 'Not scheduled yet', '₱500.00']
+        : ['-', '-', 'Not scheduled yet', '₱0.00']
+    );
+    return;
+  }
+  if (verified) {
+    assert(loaded.boxes.confirmation);
+    for (const text of [
+      'Booking confirmed ✓',
+      appointmentId,
+      'Studio 1',
+      'Portrait package 1',
+      'Extra print · ₱120.00',
+      'Dec 25, 2026, 9:30 AM (PHT)',
+      '₱2,320.00',
+      'ada@example.com',
+    ]) {
+      assert(loaded.text.includes(text), `missing verified detail: ${text}`);
+    }
     return;
   }
   const title = id === 'package-detail' ? 'Portrait package 1' : copy[`${id}Title`];
@@ -583,9 +729,10 @@ function checkPending(report) {
     pending.namedRegion && pending.busy === `Loading ${route.label}`,
     `missing named busy region: Loading ${route.label}`
   );
-  assert(pending.reserved);
+  const reserve = id !== 'booking-details';
+  assert.equal(pending.reserved, reserve);
   assert(pending.chrome, 'missing pending chrome');
-  assert.equal(pending.viewportMinimum, `${viewport.height}px`);
+  if (reserve) assert.equal(pending.viewportMinimum, `${viewport.height}px`);
   assert.deepEqual(pending.viewport, viewport);
   assert.equal(pending.theme, theme);
   assert.equal(pending.motion, motion);
@@ -594,17 +741,27 @@ function checkPending(report) {
   assert.deepEqual(pending.sweeps, [motion === 'reduce' ? 'none' : 'skeletonSweep']);
   assert.deepEqual(pending.controls, route.link ? [route.link.to] : []);
   if (route.link) assert(pending.linkUsable, `missing pending ${route.link.name} link`);
-  const unresolved = outcome === 'missing-settings' || id === 'package-detail';
+  const unresolved =
+    outcome === 'missing-settings' || id === 'package-detail' || id === 'booking-details';
   if (unresolved) {
     assert.equal(pending.heading, undefined, 'invented unresolved heading');
   } else {
-    assert.equal(pending.heading, copy[`${id}Title`]);
+    assert.equal(pending.heading, id === 'book' ? bookQuestion : copy[`${id}Title`]);
     assert(pending.accessibleHeading, 'pending heading hidden from assistive technology');
   }
   const noCopy =
     unresolved || (outcome === 'short' && ['services', 'packages', 'branches'].includes(id));
   assert.equal(pending.description, noCopy ? undefined : copy[`${id}Description`]);
-  if (id === 'home') {
+  if (route.pendingText !== undefined) {
+    assert.equal(trace.unverified, undefined, 'unverified booking content during pending');
+    assert.equal(pending.text.replaceAll('\n', ''), route.pendingText);
+  }
+  if (id === 'book') {
+    assert.equal(pending.book.step, '20');
+    assert.deepEqual(pending.book.search, routeFor(id, outcome).search ?? {});
+    assert.deepEqual(pending.book.choices, []);
+    assert.deepEqual(pending.book.summary, []);
+  } else if (id === 'home') {
     assert.equal(pending.image, undefined);
     assert(pending.minHeight >= viewport.height * 0.82 - 0.01);
     assert.equal(pending.actions, 2);
@@ -642,15 +799,18 @@ function checkPending(report) {
     assert.match(pending.text, /Kind words/);
     assert.match(pending.text, /Shot with us recently/);
   }
-  const long = ['long', 'reel-failure', 'missing-settings'].includes(outcome);
-  assert(pending.footerVisible && pending.footer.top >= viewport.height);
+  const long =
+    (reserve && ['long', 'reel-failure', 'missing-settings'].includes(outcome)) ||
+    (id === 'book' && outcome === 'prefill' && viewport.width < 768);
+  assert(pending.footerVisible && pending.footerPosition === 'static');
+  if (reserve) assert(pending.footer.top >= viewport.height);
   assert(
     trace.frames.some((frame) => !frame.pending),
     'missing settled footer frames'
   );
   for (const frame of trace.frames) {
     assert(frame.top != null, 'footer missing during navigation');
-    if (frame.pending || long)
+    if ((reserve && frame.pending) || long)
       assert(frame.top >= viewport.height, `footer intrusion: ${JSON.stringify(frame)}`);
   }
   if (long) assert(loaded.footer.top >= viewport.height);
@@ -660,7 +820,8 @@ function checkPending(report) {
       continue;
     }
     const before = pending.boxes[name];
-    assert(before?.width && before.height, `missing pending ${name}`);
+    const emptyArea = name === 'branchArea' && outcome === 'empty';
+    assert(before?.width && (before.height || emptyArea), `missing pending ${name}`);
     if (isFailure(outcome) || isMissing(outcome)) continue;
     if (outcome === 'empty') {
       if (['packages', 'branches'].includes(id) && name !== 'heading') continue;
@@ -669,7 +830,10 @@ function checkPending(report) {
     }
     if (name === 'groups' && outcome === 'short') continue;
     const after = loaded.boxes[name];
-    assert(after?.width && (after.height || name === 'grid'), `missing loaded ${name}`);
+    assert(
+      after?.width && (after.height || name === 'grid' || emptyArea),
+      `missing loaded ${name}`
+    );
   }
   if (isFailure(outcome) || isMissing(outcome)) return;
   assert.deepEqual(pending.type, loaded.type);
@@ -727,7 +891,8 @@ async function visit(page, fixtures, report, prefix) {
   await page.waitForFunction(
     () => window.loadingTrace.done && window.__TSR_ROUTER__.state.status === 'idle'
   );
-  await page.locator('main h1').waitFor();
+  const result = id === 'book' ? 'h2' : route.landmarks.confirmation;
+  await page.locator(result ? `main h1:visible, main ${result}:visible` : 'main h1').waitFor();
   if (
     ['services', 'packages', 'branches', 'about'].includes(id) &&
     outcome !== 'empty' &&
@@ -793,7 +958,7 @@ export async function runLoadingChecks({ browser, base, cases, fixtures }) {
     });
     const page = await context.newPage();
     try {
-      await enter(page, base, theme, outcome);
+      await enter(page, base, theme, outcome, ids[0]);
       if (primeBranches) fixtures.select(ids[0], outcome);
       for (const id of ids) {
         const key = [
