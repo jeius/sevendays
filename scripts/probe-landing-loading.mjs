@@ -363,16 +363,22 @@ async function enter(page, base, theme, outcome, id) {
 
 // Runs in Chromium. Record even the first pending paint, then every frame
 // (including any gap between trees) until the real destination has settled.
-function navigate({ to, params, search, queryKey, alsoHold, pendingText }) {
+function navigate({ to, params, search, queryKey, alsoHold, pendingText, fast }) {
   const router = window.__TSR_ROUTER__;
   const client = router.options.context.queryClient;
   for (const key of [queryKey, alsoHold?.queryKey]) {
     if (key && client.getQueryState(key)) client.removeQueries({ queryKey: key, exact: true });
   }
+  // Drop the dev module waterfall from Chromium's finite resource buffer.
+  if (fast) performance.clearResourceTimings();
   const started = performance.now();
   const trace = { started, frames: [], done: false };
+  if (fast) trace.paints = [];
   window.loadingTrace = trace;
-  const sample = () => {
+  const sample = (timestamp) => {
+    if (fast && !trace.done && timestamp !== undefined) {
+      trace.paints.push(performance.now() - started);
+    }
     const region = document.querySelector('main [aria-busy="true"]');
     const pending = !!region || !!document.querySelector('main [data-slot="skeleton"]');
     // A transient selection or confirmation is still a leak, even when
@@ -404,6 +410,23 @@ function navigate({ to, params, search, queryKey, alsoHold, pendingText }) {
       trace.error = String(error);
       trace.done = true;
     }
+  );
+}
+
+function checkFast(trace, heldReads) {
+  assert.equal(trace.frames.length, 0, 'pending flash on fast navigation');
+  assert(trace.reads.length >= heldReads, 'missing browser timing for held server-function reads');
+  // Count opportunities to present the route, not wall time spent waiting
+  // on loopback/Vite or a descheduled browser. Check *all* gaps, including
+  // before the first read. Overlapping reads (five on Home) count only once.
+  trace.unblockedPaints = trace.paints.filter(
+    (ms) => !trace.reads.some(({ start, end }) => start <= ms && ms <= end)
+  );
+  // Allow dispatch and React commit, but not a minimum-duration wait:
+  // six frames in headless Chromium are ~100ms, vs 30 for a 500ms hold.
+  assert(
+    trace.unblockedPaints.length < 6,
+    `fast navigation waited ${trace.unblockedPaints.length} frames outside data reads (${trace.elapsed}ms total)`
   );
 }
 
@@ -873,7 +896,7 @@ async function visit(page, fixtures, report, prefix) {
   const paths = route.alsoHold ? [route.path, route.alsoHold.path] : [route.path];
   try {
     for (const path of paths) fixtures.hold(path);
-    await page.evaluate(navigate, route);
+    await page.evaluate(navigate, { ...route, fast });
     await Promise.all(paths.map((path) => fixtures.waitForRead(path)));
     report.held = paths.join(',');
     if (!fast) {
@@ -918,8 +941,23 @@ async function visit(page, fixtures, report, prefix) {
   }
   report.loaded = await capture(page, route, `${prefix}-loaded.png`);
   report.trace = await page.evaluate(() => {
-    cancelAnimationFrame(window.loadingTrace.raf);
-    return window.loadingTrace;
+    const trace = window.loadingTrace;
+    cancelAnimationFrame(trace.raf);
+    if (trace.paints) {
+      trace.reads = performance
+        .getEntriesByType('resource')
+        .filter(
+          (entry) =>
+            entry.name.startsWith(`${location.origin}/_serverFn/`) &&
+            entry.startTime >= trace.started &&
+            entry.startTime <= trace.started + trace.elapsed
+        )
+        .map((entry) => ({
+          start: entry.startTime - trace.started,
+          end: entry.responseEnd - trace.started,
+        }));
+    }
+    return trace;
   });
   if (!fast) {
     report.deltas = differences(report);
@@ -943,8 +981,7 @@ async function visit(page, fixtures, report, prefix) {
   }
   checkResult(report);
   if (fast) {
-    assert.equal(report.trace.frames.length, 0, 'pending flash on fast navigation');
-    assert(report.trace.elapsed < 500, `fast navigation took ${report.trace.elapsed}ms`);
+    checkFast(report.trace, paths.length);
   } else {
     checkPending(report);
     if (isMissing(outcome)) {
