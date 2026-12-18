@@ -2,8 +2,53 @@ import { projectCover } from '@sevendays/types';
 import { cn } from 'cn';
 import { Pause, Play } from 'lucide-react';
 import type { RefObject } from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { HomeReelHeroImage, ResolvedHomeReel } from '../lib/home-reel';
+import {
+  advance,
+  anchorLocal,
+  canZoom,
+  type Hold,
+  pause,
+  resume,
+  scaleFor,
+} from '../lib/home-reel-motion';
+
+const usePlaybackEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
+
+// Keep the frame clock off React's render path. React owns placement and
+// origin (including resize); the clock writes only the image's hold scale.
+function useHoldScale(
+  imgRef: RefObject<HTMLImageElement | null>,
+  imageId: string,
+  hold: Hold,
+  enabled: boolean
+) {
+  const elapsed = useRef(hold.elapsedMs);
+  // A preference switch stops painting but isn't a new hold.
+  usePlaybackEffect(() => {
+    elapsed.current = hold.elapsedMs;
+  }, [hold]);
+
+  usePlaybackEffect(() => {
+    const img = imgRef.current;
+    if (!img || !enabled) return;
+    const start = performance.now() - elapsed.current;
+    let frame = 0;
+    const paint = () => {
+      if (hold.running) elapsed.current = performance.now() - start;
+      img.style.setProperty('--reel-scale', String(scaleFor(hold.direction, elapsed.current)));
+      if (hold.running && elapsed.current < 5000) frame = requestAnimationFrame(paint);
+    };
+    paint();
+    return () => {
+      cancelAnimationFrame(frame);
+      img.style.removeProperty('--reel-scale');
+    };
+  }, [imgRef, imageId, hold, enabled]);
+
+  return elapsed;
+}
 
 // The curated homepage reel playback (#381 slice 2, restoring #369's
 // shipped behavior): the rotating list is the API's eligible frames in
@@ -28,29 +73,7 @@ export function HomeReelPlayback({
   const frameCount = frames.length;
 
   const [reelIndex, setReelIndex] = useState(0);
-  const [reelPaused, setReelPaused] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [reducedMotion, setReducedMotion] = useState(false);
-
-  useEffect(() => {
-    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const update = () => setReducedMotion(query.matches);
-    update();
-    query.addEventListener('change', update);
-    return () => query.removeEventListener('change', update);
-  }, []);
-
-  // 5,000 ms wraparound. Segment selection jumps without resetting the
-  // interval (index is deliberately not a dependency); Pause clears it,
-  // Resume starts a fresh interval. Reduced motion never auto-advances.
-  useEffect(() => {
-    if (failed || frameCount <= 1 || reelPaused || reducedMotion) return;
-    const id = window.setInterval(() => {
-      setReelIndex((prev) => (prev + 1) % frameCount);
-    }, 5000);
-    return () => window.clearInterval(id);
-  }, [frameCount, reelPaused, reducedMotion, failed]);
-
   const safeReelIndex = Math.min(reelIndex, Math.max(0, frameCount - 1));
   const active =
     !failed && rotating
@@ -61,11 +84,67 @@ export function HomeReelPlayback({
   const isBuiltin = active.id === fallback.id && active.src === fallback.src;
   const showControls = !failed && rotating !== null && frameCount > 1;
 
+  // A timer tick, a selection and a refreshed staff order all go through
+  // the same boundary: the keyed photo changed, not necessarily its index.
+  // Reconcile before commit so even a paused replacement paints its start.
+  const imageId = showControls ? active.id : null;
+  const [playback, setPlayback] = useState<{ imageId: string | null; hold: Hold }>({
+    imageId,
+    hold: { direction: 'in', elapsedMs: 0, running: true },
+  });
+  const { hold } = playback;
+  if (playback.imageId !== imageId) {
+    setPlayback({
+      imageId,
+      hold:
+        playback.imageId !== null && imageId !== null
+          ? advance(hold, playback.imageId, imageId)
+          : hold,
+    });
+  }
+  const reelPaused = !hold.running;
+  // Do not start motion until the client's preference is known.
+  const [reducedMotion, setReducedMotion] = useState(true);
+  const zoom = canZoom(rotating !== null, frameCount, failed, reducedMotion);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const elapsed = useHoldScale(imgRef, active.id, hold, zoom);
+
+  useEffect(() => {
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const update = () => setReducedMotion(query.matches);
+    update();
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
+
+  const showFrame = useCallback(
+    (selection?: number) => {
+      setReelIndex((current) => selection ?? (Math.min(current, frameCount - 1) + 1) % frameCount);
+    },
+    [frameCount]
+  );
+
+  const togglePause = () => {
+    const elapsedMs = elapsed.current;
+    setPlayback((current) => ({
+      ...current,
+      hold: current.hold.running ? pause(current.hold, elapsedMs) : resume(current.hold),
+    }));
+  };
+
+  // 5,000 ms wraparound. Segment selection jumps without resetting the
+  // interval (index is deliberately not a dependency); Pause clears it,
+  // Resume starts a fresh interval. Reduced motion never auto-advances.
+  useEffect(() => {
+    if (!zoom || reelPaused) return;
+    const id = window.setInterval(() => showFrame(), 5000);
+    return () => window.clearInterval(id);
+  }, [showFrame, reelPaused, zoom]);
+
   // An SSR image whose 404 completes before hydration never fires
   // React's onError. On attach (and each active change), latch the same
   // `failed` state when the mounted image is already complete-but-broken;
   // the built-in is guarded exactly as onError guards it (no flip-flop).
-  const imgRef = useRef<HTMLImageElement | null>(null);
   const boxObserverRef = useRef<ResizeObserver | null>(null);
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
   const [natural, setNatural] = useState<{ src: string; width: number; height: number } | null>(
@@ -122,14 +201,21 @@ export function HomeReelPlayback({
     setNatural({ src: activeSrc, width: img.naturalWidth, height: img.naturalHeight });
   };
 
-  const alignment = isBuiltin || reel.mode === 'static' ? { x: 1, y: 0.5 } : { x: 0.5, y: 0.2 };
+  const still = isBuiltin || reel.mode === 'static';
+  const alignment = still ? { x: 1, y: 0.5 } : { x: 0.5, y: 0.2 };
   const naturalSize = natural?.src === activeSrc ? natural : null;
   const projected =
     activeFraming && box && naturalSize
       ? projectCover(naturalSize, box, activeFraming, alignment)
       : null;
-  const motionClass =
-    isBuiltin || reel.mode === 'static' ? 'animate-rack-focus' : 'animate-plate-dissolve';
+  const focus = activeFraming ?? alignment;
+  const anchor = projected && anchorLocal(projected.size, focus);
+  const origin = anchor ? `${anchor.x}px ${anchor.y}px` : `${focus.x * 100}% ${focus.y * 100}%`;
+  const placement = projected
+    ? `translate(-50%, -50%) translate(${projected.offset.x}px, ${projected.offset.y}px)`
+    : '';
+  const transform = zoom ? `${placement} scale(var(--reel-scale, 1))` : placement;
+  const motionClass = still ? 'animate-rack-focus' : 'animate-plate-dissolve';
 
   return (
     <>
@@ -137,61 +223,41 @@ export function HomeReelPlayback({
         ref={backgroundRef}
         className='pointer-events-none absolute inset-0 will-change-transform'
       >
-        {framed ? (
-          // #383: the entrance motion and the base opacity sit on the
-          // clipping wrapper, so a keyframe's transform can never override
-          // the placement transform on the image, while its opacity keyframe
-          // still overrides `opacity-65` exactly as it did when it lived on
-          // the image (matching the unframed path's final opacity).
-          <div
-            key={active.id}
-            ref={measureBox}
-            className={cn('absolute inset-0 overflow-hidden opacity-65', motionClass)}
-          >
-            <img
-              ref={imgRef}
-              key={active.id}
-              src={active.src}
-              alt={active.alt}
-              onLoad={onHeroLoad}
-              onError={() => {
-                // Only a curated failure transitions; a built-in failure
-                // leaves the built-in in place (no flip-flop loop).
-                if (active.src !== fallback.src) setFailed(true);
-              }}
-              className={projected ? 'absolute max-w-none' : 'size-full object-cover'}
-              style={
-                projected
-                  ? {
-                      width: projected.size.width,
-                      height: projected.size.height,
-                      left: '50%',
-                      top: '50%',
-                      transform: `translate(-50%, -50%) translate(${projected.offset.x}px, ${projected.offset.y}px)`,
-                    }
-                  : undefined
-              }
-            />
-          </div>
-        ) : (
+        {/* Keep the original entrance and base opacity on the clip, separate
+            from both saved placement and hold motion on the image. */}
+        <div
+          key={active.id}
+          ref={framed ? measureBox : undefined}
+          className={cn('absolute inset-0 overflow-hidden opacity-65', motionClass)}
+        >
           <img
             ref={imgRef}
-            key={active.id}
             src={active.src}
             alt={active.alt}
+            onLoad={framed ? onHeroLoad : undefined}
             onError={() => {
               // Only a curated failure transitions; a built-in failure
               // leaves the built-in in place (no flip-flop loop).
               if (active.src !== fallback.src) setFailed(true);
             }}
-            className={cn(
-              'size-full object-cover opacity-65',
-              isBuiltin || reel.mode === 'static'
-                ? 'animate-rack-focus object-right'
-                : 'animate-plate-dissolve object-[50%_20%]'
-            )}
+            className={
+              projected
+                ? 'absolute max-w-none'
+                : cn(
+                    'size-full object-cover',
+                    !framed && (still ? 'object-right' : 'object-[50%_20%]')
+                  )
+            }
+            style={{
+              width: projected?.size.width,
+              height: projected?.size.height,
+              left: projected ? '50%' : undefined,
+              top: projected ? '50%' : undefined,
+              transform: transform || undefined,
+              transformOrigin: zoom ? origin : undefined,
+            }}
           />
-        )}
+        </div>
       </div>
 
       {showControls && (
@@ -202,7 +268,7 @@ export function HomeReelPlayback({
               <button
                 key={frame.id}
                 type='button'
-                onClick={() => setReelIndex(i)}
+                onClick={() => showFrame(i)}
                 aria-label={`Show studio frame ${i + 1}`}
                 className='relative z-10 h-1 flex-1 overflow-hidden rounded-full bg-white/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-focus-ring'
               >
@@ -227,7 +293,7 @@ export function HomeReelPlayback({
             </span>
             <button
               type='button'
-              onClick={() => setReelPaused((p) => !p)}
+              onClick={togglePause}
               aria-label={reelPaused ? 'Resume studio reel' : 'Pause studio reel'}
               className='inline-flex size-9 items-center justify-center rounded-full border border-white/25 bg-brand-ink/75 text-white backdrop-blur-sm transition-colors hover:bg-brand-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring'
             >

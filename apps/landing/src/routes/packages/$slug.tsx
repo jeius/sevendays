@@ -1,7 +1,6 @@
 import { SITE_SETTINGS_DEFAULTS } from '@sevendays/types';
 import { createFileRoute } from '@tanstack/react-router';
-import { PackageDetail } from '../../components/package-detail';
-import { PackageDetailSkeleton } from '../../components/skeletons';
+import { PackageDetail, PackageDetailPending } from '../../components/package-detail';
 import { toNotFoundError } from '../../lib/package-slug';
 import { pageMetaFor } from '../../lib/page-head';
 import { servicePackageQueries, siteSettingsQueries } from '../../lib/queries';
@@ -30,9 +29,7 @@ export const Route = createFileRoute('/packages/$slug')({
     return { meta: pageMetaFor(pkg?.name ?? null, pkg?.description ?? null, settings) };
   },
   component: PackageDetailPage,
-  // The ruled skeleton grammar (#164 Round 5): client navigations only;
-  // first loads are server-rendered (the M5 freshness rule).
-  pendingComponent: PackageDetailSkeleton,
+  pendingComponent: PackageDetailPending,
   // Unknown/inactive slug → the router's notFound(), the ROOT's global
   // NotFound answers (M7 #223; the route-level override is gone).
 });

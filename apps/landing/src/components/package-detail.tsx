@@ -9,6 +9,70 @@ import { coverSlides } from '../lib/viewer';
 import { CoverPanel } from './cover-panel';
 import { inclusionPhrase } from './inclusions-list';
 import { PhotoViewer } from './photo-viewer';
+import { PendingRegion, Placeholder } from './skeletons';
+
+const titleClass = 'font-medium font-sans text-2xl text-brand-ink md:text-3xl dark:text-foreground';
+
+export function PackageDetailFrame({
+  plate,
+  panel,
+  sheet,
+}: Record<'plate' | 'panel' | 'sheet', React.ReactNode>): React.JSX.Element {
+  return (
+    <div className='mx-auto max-w-5xl px-6 pt-8 pb-16'>
+      <Link
+        to='/packages'
+        className='inline-flex items-center gap-1.5 rounded-sm text-muted-foreground text-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring'
+      >
+        <ArrowLeft className='size-4' aria-hidden='true' />
+        All packages
+      </Link>
+      <div className='mt-6 grid overflow-hidden rounded-xl border border-line-soft bg-card shadow-sm md:grid-cols-5'>
+        <div className='relative min-h-64 md:col-span-3 md:min-h-[26rem]'>{plate}</div>
+        <div className='flex flex-col justify-center gap-1 p-6 md:col-span-2 md:p-8'>{panel}</div>
+      </div>
+      <section className='mt-10'>
+        <h2 className='font-medium font-sans text-2xl text-brand-ink dark:text-foreground'>
+          What's included
+        </h2>
+        {sheet && <div className='mt-6 grid gap-10 md:grid-cols-3 md:gap-8'>{sheet}</div>}
+      </section>
+    </div>
+  );
+}
+
+export function PackageDetailPending(): React.JSX.Element {
+  return (
+    <PendingRegion label='Package details' reserve>
+      <PackageDetailFrame
+        plate={
+          <div className='absolute inset-0'>
+            <Placeholder className='size-full rounded-none' />
+          </div>
+        }
+        panel={
+          <>
+            <Placeholder className={cn(titleClass, 'h-[1lh] rounded-md')} />
+            <Placeholder className='h-7 w-24 rounded-md' />
+            <Placeholder className='h-5 w-20 rounded-md' />
+            <Placeholder className='mt-3 h-[1lh] w-5/6 rounded-md text-sm leading-relaxed' />
+            {/* Leave room for the action without suggesting it is available. */}
+            <div aria-hidden='true' className='mt-5 h-8' />
+          </>
+        }
+        sheet={[1, 2, 3].map((slot) => (
+          <div key={slot}>
+            <div className='border-line-soft border-b pb-2'>
+              <Placeholder className='h-4 w-24' />
+            </div>
+            <Placeholder className='mt-3 h-5 w-4/5' />
+            <Placeholder className='mt-2 h-5 w-3/5' />
+          </div>
+        ))}
+      />
+    </PendingRegion>
+  );
+}
 
 // The package detail on the ruled D2 split language (#164 Round 3): the
 // cover as a full plate half (untouched photo, the CoverPanel law renders
@@ -29,23 +93,10 @@ export function PackageDetail({ pkg }: { pkg: ServicePackageRead }) {
   const slides = useMemo(() => coverSlides(pkg), [pkg]);
 
   return (
-    <div className='mx-auto max-w-5xl px-6 pt-8 pb-16'>
-      <Link
-        to='/packages'
-        className='inline-flex items-center gap-1.5 rounded-sm text-muted-foreground text-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring'
-      >
-        <ArrowLeft className='size-4' aria-hidden='true' />
-        All packages
-      </Link>
-      <div className='mt-6 grid overflow-hidden rounded-xl border border-line-soft bg-card shadow-sm md:grid-cols-5'>
-        <div className='relative min-h-64 md:col-span-3 md:min-h-[26rem]'>
-          {/* The zoom affordance exists ONLY when the row carries a photo:
-              the initials placeholder is not a photograph and does not zoom
-              (D4). The button is the positioning box (CoverPanel's absolute
-              classes anchor to it); the ring is inset (the grid's
-              overflow-hidden would clip an outset one); the accessible name
-              is the img's alt = the package name (content-based). */}
-          {pkg.coverImageUrl ? (
+    <>
+      <PackageDetailFrame
+        plate={
+          pkg.coverImageUrl ? (
             <button
               type='button'
               onClick={() => setViewerOpen(true)}
@@ -63,48 +114,43 @@ export function PackageDetail({ pkg }: { pkg: ServicePackageRead }) {
               coverImageUrl={pkg.coverImageUrl}
               className='absolute inset-0 size-full rounded-none object-cover'
             />
-          )}
-        </div>
-        <div className='flex flex-col justify-center gap-1 p-6 md:col-span-2 md:p-8'>
-          <h1 className='font-medium font-sans text-2xl text-brand-ink md:text-3xl dark:text-foreground'>
-            {pkg.name}
-          </h1>
-          {/* The unpriced law: nothing renders where the price would be. */}
-          {price && (
-            <p className='font-medium font-mono text-brand-700 text-lg dark:text-brand-300'>
-              {price}
-            </p>
-          )}
-          {pkg.durationMinutes != null && (
-            <p className='text-muted-foreground text-sm'>{pkg.durationMinutes} minutes</p>
-          )}
-          <p className='mt-3 text-foreground/85 text-sm leading-relaxed'>{pkg.description}</p>
-          <Link
-            to='/book'
-            search={{ package: pkg.id }}
-            className={cn(
-              buttonVariants(),
-              'mt-5 self-start focus-visible:ring-3 focus-visible:ring-brand-focus-ring'
+          )
+        }
+        panel={
+          <>
+            <h1 className={titleClass}>{pkg.name}</h1>
+            {/* The unpriced law: nothing renders where the price would be. */}
+            {price && (
+              <p className='font-medium font-mono text-brand-700 text-lg dark:text-brand-300'>
+                {price}
+              </p>
             )}
-          >
-            <CalendarPlus className='size-4' aria-hidden='true' />
-            Book this package
-          </Link>
-        </div>
-      </div>
+            {pkg.durationMinutes != null && (
+              <p className='text-muted-foreground text-sm'>{pkg.durationMinutes} minutes</p>
+            )}
+            <p className='mt-3 text-foreground/85 text-sm leading-relaxed'>{pkg.description}</p>
+            <Link
+              to='/book'
+              search={{ package: pkg.id }}
+              className={cn(
+                buttonVariants(),
+                'mt-5 self-start focus-visible:ring-3 focus-visible:ring-brand-focus-ring'
+              )}
+            >
+              <CalendarPlus className='size-4' aria-hidden='true' />
+              Book this package
+            </Link>
+          </>
+        }
+        sheet={pkg.inclusions.length > 0 && <InclusionsGrouped pkg={pkg} />}
+      />
       <PhotoViewer
         variant='cover'
         slides={slides}
         index={viewerOpen ? 0 : null}
         onClose={() => setViewerOpen(false)}
       />
-      <section className='mt-10'>
-        <h2 className='font-medium font-sans text-2xl text-brand-ink dark:text-foreground'>
-          What's included
-        </h2>
-        <InclusionsGrouped pkg={pkg} />
-      </section>
-    </div>
+    </>
   );
 }
 
@@ -119,10 +165,9 @@ function InclusionsGrouped({ pkg }: { pkg: ServicePackageRead }) {
   const framed = pkg.inclusions.filter((i) => i.kind === 'framed_picture');
   const prints = pkg.inclusions.filter((i) => i.kind === 'print');
   const privileges = pkg.inclusions.filter((i) => i.kind === 'privilege');
-  if (pkg.inclusions.length === 0) return null;
 
   return (
-    <div className='mt-6 grid gap-10 md:grid-cols-3 md:gap-8'>
+    <>
       {framed.length > 0 && (
         <div>
           <GroupHeader label='Framed' count={framed.length} />
@@ -168,7 +213,7 @@ function InclusionsGrouped({ pkg }: { pkg: ServicePackageRead }) {
           </ul>
         </div>
       )}
-    </div>
+    </>
   );
 }
 

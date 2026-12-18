@@ -2,6 +2,14 @@ import type { AppointmentWithAddons } from '@sevendays/types';
 import { confirmationTotalCents } from '../../lib/booking-read';
 import { labeledPrice, peso, phDateTime } from '../../lib/format';
 
+export function ConfirmationFrame({ children }: { children: React.ReactNode }): React.JSX.Element {
+  return (
+    <div className='mx-auto mt-8 max-w-lg rounded-xl border border-brand-gray-cool bg-card p-6 shadow-sm'>
+      {children}
+    </div>
+  );
+}
+
 // The /booking/:id snapshot read-back (#58: extracted from the confirmation
 // page). Every literal is owner-pinned from the M2 prototype and asserted by
 // the e2e, copy is frozen. The card renders record snapshot values only;
@@ -18,7 +26,7 @@ export function ConfirmationCard({
 }) {
   const total = confirmationTotalCents(record);
   return (
-    <div className='mx-auto mt-8 max-w-lg rounded-xl border border-brand-gray-cool bg-card p-6 shadow-sm'>
+    <ConfirmationFrame>
       <p className='text-foreground font-semibold text-lg'>Booking confirmed ✓</p>
       <dl className='mt-4 space-y-2 text-sm'>
         <div className='flex justify-between gap-4'>
@@ -54,6 +62,6 @@ export function ConfirmationCard({
       <p className='text-muted-foreground mt-1 text-sm'>
         Need to change something? Call the branch.
       </p>
-    </div>
+    </ConfirmationFrame>
   );
 }
