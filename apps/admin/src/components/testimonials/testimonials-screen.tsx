@@ -94,7 +94,11 @@ import {
 import { blockerLines } from '#/lib/save-contract';
 import { filterByStatusSegment, type StatusSegment } from '#/lib/status-segment';
 import { initialTab, type TestimonialsSearch, type TestimonialsTab } from '#/lib/submissions-state';
-import { TESTIMONIAL_IDENTITY_CELL_CLASS } from '#/lib/testimonials-table';
+import {
+  TESTIMONIAL_DESKTOP_TABLE_CLASS,
+  TESTIMONIAL_IDENTITY_CELL_CLASS,
+  TESTIMONIAL_STACKED_LIST_CLASS,
+} from '#/lib/testimonials-table';
 
 /** The editor's mode switch: create (from `New testimonial`) or edit (a row snapshot). */
 type EditingTarget = { mode: 'create' } | { mode: 'edit'; row: Testimonial };
@@ -553,8 +557,9 @@ export function TestimonialsScreen({ search }: { search: TestimonialsSearch }) {
         ) : (
           <Card className='@container rounded-lg'>
             <CardContent>
-              {/* @container: the table folds into stacked rows below a 700px
-                CONTAINER width (Tailwind v4 native container queries). The
+              {/* @container: the table folds into stacked rows below
+                max(700px, 28rem) CONTAINER width, so the threshold scales with
+                root text size (Tailwind v4 native container queries). The
                 TooltipProvider is the per-table one the person tooltips use
                 (A3). The TODO(token-ruling) radius step-down is flagged at
                 its ruling site in the pattern library, not re-declared. */}
@@ -574,7 +579,7 @@ export function TestimonialsScreen({ search }: { search: TestimonialsSearch }) {
                   collisionDetection={closestCenter}
                   onDragEnd={onDragEnd}
                 >
-                  <Table className='@max-[700px]:hidden'>
+                  <Table className={TESTIMONIAL_DESKTOP_TABLE_CLASS}>
                     <TableHeader>
                       <TableRow>
                         {/* Drag-handle column (round-3 ruling), no header label. */}
@@ -664,11 +669,11 @@ export function TestimonialsScreen({ search }: { search: TestimonialsSearch }) {
                 </DndContext>
               </TooltipProvider>
 
-              {/* Stacked posture (below 700px container width): the two-line
-                header toggles the animated reveal (M1); rows drag by the grip
-                (round-3 ruling). A second DndContext, the prototype's
-                posture: both lists render the same sortable ids, and one
-                context would register each id twice. */}
+              {/* Stacked posture (below max(700px, 28rem) container width):
+                the two-line header toggles the animated reveal (M1); rows drag
+                by the grip (round-3 ruling). A second DndContext, the
+                prototype's posture: both lists render the same sortable ids,
+                and one context would register each id twice. */}
               <DndContext
                 sensors={sensors}
                 collisionDetection={closestCenter}
@@ -678,7 +683,7 @@ export function TestimonialsScreen({ search }: { search: TestimonialsSearch }) {
                   items={rows.map((row) => row.id)}
                   strategy={verticalListSortingStrategy}
                 >
-                  <div className='hidden flex-col @max-[700px]:flex'>
+                  <div className={TESTIMONIAL_STACKED_LIST_CLASS}>
                     {rows.map((row) => {
                       const expanded = expandedId === row.id;
                       return (
