@@ -14,7 +14,12 @@
 //   node scripts/probe-landing-payload.mjs self-test
 // Exit codes: 0 success | 1 measurement or query failure | 2 usage error.
 
+import net from 'node:net';
 import { chromium, devices } from '@playwright/test';
+
+// Node's default 250 ms connect-attempt timeout is shorter than some networks' connect latency,
+// so fetch fails with `fetch failed` and cause ETIMEDOUT; 5 s keeps happy-eyeballs for unreachable families while letting slow links connect.
+net.setDefaultAutoSelectFamilyAttemptTimeout(5000);
 
 const HERO_SELECTOR = '[data-home-composition="darkroom-atelier"] section img';
 const FRAME_CONTROL_SELECTOR = 'button[aria-label^="Show studio frame"]';
@@ -46,8 +51,6 @@ class UsageError extends Error {}
 class MeasurementError extends Error {}
 
 class ConfigurationError extends Error {}
-
-class QueryError extends Error {}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -920,6 +923,23 @@ function describePostHogHttpFailure(status, body) {
   return line;
 }
 
+function describePostHogNetworkError(error) {
+  const message = errorMessage(error);
+  const cause = error && typeof error === 'object' ? error.cause : undefined;
+  if (
+    cause !== null &&
+    typeof cause === 'object' &&
+    typeof cause.code === 'string' &&
+    cause.code.length > 0
+  ) {
+    return `${message} (${cause.code})`;
+  }
+  if (error && typeof error === 'object' && error.name === 'TimeoutError') {
+    return `${message} (TimeoutError)`;
+  }
+  return message;
+}
+
 async function postHogQuery({ apiHost, projectId, apiKey, query, fetchImpl = fetch }) {
   const base = apiHost.replace(/\/+$/, '');
   let response;
@@ -938,7 +958,11 @@ async function postHogQuery({ apiHost, projectId, apiKey, query, fetchImpl = fet
     });
     bodyText = await response.text();
   } catch (error) {
-    return { ok: false, line: `PostHog query failed: ${errorMessage(error)}` };
+    return {
+      ok: false,
+      retryable: true,
+      line: `PostHog query failed: ${describePostHogNetworkError(error)}`,
+    };
   }
   let body = null;
   if (bodyText.length > 0) {
@@ -949,13 +973,44 @@ async function postHogQuery({ apiHost, projectId, apiKey, query, fetchImpl = fet
     }
   }
   if (!response.ok) {
-    return { ok: false, line: describePostHogHttpFailure(response.status, body) };
+    return { ok: false, retryable: false, line: describePostHogHttpFailure(response.status, body) };
   }
   const rows = parsePostHogResponse(body);
   if (rows === null) {
-    return { ok: false, line: 'Unexpected PostHog response' };
+    return { ok: false, retryable: false, line: 'Unexpected PostHog response' };
   }
   return { ok: true, rows };
+}
+
+async function postHogQueryWithRetry({
+  apiHost,
+  projectId,
+  apiKey,
+  query,
+  fetchImpl = fetch,
+  retryDelayMs = 5_000,
+  stderr = process.stderr,
+  secrets = redactionSecrets(apiKey, projectId),
+}) {
+  const maxAttempts = 3;
+  let outcome = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    outcome = await postHogQuery({ apiHost, projectId, apiKey, query, fetchImpl });
+    if (outcome.ok || !outcome.retryable) {
+      if (!outcome.ok) writeRedacted(stderr, outcome.line, secrets);
+      return outcome;
+    }
+    if (attempt < maxAttempts) {
+      writeRedacted(
+        stderr,
+        `${outcome.line}; retrying in 5 s (attempt ${attempt} of ${maxAttempts})`,
+        secrets
+      );
+      await sleep(retryDelayMs);
+    }
+  }
+  writeRedacted(stderr, outcome.line, secrets);
+  return outcome;
 }
 
 function renderPostHogPreamble(hosts, windowDays, range) {
@@ -1040,15 +1095,14 @@ async function runPosthog(options) {
     );
     throw new UsageError(`Missing environment variables: ${env.missing.join(', ')}`);
   }
-  const outcome = await postHogQuery({
+  const outcome = await postHogQueryWithRetry({
     apiHost: env.apiHost,
     projectId: env.projectId,
     apiKey: env.apiKey,
     query,
+    secrets,
   });
-  if (!outcome.ok) {
-    throw new QueryError(redactText(outcome.line, secrets));
-  }
+  if (!outcome.ok) return 1;
   const report = renderPostHogReport({
     hosts: options.hosts,
     windowDays: options.windowDays,
@@ -1403,6 +1457,140 @@ async function runSelfTest() {
             `${unauthorizedLine}\nUnexpected PostHog response\nPostHog query failed: offline-now\n`,
           'PostHog request outcomes',
           `failure output duplicated or leaked body text: ${JSON.stringify(printed)}`
+        );
+      },
+    },
+    {
+      name: 'network retry',
+      run: async () => {
+        selfTestAssert(
+          net.getDefaultAutoSelectFamilyAttemptTimeout() === 5000,
+          'network retry',
+          'default autoSelectFamily attempt timeout is not 5000 ms'
+        );
+        const baseRequest = {
+          apiHost: 'https://us.i.posthog.com',
+          projectId: '98/7',
+          apiKey: 'k123',
+          query,
+          secrets: redactionSecrets('k123', '987'),
+        };
+        const makeCapture = () => {
+          const state = { text: '' };
+          return {
+            state,
+            stream: {
+              write: (chunk) => {
+                state.text += chunk;
+              },
+            },
+          };
+        };
+
+        // (a) One network rejection then a well-formed 2xx response succeeds.
+        let retryOnceCalls = 0;
+        const retryOnceCapture = makeCapture();
+        const retryOnce = await postHogQueryWithRetry({
+          ...baseRequest,
+          retryDelayMs: 0,
+          stderr: retryOnceCapture.stream,
+          fetchImpl: async () => {
+            retryOnceCalls += 1;
+            if (retryOnceCalls === 1) {
+              throw new TypeError('fetch failed', {
+                cause: { code: 'UND_ERR_CONNECT_TIMEOUT' },
+              });
+            }
+            return {
+              ok: true,
+              status: 200,
+              text: async () =>
+                JSON.stringify({
+                  columns: POSTHOG_COLUMNS,
+                  results: [['a.example', 'Desktop', 900, 120]],
+                }),
+            };
+          },
+        });
+        selfTestAssert(
+          retryOnce.ok === true && retryOnceCalls === 2,
+          'network retry',
+          'one network rejection did not retry into success'
+        );
+        const retryOnceReport = renderPostHogReport({
+          hosts: ['a.example'],
+          windowDays: 7,
+          range,
+          query,
+          rows: retryOnce.rows,
+        });
+        selfTestAssert(
+          retryOnceReport.includes('| a.example | Desktop | 900 | 0.90 | 120 |'),
+          'network retry',
+          'retried success did not render the report'
+        );
+        selfTestAssert(
+          retryOnceCapture.state.text ===
+            'PostHog query failed: fetch failed (UND_ERR_CONNECT_TIMEOUT); retrying in 5 s (attempt 1 of 3)\n',
+          'network retry',
+          `retry-once stderr wrong: ${JSON.stringify(retryOnceCapture.state.text)}`
+        );
+
+        // (b) Three network rejections give two retry lines and one final line.
+        let retryAllCalls = 0;
+        const retryAllCapture = makeCapture();
+        const retryAll = await postHogQueryWithRetry({
+          ...baseRequest,
+          retryDelayMs: 0,
+          stderr: retryAllCapture.stream,
+          fetchImpl: async () => {
+            retryAllCalls += 1;
+            throw new TypeError('fetch failed', { cause: { code: 'UND_ERR_SOCKET' } });
+          },
+        });
+        selfTestAssert(
+          retryAll.ok === false && retryAllCalls === 3,
+          'network retry',
+          'three network rejections did not fail after 3 attempts'
+        );
+        const retryAllLines = retryAllCapture.state.text.split('\n').filter((line) => line !== '');
+        const retryLines = retryAllLines.filter((line) => line.includes('; retrying in 5 s'));
+        const finalLines = retryAllLines.filter((line) => !line.includes('; retrying in 5 s'));
+        selfTestAssert(
+          retryAllLines.length === 3 &&
+            retryLines.length === 2 &&
+            finalLines.length === 1 &&
+            retryLines[0] ===
+              'PostHog query failed: fetch failed (UND_ERR_SOCKET); retrying in 5 s (attempt 1 of 3)' &&
+            retryLines[1] ===
+              'PostHog query failed: fetch failed (UND_ERR_SOCKET); retrying in 5 s (attempt 2 of 3)' &&
+            finalLines[0] === 'PostHog query failed: fetch failed (UND_ERR_SOCKET)',
+          'network retry',
+          `retry-all stderr wrong: ${JSON.stringify(retryAllCapture.state.text)}`
+        );
+
+        // (c) An HTTP status is never retried.
+        let httpCalls = 0;
+        const httpCapture = makeCapture();
+        const httpFailure = await postHogQueryWithRetry({
+          ...baseRequest,
+          retryDelayMs: 0,
+          stderr: httpCapture.stream,
+          fetchImpl: async () => {
+            httpCalls += 1;
+            return { ok: false, status: 500, text: async () => '' };
+          },
+        });
+        selfTestAssert(
+          httpFailure.ok === false && httpCalls === 1,
+          'network retry',
+          'HTTP 500 was retried'
+        );
+        selfTestAssert(
+          httpCapture.state.text === 'PostHog query failed: HTTP 500\n' &&
+            httpFailure.line === 'PostHog query failed: HTTP 500',
+          'network retry',
+          `HTTP 500 output wrong: ${JSON.stringify(httpCapture.state.text)}`
         );
       },
     },
