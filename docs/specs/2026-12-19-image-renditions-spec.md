@@ -27,7 +27,7 @@ Failure is a non-event for the uploader: a failed derivation never fails the Sav
 stays as the fallback until the repair command succeeds. For converted uploads the Original is
 deleted once its Renditions exist; the site logo and other non-photo assets are unchanged, and
 admin thumbnails keep deriving on demand. Existing media is backfilled by the same repair command
-in two steps — derive everything, the owner reviews the live site, then prune the converted
+in two steps: derive everything, the owner reviews the live site, then prune the converted
 Originals. The still-referenced local fallback JPEGs on the landing site get WebP/AVIF copies too.
 
 ## User Stories
@@ -44,16 +44,16 @@ Originals. The still-referenced local fallback JPEGs on the landing site get Web
 
 ## Implementation Decisions
 
-- Scope (D2): every photo-type upload — Service Package cover, Branch cover, Studio Service cover, Gallery Photos including batch upload, and home-reel photos. The site logo and other non-photo assets are unchanged.
-- Derivation at commit (D3): derivation happens in the commit step, when an entity Save commits the staged upload — never in the browser, and never as an on-demand transform on the public path. The API reads the committed Original from R2, transforms it with the `IMAGES` binding, and stores Renditions as new immutable objects. It runs synchronously inside the Save with bounded concurrency and a per-Save cap of about 20 photos (the account is on Workers Paid; a typical gallery batch is a handful). There is no Queue.
-- Ladder (D4): four rungs — 800 / 1600 / 2400 / 3200 px wide, each capped at the uploaded width. The exact numbers are confirmed in the plan against the layout's real slot widths.
+- Scope (D2): every photo-type upload: Service Package cover, Branch cover, Studio Service cover, Gallery Photos including batch upload, and home-reel photos. The site logo and other non-photo assets are unchanged.
+- Derivation at commit (D3): derivation happens in the commit step, when an entity Save commits the staged upload; never in the browser, and never as an on-demand transform on the public path. The API reads the committed Original from R2, transforms it with the `IMAGES` binding, and stores Renditions as new immutable objects. It runs synchronously inside the Save with bounded concurrency and a per-Save cap of about 20 photos (the account is on Workers Paid; a typical gallery batch is a handful). There is no Queue.
+- Ladder (D4): four rungs: 800 / 1600 / 2400 / 3200 px wide, each capped at the uploaded width. The exact numbers are confirmed in the plan against the layout's real slot widths.
 - Format (D5): decided by a bake-off on 3–5 representative owner photos (AVIF vs WebP at two or three qualities; the owner's side-by-side verdict; the bar is visually indistinguishable at display size). Rules above the measurement: AVIF is only ever shipped with a WebP fallback per rung (no blank images); when smaller storage and smaller delivery conflict, delivery wins, bounded by "total Rendition bytes stay below the Originals they replaced" (library average); the commit step verifies the returned content type.
 - Original lifecycle (D6): for converted uploads the Original exists only from upload until its Renditions exist, then it is deleted. A failed derivation never fails the Save: the Original stays as the fallback until the repair command succeeds. The widest WebP Rendition is the source for anything derived later; anything larger or cleaner requires re-upload (the owner holds the masters outside the CMS).
-- Backfill is repair (D7): one idempotent admin command, "derive missing Renditions", runs over existing media in two steps — derive everything, the owner reviews the live site, then prune the converted Originals. It is re-runnable, and exempt uploads are untouched.
+- Backfill is repair (D7): one idempotent admin command, "derive missing Renditions", runs over existing media in two steps: derive everything, the owner reviews the live site, then prune the converted Originals. It is re-runnable, and exempt uploads are untouched.
 - Data model (D8): one record per Image (intrinsic width/height, a Rendition key per rung and format, derived status, and the Original key while it exists), referenced by key from the existing entity tables; the schema change lands as a generated Drizzle migration in `packages/db`. Backfill and repair become a single query.
 - Read model and API (D9): landing needs `src` / `srcset` (plus `<picture>` sources when AVIF is chosen) and intrinsic `width` / `height`. New shapes go in `packages/types`; existing URL fields keep working during migration, and the compatibility strategy for existing URL fields is a plan decision.
 - Landing rendering (D10): a shared landing image component emits `srcset`/`sizes`, real `width`/`height`, `fetchpriority="high"` on the hero and lazy loading elsewhere; the still-referenced local fallbacks get WebP/AVIF copies; it falls back to the Original only while Renditions are missing. Invariant: landing never renders an Original where a Rendition exists.
-- Admin thumbnails (D11): unchanged — still derived on demand, now from the 800 px WebP Rendition; the logo's thumbnail still derives from its PNG.
+- Admin thumbnails (D11): unchanged: still derived on demand, now from the 800 px WebP Rendition; the logo's thumbnail still derives from its PNG.
 - Metadata (D12): Renditions carry no EXIF GPS or camera data (the binding's default keeps only C2PA and the EXIF copyright tag); colour handling (ICC/CMYK) is verified on real output in the plan.
 
 ## Testing Decisions
@@ -61,7 +61,7 @@ Originals. The still-referenced local fallback JPEGs on the landing site get Web
 - Derive-service unit tests with a mocked `IMAGES` binding: the ladder rungs, the width cap at the uploaded width, the content-type verification, and the format rules (AVIF only with a WebP fallback per rung) are pinned without a real bucket or live binding.
 - Commit-step tests: a successful Save derives and stores its Renditions; a failed derivation still saves successfully and leaves the Original as fallback; the per-Save cap of about 20 photos bounds synchronous work.
 - Read-model tests: landing reads carry `src`/`srcset`, intrinsic `width`/`height`, and `<picture>` sources when AVIF is chosen, while existing URL fields keep working during migration.
-- Landing component tests: the shared component emits `srcset`/`sizes`, real `width`/`height`, and `fetchpriority="high"` on the hero with lazy loading elsewhere; the D10 invariant is pinned — landing never renders an Original where a Rendition exists.
+- Landing component tests: the shared component emits `srcset`/`sizes`, real `width`/`height`, and `fetchpriority="high"` on the hero with lazy loading elsewhere; the D10 invariant is pinned: landing never renders an Original where a Rendition exists.
 - Existing admin pins stay green: upload maturation, cover-PNG, and gallery-thumbnail behaviour (admin thumbnails derive unchanged, and the logo's thumbnail still derives from its PNG).
 - Success criteria (D14), measured on a deployed environment separate from `pnpm check` (ADR-0022): home-route LCP p75 ≤ 2.5 s in PostHog web-vitals at three points (baseline, after the #192 flip, after Renditions); hero payload ≤ about 250 KB at a 1440 px viewport at 1×, also checked at a 390 px phone; the D10 invariant test. No test requires a real R2 bucket, live credentials, or the Images binding.
 
