@@ -116,6 +116,21 @@ _Avoid_: picture (unqualified, collides with framed-picture Inclusions), image, 
 A staff-managed grouping of Gallery Photos, one tab of the about grid, shown in a fixed order. A photo belongs to at most one category.
 _Avoid_: album, collection, tag
 
+**Image**:
+A picture stored for the site. A Gallery Photo has an Image; a Service Package, Branch, or Studio Service has a cover Image; the site has a logo Image.
+_Avoid_: asset, media, file
+
+**Original**:
+A file exactly as the staff member supplied it, before any Rendition is derived from it.
+_Avoid_: upload, source file, master
+
+**Rendition**:
+A copy derived from an Original, or from a wider Rendition, at a chosen width and format, in the form the site displays.
+_Avoid_: variant, derivative, resize
+
+**Thumbnail**:
+The Rendition shown in admin at 400 px width.
+
 **Testimonial**:
 A structured customer quote, the quote text, the person attributed, and a display position, rendered in the landing site's about slot.
 _Avoid_: review, story (that is owner copy), blurb

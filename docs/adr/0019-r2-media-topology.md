@@ -55,3 +55,4 @@ M5's CMS makes the studio's photographs first-class: package cover photos and a 
   never be re-derived and 404s at origin. A metadata-only save also
   bumps the timestamp: one thumb refetch per edit is the designed
   trade (timestamp versioning, not content hashing).
+- **2026-12-19:** ADR-0019 is partially superseded by ADR-0030: converted uploads no longer retain their Original, and the landing site serves Renditions.
