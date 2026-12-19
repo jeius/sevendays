@@ -27,7 +27,7 @@
 
 ## Review Focus
 
-1. Cross-origin hero bytes read as 0 (in-page resource timing is zeroed for `r2.dev` images without `Timing-Allow-Origin`): wire bytes come from Playwright's `request.sizes()`, frame bytes from an identity GET, and the numbers must equal curl's (Task 2).
+1. Cross-origin hero bytes read as 0 (in-page resource timing is zeroed for `r2.dev` images without `Timing-Allow-Origin`): wire bytes come from Playwright's `request.sizes()`, frame bytes from an identity GET, and the numbers must match curl's within the tolerance Task 2 states (Task 2).
 2. A "cold" load that is not cold: a new context per load, service workers blocked, an empty cache; two separate runs agree on every per-file byte count (Task 2).
 3. The phone profile is not what was approved: Playwright's `iPhone 13` descriptor has a 390×664 viewport, so the viewport is overridden to 390×844 and each section header prints what the page really got (Task 2).
 4. Reel frames undercounted: frames are keyed per id (the `<img>` node is replaced on every rotation) and their URLs mix `/gallery/` and `/home-reel/`; the count must equal the reel's own frame controls (Task 2).
@@ -92,7 +92,7 @@ All commands run from the task worktree root unless a step says "primary checkou
 
 **Interfaces:**
 - Consumes: `chromium` and `devices` from `@playwright/test` (imported as in `scripts/probe-home-reel.mjs:27`); a deployed origin, read-only.
-- Produces: `node scripts/probe-landing-payload.mjs payload --base <https-origin> [--now <ISO-8601>]` with the Markdown report on stdout; exit 0 on success, 1 on a measurement failure, 2 on a usage error. `--now` only stamps the report time.
+- Produces: `node scripts/probe-landing-payload.mjs payload --base <https-origin> [--now <ISO-8601 UTC>]` with the Markdown report on stdout; exit 0 on success, 1 on a measurement failure, 2 on a usage error. `--now` only stamps the report time.
 - Hero locator, identical to `scripts/probe-home-reel.mjs:351-352`: the first match of `[data-home-composition="darkroom-atelier"] section img`. The slot is its nearest ancestor whose computed `overflow` is not `visible` (today the wrapper `absolute inset-0 overflow-hidden`, `home-reel-playback.tsx:228-232`; walking up keeps working if a `<picture>` element is ever inserted).
 - Report, in this order. Each profile section starts with `Measured <UTC ISO time, or --now> · viewport <w>×<h> · DPR <d> · mobile <true|false> · UA <navigator.userAgent>`; the desktop section adds `Browser Accept-Encoding: <the header Chromium sent>`:
   - `## Desktop (1440×900, DPR 1)`, then `## Phone (390×844, DPR 3)`.
@@ -133,7 +133,7 @@ All commands run from the task worktree root unless a step says "primary checkou
   Expected: identical hero rows, JS/CSS tables and totals.
 - [ ] **Lint, then stage before the sweep.** `pnpm exec biome check --write scripts/probe-landing-payload.mjs && pnpm lint:root && git add scripts/probe-landing-payload.mjs && pnpm em-dash check`
 
-  Expected: exit 0 for each (`scripts/` is covered by the root Biome scripts only, `package.json:10`; the sweep reads tracked files, so the new script must be staged first).
+  Expected: exit 0 for each command except `pnpm lint:root`, which exits 0 or names no diagnostic in the script (it fails on `main` in untouched files; `scripts/` is covered by the root Biome scripts only, `package.json:10`; the sweep reads tracked files, so the new script must be staged first).
 - [ ] **Checkpoint.** `git commit -m "chore(scripts): add landing payload probe"`. The script is referenced from no `package.json`.
 
 ## Task 3: PostHog subcommand and self-test
@@ -142,7 +142,7 @@ All commands run from the task worktree root unless a step says "primary checkou
 
 **Interfaces:**
 - Consumes: environment variables `POSTHOG_PERSONAL_API_KEY` and `POSTHOG_PROJECT_ID` (required), optional `POSTHOG_API_HOST` (default `https://us.i.posthog.com`, the admin's `POSTHOG_DEFAULT_API_HOST` at `apps/admin/src/lib/metrics/env.ts:29`; PostHog documents `https://us.posthog.com` for private queries, so the failure line for 401, 403 or 404 suggests overriding it, and Task 4 sets it explicitly).
-- Produces: `node scripts/probe-landing-payload.mjs posthog --host <hostname> [--host <hostname>…] --now <ISO-8601> --window-days <7|28>` with Markdown on stdout; exit 0, 1 (query failed or response malformed), 2 (usage error or missing variable). With a missing variable it exits 2, names the missing names on stderr, and still prints the query it would run. The subcommand spelling `posthog` is what the decisions call the `--posthog` mode.
+- Produces: `node scripts/probe-landing-payload.mjs posthog --host <hostname> [--host <hostname>…] --now <ISO-8601 UTC> --window-days <7|28>` with Markdown on stdout; exit 0, 1 (query failed or response malformed), 2 (usage error or missing variable). With a missing variable it exits 2, names the missing names on stderr, and still prints the query it would run. The subcommand spelling `posthog` is what the decisions call the `--posthog` mode.
 - Produces: `node scripts/probe-landing-payload.mjs self-test` with no network and no environment; prints `self-test ok (<k> checks)`, exit 0; any failed check exits 1 naming it.
 - Kept unchanged: the admin `vitalsQuery` and its helpers (`apps/admin/src/lib/metrics/posthog.ts:45-64,107-120`) and the landing PostHog provider are read-only references.
 - The HogQL, with `{since}` and `{until}` as `YYYY-MM-DD HH:MM:SS` and `{hosts}` as `'a', 'b'`:
@@ -198,7 +198,7 @@ All commands run from the task worktree root unless a step says "primary checkou
 - [ ] **Run the green pins.** Re-run the three commands.
 
   Expected: all three behave as stated.
-- [ ] **Lint and sweep.** `pnpm exec biome check --write scripts/probe-landing-payload.mjs && pnpm lint:root && git add scripts/probe-landing-payload.mjs && pnpm em-dash check`: exit 0 for each.
+- [ ] **Lint and sweep.** `pnpm exec biome check --write scripts/probe-landing-payload.mjs && pnpm lint:root && git add scripts/probe-landing-payload.mjs && pnpm em-dash check`: exit 0 for each command except `pnpm lint:root`, which exits 0 or names no diagnostic in the script.
 - [ ] **Checkpoint.** `git commit -m "chore(scripts): add the PostHog LCP mode and self-test to the landing payload probe"`.
 
 ## Task 4: Record the baseline on #408 and #407
@@ -351,6 +351,19 @@ All commands run from the task worktree root unless a step says "primary checkou
 - [ ] **Close the ticket on the owner's OK.** `gh issue close 408 --comment "Baseline recorded above; probe merged in #<PR number>."`
 
   Expected: #408 closed; #410, #415 and #416 are unblocked.
+
+## Execution amendments (2026-12-19)
+
+Decisions taken while executing this plan, recorded because points 2 and 3 rerun the probe from this file. The steps above keep their original wording; where they differ from the list below, the list is what was done.
+
+- Wire bytes keep the plan's expression, `(await request.sizes()).responseBodySize`. The desktop report prints one note line after `CSS total` saying what that figure is. The curl cross-check and the repeatability step are judged with tolerances: decoded bytes equal; the curl body-only number lies above 0 and at most 1 KB below the report's wire bytes; between two runs every decoded count is identical, per-file wire bytes stay within 10% or 100 bytes (whichever is larger) and the JS and CSS wire totals within 1%. Chromium's figure is an encoded length, not a body-only size, and it varies slightly from request to request.
+- `pnpm lint:root` fails on `main` with three errors in files this plan does not touch and is not part of `pnpm check` or CI. The gate is that its output names no diagnostic in the probe script.
+- The project ID is redacted as a whole token (not adjacent to another digit), the key as a substring; an ID inside another number is not a leak and redacting it would corrupt a data cell.
+- `self-test` has 8 checks: the six above, a stubbed-fetch check over the failure paths and a 2xx path, and a network-retry check.
+- `posthog` retries a failure that produced no HTTP response up to 3 attempts, 5 s apart, and never retries an HTTP status or a malformed body. The script raises Node's connect-attempt timeout to 5 s, because a network that takes longer than the 250 ms default to connect makes every `fetch` fail with `fetch failed`.
+- Hardening beyond the text above: `--host` accepts valid hostnames only and rejects repeats; `POSTHOG_API_HOST` must be `https`; the key and project ID are trimmed and the ID is URL-encoded; the query has a 60 s timeout; `--now` must be an ISO-8601 UTC timestamp ending in `Z`; the frame controls are polled for up to 5 s before a reel is called static; the hero's `currentSrc` is read with `page.evaluate`, so no path can wait forever; an empty line follows every Markdown table; a desktop entry script or stylesheet whose decoded size cannot be read fails the run.
+- Known limitation, not guarded: if the hero image loads more slowly than hydration plus the first 5 s rotation, the frame labelled first-painted can be a later one. The tell is an `LCP element:` line that names a different frame's URL. Record it if it appears.
+- Under the owner's autonomy grant an intervening landing deploy does not stop Task 4. The comment carries, per edition, the `Deploys during the window:` line, one `Deployment state:` line per intervening deploy, and a line derived from git naming the inputs that changed between the last landing deploy at or before the window's end and the measured deploy.
 
 ## Settled Verification and Handoff
 
