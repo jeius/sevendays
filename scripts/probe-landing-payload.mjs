@@ -26,7 +26,7 @@ const FRAME_CONTROL_SELECTOR = 'button[aria-label^="Show studio frame"]';
 const IOS_NOTE = 'Real iOS Safari was not measured (Chromium emulation only).';
 const POSTHOG_DEFAULT_API_HOST = 'https://us.i.posthog.com';
 const WIRE_BYTES_NOTE =
-  "Wire bytes are Chromium's encoded length for each response, not a body-only size; the edge re-encodes every request, so they vary slightly between runs and typically sit a few hundred bytes above a body-only curl count.";
+  "Wire bytes (entry JS, CSS and the first-load image totals) are Chromium's encoded length for each response, not a body-only size; they vary slightly between runs and typically sit a few hundred bytes above a body-only curl count.";
 const USAGE = [
   'Usage:',
   '  node scripts/probe-landing-payload.mjs payload --base <https-origin> [--now <ISO-8601 UTC>]',
@@ -552,6 +552,13 @@ async function measureFirstLoad(context, profile, base) {
     if (entryStylesheets.length === 0) {
       throw new MeasurementError('missing required measurement: entry stylesheet response');
     }
+    for (const response of [...entryScripts, ...entryStylesheets]) {
+      if (response.decodedBytes === null) {
+        throw new MeasurementError(
+          `missing required measurement: decoded bytes for ${response.url}`
+        );
+      }
+    }
   }
 
   let browserAcceptEncoding = null;
@@ -926,13 +933,26 @@ function describePostHogHttpFailure(status, body) {
 function describePostHogNetworkError(error) {
   const message = errorMessage(error);
   const cause = error && typeof error === 'object' ? error.cause : undefined;
-  if (
-    cause !== null &&
-    typeof cause === 'object' &&
-    typeof cause.code === 'string' &&
-    cause.code.length > 0
-  ) {
-    return `${message} (${cause.code})`;
+  const codes = [];
+  if (cause !== null && typeof cause === 'object') {
+    const members = Array.isArray(cause.errors) ? cause.errors : [];
+    for (const member of members) {
+      if (
+        member !== null &&
+        typeof member === 'object' &&
+        typeof member.code === 'string' &&
+        member.code.length > 0 &&
+        !codes.includes(member.code)
+      ) {
+        codes.push(member.code);
+      }
+    }
+    if (typeof cause.code === 'string' && cause.code.length > 0 && !codes.includes(cause.code)) {
+      codes.push(cause.code);
+    }
+  }
+  if (codes.length > 0) {
+    return `${message} (${codes.join(', ')})`;
   }
   if (error && typeof error === 'object' && error.name === 'TimeoutError') {
     return `${message} (TimeoutError)`;
@@ -1569,7 +1589,61 @@ async function runSelfTest() {
           `retry-all stderr wrong: ${JSON.stringify(retryAllCapture.state.text)}`
         );
 
-        // (c) An HTTP status is never retried.
+        // (c) An AggregateError cause names each unique inner code, then retries into success.
+        let aggregateCalls = 0;
+        const aggregateCapture = makeCapture();
+        const aggregate = await postHogQueryWithRetry({
+          ...baseRequest,
+          retryDelayMs: 0,
+          stderr: aggregateCapture.stream,
+          fetchImpl: async () => {
+            aggregateCalls += 1;
+            if (aggregateCalls === 1) {
+              throw new TypeError('fetch failed', {
+                cause: new AggregateError(
+                  [
+                    Object.assign(new Error('inner-detail-must-not-print'), {
+                      code: 'ETIMEDOUT',
+                    }),
+                    Object.assign(new Error('inner-detail-must-not-print'), {
+                      code: 'ETIMEDOUT',
+                    }),
+                    Object.assign(new Error('inner-detail-must-not-print'), {
+                      code: 'ECONNREFUSED',
+                    }),
+                  ],
+                  'aggregate-detail-must-not-print'
+                ),
+              });
+            }
+            return {
+              ok: true,
+              status: 200,
+              text: async () =>
+                JSON.stringify({
+                  columns: POSTHOG_COLUMNS,
+                  results: [['a.example', 'Desktop', 900, 120]],
+                }),
+            };
+          },
+        });
+        selfTestAssert(
+          aggregate.ok === true && aggregateCalls === 2,
+          'network retry',
+          'aggregate cause rejection did not retry into success'
+        );
+        const aggregateLines = aggregateCapture.state.text
+          .split('\n')
+          .filter((line) => line !== '');
+        selfTestAssert(
+          aggregateLines.length === 1 &&
+            aggregateLines[0] ===
+              'PostHog query failed: fetch failed (ETIMEDOUT, ECONNREFUSED); retrying in 5 s (attempt 1 of 3)',
+          'network retry',
+          `aggregate retry stderr wrong: ${JSON.stringify(aggregateCapture.state.text)}`
+        );
+
+        // (d) An HTTP status is never retried.
         let httpCalls = 0;
         const httpCapture = makeCapture();
         const httpFailure = await postHogQueryWithRetry({
