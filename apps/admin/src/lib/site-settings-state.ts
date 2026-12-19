@@ -51,6 +51,8 @@ const TEXT_FIELDS = [
   'contactPhone',
 ] as const;
 
+type SiteSettingsTextField = (typeof TEXT_FIELDS)[number];
+
 export type SiteSettingsFieldErrors = { [field: string]: string };
 
 /**
@@ -195,4 +197,24 @@ export function fieldErrorsFromDetails(details: unknown): SiteSettingsFieldError
     }
   }
   return errors;
+}
+
+/** #377: split one error map for the Site tab. Every TEXT_FIELDS member with
+ * an inline message slot stays there; aboutStory (no inline error paragraph)
+ * and every nonmember (logo, banner, unknown server paths) go to the
+ * accessible summary. */
+export function partitionSiteFieldErrors(errors: SiteSettingsFieldErrors): {
+  byField: Partial<Record<SiteSettingsTextField, string>>;
+  unrendered: ReadonlyArray<readonly [string, string]>;
+} {
+  const byField: Partial<Record<SiteSettingsTextField, string>> = {};
+  const unrendered: [string, string][] = [];
+  for (const [field, message] of Object.entries(errors)) {
+    if (field !== 'aboutStory' && TEXT_FIELDS.includes(field as SiteSettingsTextField)) {
+      byField[field as SiteSettingsTextField] = message;
+    } else {
+      unrendered.push([field, message]);
+    }
+  }
+  return { byField, unrendered };
 }

@@ -31,6 +31,7 @@ import {
   type ReactNode,
   type SVGProps,
   useEffect,
+  useId,
   useRef,
   useState,
 } from 'react';
@@ -43,6 +44,7 @@ import {
   buildSiteSettingsSavePayload,
   fieldErrorsFromDetails,
   isSiteSettingsDirty,
+  partitionSiteFieldErrors,
   SITE_TAB_CARD_CLASSES,
   SITE_TAB_CARD_CONTENT_CLASSES,
   SITE_TAB_FIELD_ERROR_CLASSES,
@@ -118,6 +120,12 @@ const ICON_FIELDS: {
   { key: 'contactEmail', label: 'Studio email', icon: GmailIcon },
 ];
 
+const SUMMARY_ERROR_LABELS = new Map<string, string>([
+  ['aboutStory', 'About story'],
+  ['logoImageKey', 'Logo'],
+  ['bannerIsActive', 'Banner active'],
+]);
+
 // The compact row (the ruled variant C): from `sm` up the label is
 // right-aligned in a 10rem column and the control fills the rest; below
 // `sm` the row stacks, label above a full-width control (#356). No
@@ -142,6 +150,7 @@ export function SiteTab() {
   const [baseline, setBaseline] = useState<SiteSettingsEditorState | null>(null);
   const [appliedSettings, setAppliedSettings] = useState<SiteSettings | null>(null);
   const [fieldErrors, setFieldErrors] = useState<SiteSettingsFieldErrors>({});
+  const fieldIdPrefix = useId();
 
   // The logo loop (M7 #215, the #214 Cover card ported to the 'site-logo'
   // purpose): presign → XHR PUT → the staging key rides the NEXT save.
@@ -175,7 +184,19 @@ export function SiteTab() {
       setEditorState(latestSavedState);
       setBaseline(latestSavedState);
       setAppliedSettings(settings);
+      setFieldErrors({});
     }
+  }
+
+  // Retire only the changed field's previous error; the next validation or
+  // server response replaces the whole map.
+  function retireFieldError(key: string) {
+    setFieldErrors((prev) => {
+      if (!Object.hasOwn(prev, key)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
   }
 
   async function presign(req: MediaPresignRequest): Promise<MediaPresignResponse> {
@@ -205,6 +226,7 @@ export function SiteTab() {
         URL.revokeObjectURL(previewUrlRef.current);
       }
       previewUrlRef.current = next.previewUrl;
+      retireFieldError('logoImageKey');
       setEditorState((prev) => (prev ? { ...prev, logoImageKey: next.stagingKey } : prev));
     }
   }
@@ -240,6 +262,7 @@ export function SiteTab() {
       previewUrlRef.current = null;
     }
     setLogoStatus({ phase: 'idle' });
+    retireFieldError('logoImageKey');
     // Three-state encoding: null = explicit clear on the next save.
     setEditorState((prev) => (prev ? { ...prev, logoImageKey: null } : prev));
   }
@@ -300,60 +323,81 @@ export function SiteTab() {
     );
   }
 
+  const { byField, unrendered } = partitionSiteFieldErrors(fieldErrors);
+  const aboutStoryError = unrendered.find(([key]) => key === 'aboutStory')?.[1];
+  const errorIdFor = (field: string) => `${fieldIdPrefix}-${field}-error`;
+  const summaryTitleId = `${fieldIdPrefix}-summary-title`;
+  const summaryListId = `${fieldIdPrefix}-summary-list`;
+
   function setField(key: TextKeys, value: string) {
+    retireFieldError(key);
     setEditorState((prev) => (prev ? { ...prev, [key]: value } : prev));
   }
 
   // Arrow consts (not hoisted fn declarations): created after the early
   // returns, so `editorState`'s non-null narrowing holds inside them.
-  const textField = (key: TextKeys, label: string, placeholder?: string) => (
-    <Row key={key} label={label}>
-      <Input
-        aria-label={label}
-        className='h-8 text-sm'
-        value={editorState[key]}
-        placeholder={placeholder}
-        disabled={saving}
-        onChange={(e) => setField(key, e.target.value)}
-      />
-      {fieldErrors[key] ? (
-        <p className={`${SITE_TAB_FIELD_ERROR_CLASSES} text-destructive text-xs`}>
-          {fieldErrors[key]}
-        </p>
-      ) : null}
-    </Row>
-  );
+  const textField = (key: TextKeys, label: string, placeholder?: string) => {
+    const error = byField[key];
+    const errorId = errorIdFor(key);
+    return (
+      <Row key={key} label={label}>
+        <Input
+          aria-label={label}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+          data-site-inline-error={error ? '' : undefined}
+          className='h-8 text-sm'
+          value={editorState[key]}
+          placeholder={placeholder}
+          disabled={saving}
+          onChange={(e) => setField(key, e.target.value)}
+        />
+        {error ? (
+          <p id={errorId} className={`${SITE_TAB_FIELD_ERROR_CLASSES} text-destructive text-xs`}>
+            {error}
+          </p>
+        ) : null}
+      </Row>
+    );
+  };
 
   const iconTextField = (
     key: TextKeys,
     label: string,
     Icon: ComponentType<SVGProps<SVGSVGElement>>,
     placeholder?: string
-  ) => (
-    <Row
-      key={key}
-      label={
-        <span className='inline-flex items-center gap-1.5'>
-          <Icon className='size-3.5' />
-          {label}
-        </span>
-      }
-    >
-      <Input
-        aria-label={label}
-        className='h-8 text-sm'
-        value={editorState[key]}
-        placeholder={placeholder}
-        disabled={saving}
-        onChange={(e) => setField(key, e.target.value)}
-      />
-      {fieldErrors[key] ? (
-        <p className={`${SITE_TAB_FIELD_ERROR_CLASSES} text-destructive text-xs`}>
-          {fieldErrors[key]}
-        </p>
-      ) : null}
-    </Row>
-  );
+  ) => {
+    const error = byField[key];
+    const errorId = errorIdFor(key);
+    return (
+      <Row
+        key={key}
+        label={
+          <span className='inline-flex items-center gap-1.5'>
+            <Icon className='size-3.5' />
+            {label}
+          </span>
+        }
+      >
+        <Input
+          aria-label={label}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+          data-site-inline-error={error ? '' : undefined}
+          className='h-8 text-sm'
+          value={editorState[key]}
+          placeholder={placeholder}
+          disabled={saving}
+          onChange={(e) => setField(key, e.target.value)}
+        />
+        {error ? (
+          <p id={errorId} className={`${SITE_TAB_FIELD_ERROR_CLASSES} text-destructive text-xs`}>
+            {error}
+          </p>
+        ) : null}
+      </Row>
+    );
+  };
 
   const handleSave = () => {
     // A double click can beat the disabled render: the synchronous guard
@@ -407,6 +451,35 @@ export function SiteTab() {
         onSave={handleSave}
         onDiscard={handleDiscard}
       />
+      {unrendered.length > 0 ? (
+        <div
+          data-site-error-summary=''
+          role='region'
+          aria-labelledby={summaryTitleId}
+          aria-describedby={summaryListId}
+          tabIndex={-1}
+          className='space-y-1 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm'
+        >
+          <p id={summaryTitleId} className='font-medium text-destructive text-xs'>
+            Fix the highlighted fields.
+          </p>
+          <ul id={summaryListId} className='list-disc space-y-0.5 pl-4 text-xs'>
+            {unrendered.map(([key, message]) => {
+              const label = SUMMARY_ERROR_LABELS.get(key);
+              return (
+                <li key={key}>
+                  {label ? (
+                    <>
+                      <span className='font-medium'>{label}</span>{' '}
+                    </>
+                  ) : null}
+                  <span id={errorIdFor(key)}>{message}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
       {isError ? (
         <div
           role='alert'
@@ -521,6 +594,8 @@ export function SiteTab() {
           <Row label='About story'>
             <Textarea
               aria-label='About story'
+              aria-invalid={aboutStoryError ? true : undefined}
+              aria-describedby={aboutStoryError ? errorIdFor('aboutStory') : undefined}
               rows={4}
               className='text-sm'
               value={editorState.aboutStory}
@@ -554,9 +629,10 @@ export function SiteTab() {
                 id='bannerIsActive-input'
                 checked={editorState.bannerIsActive}
                 disabled={saving}
-                onCheckedChange={(checked) =>
-                  setEditorState({ ...editorState, bannerIsActive: checked === true })
-                }
+                onCheckedChange={(checked) => {
+                  retireFieldError('bannerIsActive');
+                  setEditorState({ ...editorState, bannerIsActive: checked === true });
+                }}
               />
               Show the announcement banner
             </label>
