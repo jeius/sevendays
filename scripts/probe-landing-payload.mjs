@@ -10,15 +10,27 @@
 //
 // Usage:
 //   node scripts/probe-landing-payload.mjs payload --base <https-origin> [--now <ISO-8601>]
-// Exit codes: 0 success | 1 measurement failure | 2 usage error.
+//   node scripts/probe-landing-payload.mjs posthog --host <hostname> [--host <hostname>...] --now <ISO-8601> --window-days <7|28>
+//   node scripts/probe-landing-payload.mjs self-test
+// Exit codes: 0 success | 1 measurement or query failure | 2 usage error.
 
 import { chromium, devices } from '@playwright/test';
 
 const HERO_SELECTOR = '[data-home-composition="darkroom-atelier"] section img';
 const FRAME_CONTROL_SELECTOR = 'button[aria-label^="Show studio frame"]';
 const IOS_NOTE = 'Real iOS Safari was not measured (Chromium emulation only).';
-const USAGE =
-  'Usage: node scripts/probe-landing-payload.mjs payload --base <https-origin> [--now <ISO-8601>]';
+const POSTHOG_DEFAULT_API_HOST = 'https://us.i.posthog.com';
+const WIRE_BYTES_NOTE =
+  "Wire bytes are Chromium's encoded length for each response, not a body-only size; the edge re-encodes every request, so they vary slightly between runs and typically sit a few hundred bytes above a body-only curl count.";
+const USAGE = [
+  'Usage:',
+  '  node scripts/probe-landing-payload.mjs payload --base <https-origin> [--now <ISO-8601>]',
+  '  node scripts/probe-landing-payload.mjs posthog --host <hostname> [--host <hostname>...] --now <ISO-8601> --window-days <7|28>',
+  '  node scripts/probe-landing-payload.mjs self-test',
+].join('\n');
+
+const ISO_UTC_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
+const POSTHOG_COLUMNS = ['host', 'device_type', 'lcp_p75', 'n'];
 
 const MIME_BY_FORMAT = {
   jpeg: 'image/jpeg',
@@ -32,7 +44,27 @@ class UsageError extends Error {}
 
 class MeasurementError extends Error {}
 
+class QueryError extends Error {}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isValidUtcTimestamp(value) {
+  if (!ISO_UTC_TIMESTAMP.test(value)) return false;
+  if (Number.isNaN(Date.parse(value))) return false;
+  const [datePart, timePart] = value.slice(0, -1).split('T');
+  const [year, month, day] = datePart.split('-').map(Number);
+  const [timeWithoutFraction] = timePart.split('.');
+  const [hour, minute, second] = timeWithoutFraction.split(':').map(Number);
+  const check = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day &&
+    check.getUTCHours() === hour &&
+    check.getUTCMinutes() === minute &&
+    check.getUTCSeconds() === second
+  );
+}
 
 function phoneContextOptions() {
   const options = {};
@@ -156,7 +188,23 @@ function installLcpObserver() {
 const heroLocator = (page) => page.locator(HERO_SELECTOR).first();
 
 function readHeroCurrentSrc(page) {
-  return heroLocator(page).evaluate((img) => img.currentSrc || img.src || null);
+  return page.evaluate(
+    (selector) => document.querySelector(selector)?.currentSrc ?? null,
+    HERO_SELECTOR
+  );
+}
+
+async function pollFrameControlCount(page) {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    const count = await page.evaluate(
+      (selector) => document.querySelectorAll(selector).length,
+      FRAME_CONTROL_SELECTOR
+    );
+    if (count > 0) return count;
+    if (Date.now() >= deadline) return 0;
+    await sleep(250);
+  }
 }
 
 async function collectResponse(response) {
@@ -253,10 +301,12 @@ async function decodeImageDimensions(page, base64, mime, url) {
 }
 
 async function measureFrame(page, context, url, isFirstPainted, firstPaintedResponse) {
-  let response = await context.request.get(url, { headers: { 'accept-encoding': 'identity' } });
-  if (response.status() === 429) {
+  const requestOptions = { headers: { 'accept-encoding': 'identity' } };
+  let response;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    response = await context.request.get(url, requestOptions);
+    if (response.status() !== 429 || attempt === 1) break;
     await sleep(30_000);
-    response = await context.request.get(url, { headers: { 'accept-encoding': 'identity' } });
   }
   const status = response.status();
   if (status >= 400) {
@@ -384,12 +434,12 @@ async function measureFirstLoad(context, profile, base) {
   if (heroState !== 'loaded') {
     let failedSrc = null;
     try {
-      failedSrc = await hero.evaluate((img) => img.currentSrc || img.src || null);
+      failedSrc = await readHeroCurrentSrc(page);
     } catch {}
     throw new MeasurementError(`hero image failed to load${failedSrc ? `: ${failedSrc}` : ''}`);
   }
 
-  const firstPaintedUrl = await hero.evaluate((img) => img.currentSrc || img.src || null);
+  const firstPaintedUrl = await readHeroCurrentSrc(page);
   if (!firstPaintedUrl) {
     throw new MeasurementError('missing required measurement: first-painted hero currentSrc');
   }
@@ -409,7 +459,7 @@ async function measureFirstLoad(context, profile, base) {
   );
   while (!idleSettled) {
     const current = await readHeroCurrentSrc(page);
-    if (current !== firstPaintedUrl) {
+    if (current !== null && current !== firstPaintedUrl) {
       throw new MeasurementError('rotation before first network idle');
     }
     await Promise.race([idlePromise, sleep(250)]);
@@ -419,27 +469,23 @@ async function measureFirstLoad(context, profile, base) {
     throw new MeasurementError(`networkidle not reached within 60 s: ${errorMessage(idleError)}`);
   }
 
-  const pageFacts = await page.evaluate(
-    ({ heroSelector, controlSelector }) => {
-      const img = document.querySelector(heroSelector);
-      let slot = img ? img.parentElement : null;
-      while (slot && getComputedStyle(slot).overflow === 'visible') slot = slot.parentElement;
-      const rect = img ? img.getBoundingClientRect() : null;
-      const navigation = performance.getEntriesByType('navigation')[0];
-      return {
-        innerWidth: window.innerWidth,
-        innerHeight: window.innerHeight,
-        devicePixelRatio: window.devicePixelRatio,
-        userAgent: navigator.userAgent,
-        lcp: window.__probeLcp ?? null,
-        ttfb: navigation ? navigation.responseStart : null,
-        slot: slot ? { width: slot.clientWidth, height: slot.clientHeight } : null,
-        imageBox: rect ? { width: rect.width, height: rect.height } : null,
-        controls: document.querySelectorAll(controlSelector).length,
-      };
-    },
-    { heroSelector: HERO_SELECTOR, controlSelector: FRAME_CONTROL_SELECTOR }
-  );
+  const pageFacts = await page.evaluate((heroSelector) => {
+    const img = document.querySelector(heroSelector);
+    let slot = img ? img.parentElement : null;
+    while (slot && getComputedStyle(slot).overflow === 'visible') slot = slot.parentElement;
+    const rect = img ? img.getBoundingClientRect() : null;
+    const navigation = performance.getEntriesByType('navigation')[0];
+    return {
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      devicePixelRatio: window.devicePixelRatio,
+      userAgent: navigator.userAgent,
+      lcp: window.__probeLcp ?? null,
+      ttfb: navigation ? navigation.responseStart : null,
+      slot: slot ? { width: slot.clientWidth, height: slot.clientHeight } : null,
+      imageBox: rect ? { width: rect.width, height: rect.height } : null,
+    };
+  }, HERO_SELECTOR);
 
   const { expected } = profile;
   if (
@@ -497,14 +543,10 @@ async function measureFirstLoad(context, profile, base) {
 
   let browserAcceptEncoding = null;
   if (profile.key === 'desktop') {
-    const documentResponse =
-      responses.find(
-        (response) => response.resourceType === 'document' && response.url === `${base}/`
-      ) ?? responses.find((response) => response.resourceType === 'document');
-    browserAcceptEncoding =
-      documentResponse?.acceptEncoding ??
-      responses.find((response) => response.acceptEncoding)?.acceptEncoding ??
-      null;
+    browserAcceptEncoding = firstPaintedResponse.acceptEncoding;
+    if (!browserAcceptEncoding) {
+      throw new MeasurementError('missing required measurement: browser accept-encoding');
+    }
   }
 
   const imageResponses = responses.filter((response) => response.resourceType === 'image');
@@ -513,7 +555,8 @@ async function measureFirstLoad(context, profile, base) {
     0
   );
 
-  const reel = await observeReelFrames(page, firstPaintedUrl, pageFacts.controls);
+  const controlCount = await pollFrameControlCount(page);
+  const reel = await observeReelFrames(page, firstPaintedUrl, controlCount);
   const frames = [];
   for (const url of reel.frames) {
     frames.push(
@@ -526,7 +569,7 @@ async function measureFirstLoad(context, profile, base) {
     lcp: pageFacts.lcp,
     slot: pageFacts.slot,
     imageBox: pageFacts.imageBox,
-    controls: pageFacts.controls,
+    controls: controlCount,
     reelMode: reel.mode,
     frames,
     totalFirstLoadImageBytes,
@@ -611,7 +654,7 @@ function renderProfile(profile, result) {
     `Measured ${result.measuredAt} · viewport ${result.viewport.width}×${result.viewport.height} · DPR ${formatNumber(result.viewport.dpr)} · mobile ${result.viewport.mobile} · UA ${result.viewport.userAgent}`
   );
   if (profile.key === 'desktop') {
-    lines.push(`Browser Accept-Encoding: ${result.browserAcceptEncoding ?? 'unknown'}`);
+    lines.push(`Browser Accept-Encoding: ${result.browserAcceptEncoding}`);
   }
   lines.push('');
   lines.push('### Hero');
@@ -650,6 +693,7 @@ function renderProfile(profile, result) {
       ])
     )
   );
+  lines.push('');
   lines.push(
     `Total first-load image bytes: ${result.totalFirstLoadImageBytes} bytes across ${result.imageCount} images`
   );
@@ -658,6 +702,7 @@ function renderProfile(profile, result) {
     lines.push('### Entry JS');
     lines.push('');
     lines.push(...renderEntryTable(result.entryScripts));
+    lines.push('');
     lines.push(
       `JS total: ${sumWire(result.entryScripts)} wire / ${sumDecoded(result.entryScripts)} decoded bytes`
     );
@@ -665,12 +710,12 @@ function renderProfile(profile, result) {
     lines.push('### Entry CSS');
     lines.push('');
     lines.push(...renderEntryTable(result.entryStylesheets));
+    lines.push('');
     lines.push(
       `CSS total: ${sumWire(result.entryStylesheets)} wire / ${sumDecoded(result.entryStylesheets)} decoded bytes`
     );
-    lines.push(
-      `Wire bytes are Chromium's encoded length for each response, response headers included on HTTP/2; the edge re-encodes every request, so they vary slightly between runs and typically sit a few hundred bytes above a body-only curl count.`
-    );
+    lines.push('');
+    lines.push(WIRE_BYTES_NOTE);
   }
   lines.push('');
   lines.push('### Server response time (context for #416)');
@@ -736,10 +781,462 @@ function parsePayloadArgs(argv) {
   if (parsed.username || parsed.password || path || parsed.search || parsed.hash) {
     throw new UsageError('--base must be an https origin with no path, query or fragment');
   }
-  if (now !== null && Number.isNaN(Date.parse(now))) {
-    throw new UsageError('--now must be an ISO-8601 timestamp');
+  if (now !== null && !isValidUtcTimestamp(now)) {
+    throw new UsageError('--now must be an ISO-8601 UTC timestamp');
   }
   return { base: parsed.origin, now };
+}
+
+function computeWindow(now, windowDays) {
+  const [year, month, day] = now.slice(0, 10).split('-').map(Number);
+  const untilDate = new Date(Date.UTC(year, month - 1, day));
+  const sinceDate = new Date(untilDate.getTime() - windowDays * 86_400_000);
+  const formatDay = (date) => `${date.toISOString().slice(0, 10)} 00:00:00`;
+  return { since: formatDay(sinceDate), until: formatDay(untilDate) };
+}
+
+function escapeHogqlString(value) {
+  return value.replaceAll("'", "''");
+}
+
+function buildLcpHogql(range, hosts) {
+  const hostList = hosts.map((host) => `'${escapeHogqlString(host)}'`).join(', ');
+  return [
+    'select properties.$host as host, properties.$device_type as device_type,',
+    '  quantile(0.75)(properties.$web_vitals_LCP_value) as lcp_p75,',
+    '  count(properties.$web_vitals_LCP_value) as n',
+    'from events',
+    "where event = '$web_vitals'",
+    `  and timestamp >= toDateTime('${range.since}', 'UTC')`,
+    `  and timestamp < toDateTime('${range.until}', 'UTC')`,
+    `  and properties.$host in (${hostList})`,
+    "  and properties.$pathname = '/'",
+    'group by host, device_type',
+    'order by lcp_p75 desc',
+  ].join('\n');
+}
+
+function parsePostHogResponse(body) {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) return null;
+  if (body.error !== undefined && body.error !== null) return null;
+  const { columns, results } = body;
+  if (!Array.isArray(columns) || columns.length !== POSTHOG_COLUMNS.length) return null;
+  for (let i = 0; i < POSTHOG_COLUMNS.length; i += 1) {
+    if (columns[i] !== POSTHOG_COLUMNS[i]) return null;
+  }
+  if (!Array.isArray(results)) return null;
+  const rows = [];
+  for (const entry of results) {
+    if (!Array.isArray(entry) || entry.length !== 4) return null;
+    const [host, deviceType, lcpP75, n] = entry;
+    if (lcpP75 !== null && !(typeof lcpP75 === 'number' && Number.isFinite(lcpP75))) {
+      return null;
+    }
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) return null;
+    if (lcpP75 === null && n !== 0) return null;
+    rows.push({ host, deviceType, lcpP75, n });
+  }
+  return rows;
+}
+
+function redactionSecrets(apiKey, projectId) {
+  const values = [apiKey, projectId].filter(
+    (value) => typeof value === 'string' && value.length > 0
+  );
+  return [...new Set(values)].sort((left, right) => right.length - left.length);
+}
+
+function redactText(text, secrets) {
+  let result = String(text);
+  for (const secret of secrets) {
+    result = result.replaceAll(secret, '<redacted>');
+  }
+  return result;
+}
+
+function writeRedacted(stream, text, secrets) {
+  const redacted = text
+    .split('\n')
+    .map((line) => redactText(line, secrets))
+    .join('\n');
+  stream.write(redacted.endsWith('\n') ? redacted : `${redacted}\n`);
+}
+
+function posthogEnv(env) {
+  const apiKey =
+    typeof env.POSTHOG_PERSONAL_API_KEY === 'string' ? env.POSTHOG_PERSONAL_API_KEY : '';
+  const projectId = typeof env.POSTHOG_PROJECT_ID === 'string' ? env.POSTHOG_PROJECT_ID : '';
+  const configuredHost =
+    typeof env.POSTHOG_API_HOST === 'string' ? env.POSTHOG_API_HOST.trim() : '';
+  const apiHost = configuredHost.length > 0 ? configuredHost : POSTHOG_DEFAULT_API_HOST;
+  const missing = [];
+  if (apiKey.length === 0) missing.push('POSTHOG_PERSONAL_API_KEY');
+  if (projectId.length === 0) missing.push('POSTHOG_PROJECT_ID');
+  return { apiKey, projectId, apiHost, missing };
+}
+
+function describePostHogHttpFailure(status, body) {
+  let line = `PostHog query failed: HTTP ${status}`;
+  if (
+    body !== null &&
+    typeof body === 'object' &&
+    typeof body.code === 'string' &&
+    body.code.length > 0
+  ) {
+    const code = body.code.replaceAll('\n', ' ').replaceAll('\r', ' ');
+    line += ` (code: ${code})`;
+  }
+  if (status === 401 || status === 403 || status === 404) {
+    line += ' (check POSTHOG_API_HOST; PostHog private queries use https://us.posthog.com)';
+  }
+  return line;
+}
+
+async function postHogQuery({ apiHost, projectId, apiKey, query, fetchImpl = fetch }) {
+  const base = apiHost.replace(/\/+$/, '');
+  let response;
+  let bodyText;
+  try {
+    response = await fetchImpl(`${base}/api/projects/${projectId}/query/`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        query: { kind: 'HogQLQuery', query },
+      }),
+    });
+    bodyText = await response.text();
+  } catch (error) {
+    return { ok: false, line: `PostHog query failed: ${errorMessage(error)}` };
+  }
+  let body = null;
+  if (bodyText.length > 0) {
+    try {
+      body = JSON.parse(bodyText);
+    } catch {
+      body = null;
+    }
+  }
+  if (!response.ok) {
+    return { ok: false, line: describePostHogHttpFailure(response.status, body) };
+  }
+  const rows = parsePostHogResponse(body);
+  if (rows === null) {
+    return { ok: false, line: 'Unexpected PostHog response' };
+  }
+  return { ok: true, rows };
+}
+
+function renderPostHogPreamble(hosts, windowDays, range) {
+  return [
+    '## Home-route LCP p75 (PostHog web-vitals)',
+    `Hosts: ${hosts.join(', ')}`,
+    `Window: ${range.since} to ${range.until} UTC (${windowDays} complete days)`,
+  ];
+}
+
+function renderHogqlBlock(query) {
+  return ['```sql', ...query.split('\n'), '```'];
+}
+
+function renderPostHogQueryPreview(hosts, windowDays, range, query) {
+  return [...renderPostHogPreamble(hosts, windowDays, range), '', ...renderHogqlBlock(query)].join(
+    '\n'
+  );
+}
+
+function posthogTableRow(host, device, rows) {
+  const row = rows.find((entry) => entry.host === host && entry.deviceType === device);
+  if (!row) return [host, device, '-', '-', '0'];
+  const ms = row.lcpP75 === null ? null : Math.round(row.lcpP75);
+  const msCell = ms === null ? '-' : String(ms);
+  const secondsCell = ms === null ? '-' : (ms / 1000).toFixed(2);
+  const nCell = row.n < 100 ? `${row.n} ⚠ low sample` : String(row.n);
+  return [host, device, msCell, secondsCell, nCell];
+}
+
+function renderPostHogReport({ hosts, windowDays, range, query, rows }) {
+  const lines = renderPostHogPreamble(hosts, windowDays, range);
+  lines.push('');
+  lines.push(...renderHogqlBlock(query));
+  lines.push('');
+  const tableRows = [];
+  for (const host of hosts) {
+    for (const device of ['Desktop', 'Mobile']) {
+      tableRows.push(posthogTableRow(host, device, rows));
+    }
+  }
+  lines.push(...renderTable(['Host', 'Device', 'LCP p75 (ms)', 'LCP p75 (s)', 'n'], tableRows));
+  const excludedLines = [];
+  for (const host of hosts) {
+    const excluded = rows.filter(
+      (row) =>
+        row.host === host &&
+        row.deviceType !== 'Desktop' &&
+        row.deviceType !== 'Mobile' &&
+        row.n > 0
+    );
+    if (excluded.length > 0) {
+      excludedLines.push(
+        `Excluded device types (${host}): ${excluded.map((row) => `${String(row.deviceType)}: n = ${row.n}`).join('; ')}`
+      );
+    }
+  }
+  if (excludedLines.length > 0) {
+    lines.push('');
+    lines.push(...excludedLines);
+  }
+  return lines.join('\n');
+}
+
+async function runPosthog(options) {
+  const range = computeWindow(options.now, options.windowDays);
+  const query = buildLcpHogql(range, options.hosts);
+  const env = posthogEnv(process.env);
+  const secrets = redactionSecrets(env.apiKey, env.projectId);
+  if (env.missing.length > 0) {
+    writeRedacted(
+      process.stdout,
+      renderPostHogQueryPreview(options.hosts, options.windowDays, range, query),
+      secrets
+    );
+    throw new UsageError(`Missing environment variables: ${env.missing.join(', ')}`);
+  }
+  const outcome = await postHogQuery({
+    apiHost: env.apiHost,
+    projectId: env.projectId,
+    apiKey: env.apiKey,
+    query,
+  });
+  if (!outcome.ok) {
+    throw new QueryError(redactText(outcome.line, secrets));
+  }
+  const report = renderPostHogReport({
+    hosts: options.hosts,
+    windowDays: options.windowDays,
+    range,
+    query,
+    rows: outcome.rows,
+  });
+  writeRedacted(process.stdout, report, secrets);
+  return 0;
+}
+
+function parsePosthogArgs(argv) {
+  const hosts = [];
+  let now = null;
+  let windowDays = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--host' || arg === '--now' || arg === '--window-days') {
+      const value = argv[i + 1];
+      if (!value || value.startsWith('--')) {
+        throw new UsageError(`${arg} requires a value`);
+      }
+      if (arg === '--host') hosts.push(value);
+      else if (arg === '--now') now = value;
+      else windowDays = value;
+      i += 1;
+    } else {
+      throw new UsageError(`unknown argument for posthog: ${arg}`);
+    }
+  }
+  if (hosts.length === 0) throw new UsageError('at least one --host is required');
+  if (now === null) throw new UsageError('--now is required');
+  if (!isValidUtcTimestamp(now)) {
+    throw new UsageError('--now must be an ISO-8601 UTC timestamp');
+  }
+  if (windowDays === null) throw new UsageError('--window-days is required');
+  if (windowDays !== '7' && windowDays !== '28') {
+    throw new UsageError('--window-days must be 7 or 28');
+  }
+  return { hosts, now, windowDays: Number(windowDays) };
+}
+
+function selfTestAssert(condition, checkName, detail) {
+  if (!condition) {
+    throw new Error(`self-test failed: ${checkName}${detail ? `: ${detail}` : ''}`);
+  }
+}
+
+function runSelfTest() {
+  const range = { since: '2026-12-12 00:00:00', until: '2026-12-19 00:00:00' };
+  const hosts = ['a.example', 'b.example'];
+  const query = buildLcpHogql(range, hosts);
+  const checks = [
+    {
+      name: 'window computation',
+      run: () => {
+        const seven = computeWindow('2026-12-19T15:00:00Z', 7);
+        selfTestAssert(
+          seven.since === '2026-12-12 00:00:00' && seven.until === '2026-12-19 00:00:00',
+          'window computation',
+          `7 days gave ${seven.since} to ${seven.until}`
+        );
+        const twentyEight = computeWindow('2026-12-19T15:00:00Z', 28);
+        selfTestAssert(
+          twentyEight.since === '2026-11-21 00:00:00' &&
+            twentyEight.until === '2026-12-19 00:00:00',
+          'window computation',
+          `28 days gave ${twentyEight.since} to ${twentyEight.until}`
+        );
+      },
+    },
+    {
+      name: 'HogQL rendering',
+      run: () => {
+        selfTestAssert(
+          query.includes("toDateTime('2026-12-12 00:00:00', 'UTC')"),
+          'HogQL rendering',
+          'missing since bound'
+        );
+        selfTestAssert(
+          query.includes("< toDateTime('2026-12-19 00:00:00', 'UTC')"),
+          'HogQL rendering',
+          'missing until bound'
+        );
+        selfTestAssert(
+          query.includes("properties.$host in ('a.example', 'b.example')"),
+          'HogQL rendering',
+          'missing host list'
+        );
+        selfTestAssert(
+          query.includes("properties.$pathname = '/'"),
+          'HogQL rendering',
+          'missing pathname predicate'
+        );
+      },
+    },
+    {
+      name: 'report rendering',
+      run: () => {
+        const report = renderPostHogReport({
+          hosts: ['a.example', 'b.example'],
+          windowDays: 7,
+          range,
+          query,
+          rows: [
+            { host: 'a.example', deviceType: 'Desktop', lcpP75: 900, n: 99 },
+            { host: 'a.example', deviceType: 'Tablet', lcpP75: 1200, n: 3 },
+            { host: 'b.example', deviceType: 'Desktop', lcpP75: 900, n: 100 },
+          ],
+        });
+        const lines = report.split('\n');
+        const low = lines.find((line) => line.startsWith('| a.example | Desktop |'));
+        selfTestAssert(
+          low?.includes(' ⚠ low sample') === true,
+          'report rendering',
+          'n = 99 lacks low-sample marker'
+        );
+        const enough = lines.find((line) => line.startsWith('| b.example | Desktop |'));
+        selfTestAssert(
+          enough !== undefined && !enough.includes('⚠'),
+          'report rendering',
+          'n = 100 carries low-sample marker'
+        );
+        selfTestAssert(
+          lines.includes('| a.example | Mobile | - | - | 0 |'),
+          'report rendering',
+          'missing Mobile row is not - | - | 0'
+        );
+        selfTestAssert(
+          lines.includes('Excluded device types (a.example): Tablet: n = 3'),
+          'report rendering',
+          'Tablet row missing from excluded line'
+        );
+        selfTestAssert(
+          !lines.some((line) => line.startsWith('|') && line.includes('Tablet')),
+          'report rendering',
+          'Tablet rendered as a table row'
+        );
+      },
+    },
+    {
+      name: 'response validation',
+      run: () => {
+        const wellFormed = ['host', 'device_type', 'lcp_p75', 'n'];
+        selfTestAssert(
+          parsePostHogResponse({ columns: ['host'], results: [[1]] }) === null,
+          'response validation',
+          'wrong columns accepted'
+        );
+        selfTestAssert(
+          parsePostHogResponse({
+            columns: wellFormed,
+            results: [['h', 'Desktop', 'x', 3]],
+          }) === null,
+          'response validation',
+          'non-numeric lcp_p75 accepted'
+        );
+        selfTestAssert(
+          parsePostHogResponse({
+            columns: wellFormed,
+            results: [['h', 'Desktop', null, 5]],
+          }) === null,
+          'response validation',
+          'null lcp_p75 with n > 0 accepted'
+        );
+        selfTestAssert(
+          parsePostHogResponse({
+            columns: wellFormed,
+            results: [['h', 'Desktop', 900, 5]],
+            error: 'boom',
+          }) === null,
+          'response validation',
+          'error body accepted'
+        );
+        const accepted = parsePostHogResponse({
+          columns: wellFormed,
+          results: [['h', 'Desktop', 900, 5]],
+        });
+        selfTestAssert(
+          Array.isArray(accepted) && accepted.length === 1,
+          'response validation',
+          'well-formed body rejected'
+        );
+      },
+    },
+    {
+      name: 'redaction',
+      run: () => {
+        const secrets = redactionSecrets('k123', '987');
+        selfTestAssert(
+          redactText('HTTP 401 k123 /projects/987', secrets) ===
+            'HTTP 401 <redacted> /projects/<redacted>',
+          'redaction',
+          'secret values not redacted'
+        );
+      },
+    },
+    {
+      name: 'format sniff',
+      run: () => {
+        const samples = [
+          [Buffer.from([0xff, 0xd8, 0xff]), 'jpeg'],
+          [Buffer.from([0x89, 0x50, 0x4e, 0x47]), 'png'],
+          [Buffer.from('RIFF0000WEBP'), 'webp'],
+          [Buffer.from('0000ftypavif'), 'avif'],
+          [Buffer.from('GIF89a'), 'gif'],
+        ];
+        for (const [bytes, expected] of samples) {
+          selfTestAssert(
+            sniffImageFormat(bytes) === expected,
+            'format sniff',
+            `expected ${expected}, got ${sniffImageFormat(bytes)}`
+          );
+        }
+        selfTestAssert(
+          sniffImageFormat([0, 1, 2]) === 'unknown',
+          'format sniff',
+          'unknown magic number not unknown'
+        );
+      },
+    },
+  ];
+  for (const check of checks) check.run();
+  return `self-test ok (${checks.length} checks)`;
 }
 
 async function main(argv) {
@@ -750,18 +1247,32 @@ async function main(argv) {
     process.stdout.write(`${report}\n`);
     return 0;
   }
+  if (command === 'posthog') {
+    const options = parsePosthogArgs(rest);
+    return await runPosthog(options);
+  }
+  if (command === 'self-test') {
+    if (rest.length > 0) throw new UsageError(`unknown argument for self-test: ${rest[0]}`);
+    process.stdout.write(`${runSelfTest()}\n`);
+    return 0;
+  }
   throw new UsageError(command ? `unknown subcommand: ${command}` : 'missing subcommand');
 }
 
+const cliCommand = process.argv[2];
+const cliPosthogEnv = cliCommand === 'posthog' ? posthogEnv(process.env) : null;
+const cliSecrets = cliPosthogEnv
+  ? redactionSecrets(cliPosthogEnv.apiKey, cliPosthogEnv.projectId)
+  : [];
 try {
   process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
   if (error instanceof UsageError) {
-    console.error(error.message);
-    console.error(USAGE);
+    writeRedacted(process.stderr, error.message, cliSecrets);
+    writeRedacted(process.stderr, USAGE, cliSecrets);
     process.exitCode = 2;
   } else {
-    console.error(errorMessage(error));
+    writeRedacted(process.stderr, errorMessage(error), cliSecrets);
     process.exitCode = 1;
   }
 }
