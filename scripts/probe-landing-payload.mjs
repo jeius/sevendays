@@ -9,8 +9,8 @@
 // The canonical record is the #408 comment.
 //
 // Usage:
-//   node scripts/probe-landing-payload.mjs payload --base <https-origin> [--now <ISO-8601>]
-//   node scripts/probe-landing-payload.mjs posthog --host <hostname> [--host <hostname>...] --now <ISO-8601> --window-days <7|28>
+//   node scripts/probe-landing-payload.mjs payload --base <https-origin> [--now <ISO-8601 UTC>]
+//   node scripts/probe-landing-payload.mjs posthog --host <hostname> [--host <hostname>...] --now <ISO-8601 UTC> --window-days <7|28>
 //   node scripts/probe-landing-payload.mjs self-test
 // Exit codes: 0 success | 1 measurement or query failure | 2 usage error.
 
@@ -24,12 +24,13 @@ const WIRE_BYTES_NOTE =
   "Wire bytes are Chromium's encoded length for each response, not a body-only size; the edge re-encodes every request, so they vary slightly between runs and typically sit a few hundred bytes above a body-only curl count.";
 const USAGE = [
   'Usage:',
-  '  node scripts/probe-landing-payload.mjs payload --base <https-origin> [--now <ISO-8601>]',
-  '  node scripts/probe-landing-payload.mjs posthog --host <hostname> [--host <hostname>...] --now <ISO-8601> --window-days <7|28>',
+  '  node scripts/probe-landing-payload.mjs payload --base <https-origin> [--now <ISO-8601 UTC>]',
+  '  node scripts/probe-landing-payload.mjs posthog --host <hostname> [--host <hostname>...] --now <ISO-8601 UTC> --window-days <7|28>',
   '  node scripts/probe-landing-payload.mjs self-test',
 ].join('\n');
 
 const ISO_UTC_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
+const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const POSTHOG_COLUMNS = ['host', 'device_type', 'lcp_p75', 'n'];
 
 const MIME_BY_FORMAT = {
@@ -44,9 +45,18 @@ class UsageError extends Error {}
 
 class MeasurementError extends Error {}
 
+class ConfigurationError extends Error {}
+
 class QueryError extends Error {}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isValidHostname(value) {
+  if (value.length === 0 || value.length > 253) return false;
+  const labels = value.split('.');
+  if (labels.length < 2) return false;
+  return labels.every((label) => HOST_LABEL.test(label));
+}
 
 function isValidUtcTimestamp(value) {
   if (!ISO_UTC_TIMESTAMP.test(value)) return false;
@@ -840,16 +850,24 @@ function parsePostHogResponse(body) {
 }
 
 function redactionSecrets(apiKey, projectId) {
-  const values = [apiKey, projectId].filter(
-    (value) => typeof value === 'string' && value.length > 0
-  );
-  return [...new Set(values)].sort((left, right) => right.length - left.length);
+  return {
+    key: typeof apiKey === 'string' && apiKey.length > 0 ? apiKey : null,
+    projectId: typeof projectId === 'string' && projectId.length > 0 ? projectId : null,
+  };
+}
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function redactText(text, secrets) {
   let result = String(text);
-  for (const secret of secrets) {
-    result = result.replaceAll(secret, '<redacted>');
+  if (secrets.key !== null) {
+    result = result.replaceAll(secrets.key, '<redacted>');
+  }
+  if (secrets.projectId !== null) {
+    const wholeToken = new RegExp(`(?<!\\d)${escapeRegExp(secrets.projectId)}(?!\\d)`, 'g');
+    result = result.replace(wholeToken, '<redacted>');
   }
   return result;
 }
@@ -862,17 +880,27 @@ function writeRedacted(stream, text, secrets) {
   stream.write(redacted.endsWith('\n') ? redacted : `${redacted}\n`);
 }
 
+function isHttpsUrl(value) {
+  if (!/^https:\/\//i.test(value)) return false;
+  try {
+    return new URL(value).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function posthogEnv(env) {
   const apiKey =
-    typeof env.POSTHOG_PERSONAL_API_KEY === 'string' ? env.POSTHOG_PERSONAL_API_KEY : '';
-  const projectId = typeof env.POSTHOG_PROJECT_ID === 'string' ? env.POSTHOG_PROJECT_ID : '';
+    typeof env.POSTHOG_PERSONAL_API_KEY === 'string' ? env.POSTHOG_PERSONAL_API_KEY.trim() : '';
+  const projectId = typeof env.POSTHOG_PROJECT_ID === 'string' ? env.POSTHOG_PROJECT_ID.trim() : '';
   const configuredHost =
     typeof env.POSTHOG_API_HOST === 'string' ? env.POSTHOG_API_HOST.trim() : '';
   const apiHost = configuredHost.length > 0 ? configuredHost : POSTHOG_DEFAULT_API_HOST;
+  const apiHostValid = isHttpsUrl(apiHost);
   const missing = [];
   if (apiKey.length === 0) missing.push('POSTHOG_PERSONAL_API_KEY');
   if (projectId.length === 0) missing.push('POSTHOG_PROJECT_ID');
-  return { apiKey, projectId, apiHost, missing };
+  return { apiKey, projectId, apiHost, apiHostValid, missing };
 }
 
 function describePostHogHttpFailure(status, body) {
@@ -897,7 +925,7 @@ async function postHogQuery({ apiHost, projectId, apiKey, query, fetchImpl = fet
   let response;
   let bodyText;
   try {
-    response = await fetchImpl(`${base}/api/projects/${projectId}/query/`, {
+    response = await fetchImpl(`${base}/api/projects/${encodeURIComponent(projectId)}/query/`, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${apiKey}`,
@@ -906,6 +934,7 @@ async function postHogQuery({ apiHost, projectId, apiKey, query, fetchImpl = fet
       body: JSON.stringify({
         query: { kind: 'HogQLQuery', query },
       }),
+      signal: AbortSignal.timeout(60_000),
     });
     bodyText = await response.text();
   } catch (error) {
@@ -957,6 +986,10 @@ function posthogTableRow(host, device, rows) {
   return [host, device, msCell, secondsCell, nCell];
 }
 
+function excludedDeviceLabel(deviceType) {
+  return typeof deviceType === 'string' && deviceType.length > 0 ? deviceType : 'unknown';
+}
+
 function renderPostHogReport({ hosts, windowDays, range, query, rows }) {
   const lines = renderPostHogPreamble(hosts, windowDays, range);
   lines.push('');
@@ -980,7 +1013,7 @@ function renderPostHogReport({ hosts, windowDays, range, query, rows }) {
     );
     if (excluded.length > 0) {
       excludedLines.push(
-        `Excluded device types (${host}): ${excluded.map((row) => `${String(row.deviceType)}: n = ${row.n}`).join('; ')}`
+        `Excluded device types (${host}): ${excluded.map((row) => `${excludedDeviceLabel(row.deviceType)}: n = ${row.n}`).join('; ')}`
       );
     }
   }
@@ -996,6 +1029,9 @@ async function runPosthog(options) {
   const query = buildLcpHogql(range, options.hosts);
   const env = posthogEnv(process.env);
   const secrets = redactionSecrets(env.apiKey, env.projectId);
+  if (!env.apiHostValid) {
+    throw new ConfigurationError('POSTHOG_API_HOST must be an https URL');
+  }
   if (env.missing.length > 0) {
     writeRedacted(
       process.stdout,
@@ -1035,8 +1071,15 @@ function parsePosthogArgs(argv) {
       if (!value || value.startsWith('--')) {
         throw new UsageError(`${arg} requires a value`);
       }
-      if (arg === '--host') hosts.push(value);
-      else if (arg === '--now') now = value;
+      if (arg === '--host') {
+        if (hosts.includes(value)) throw new UsageError(`--host repeated: ${value}`);
+        if (!isValidHostname(value)) {
+          throw new UsageError(
+            `--host must be a lowercase hostname with at least one dot: ${value}`
+          );
+        }
+        hosts.push(value);
+      } else if (arg === '--now') now = value;
       else windowDays = value;
       i += 1;
     } else {
@@ -1061,7 +1104,7 @@ function selfTestAssert(condition, checkName, detail) {
   }
 }
 
-function runSelfTest() {
+async function runSelfTest() {
   const range = { since: '2026-12-12 00:00:00', until: '2026-12-19 00:00:00' };
   const hosts = ['a.example', 'b.example'];
   const query = buildLcpHogql(range, hosts);
@@ -1121,6 +1164,8 @@ function runSelfTest() {
             { host: 'a.example', deviceType: 'Desktop', lcpP75: 900, n: 99 },
             { host: 'a.example', deviceType: 'Tablet', lcpP75: 1200, n: 3 },
             { host: 'b.example', deviceType: 'Desktop', lcpP75: 900, n: 100 },
+            { host: 'b.example', deviceType: null, lcpP75: 800, n: 2 },
+            { host: 'b.example', deviceType: '', lcpP75: 700, n: 1 },
           ],
         });
         const lines = report.split('\n');
@@ -1150,6 +1195,11 @@ function runSelfTest() {
           !lines.some((line) => line.startsWith('|') && line.includes('Tablet')),
           'report rendering',
           'Tablet rendered as a table row'
+        );
+        selfTestAssert(
+          lines.includes('Excluded device types (b.example): unknown: n = 2; unknown: n = 1'),
+          'report rendering',
+          'null/empty device_type did not render as unknown'
         );
       },
     },
@@ -1208,6 +1258,11 @@ function runSelfTest() {
           'redaction',
           'secret values not redacted'
         );
+        selfTestAssert(
+          redactText('n = 1987', secrets) === 'n = 1987',
+          'redaction',
+          'project ID redacted inside a longer number'
+        );
       },
     },
     {
@@ -1234,8 +1289,125 @@ function runSelfTest() {
         );
       },
     },
+    {
+      name: 'PostHog request outcomes',
+      run: async () => {
+        const baseRequest = {
+          apiHost: 'https://us.i.posthog.com',
+          projectId: '98/7',
+          apiKey: 'k123',
+          query,
+        };
+        let seenRequest = null;
+        const respondingFetch = (status, body) => async (url, init) => {
+          seenRequest = { url, init };
+          return {
+            ok: status >= 200 && status < 300,
+            status,
+            text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
+          };
+        };
+
+        // (a) Well-formed 2xx body returns success and renders the report.
+        const success = await postHogQuery({
+          ...baseRequest,
+          fetchImpl: respondingFetch(200, {
+            columns: POSTHOG_COLUMNS,
+            results: [['a.example', 'Desktop', 900.4, 120]],
+          }),
+        });
+        selfTestAssert(
+          success.ok === true && success.rows.length === 1,
+          'PostHog request outcomes',
+          'well-formed 2xx body was rejected'
+        );
+        selfTestAssert(
+          seenRequest?.url === 'https://us.i.posthog.com/api/projects/98%2F7/query/' &&
+            seenRequest.init.method === 'POST' &&
+            seenRequest.init.signal instanceof AbortSignal &&
+            seenRequest.init.headers.authorization === 'Bearer k123' &&
+            JSON.parse(seenRequest.init.body).query.kind === 'HogQLQuery',
+          'PostHog request outcomes',
+          'request URL, method, signal, headers or body wrong'
+        );
+        const successReport = renderPostHogReport({
+          hosts: ['a.example'],
+          windowDays: 7,
+          range,
+          query,
+          rows: success.rows,
+        });
+        selfTestAssert(
+          successReport.includes('| a.example | Desktop | 900 | 0.90 | 120 |'),
+          'PostHog request outcomes',
+          'well-formed 2xx response did not render the report'
+        );
+
+        // (b) HTTP 401 with a code prints the failure line and host hint only.
+        const unauthorized = await postHogQuery({
+          ...baseRequest,
+          fetchImpl: respondingFetch(401, {
+            code: 'authentication_failed',
+            detail: 'body-detail-must-not-print',
+            type: 'authentication_error',
+          }),
+        });
+        const unauthorizedLine =
+          'PostHog query failed: HTTP 401 (code: authentication_failed) (check POSTHOG_API_HOST; PostHog private queries use https://us.posthog.com)';
+        selfTestAssert(
+          unauthorized.ok === false && unauthorized.line === unauthorizedLine,
+          'PostHog request outcomes',
+          `401 failure line wrong: ${unauthorized.line}`
+        );
+
+        // (c) Malformed 2xx body prints Unexpected PostHog response.
+        const malformed = await postHogQuery({
+          ...baseRequest,
+          fetchImpl: respondingFetch(200, {
+            columns: ['host'],
+            results: [['body-detail-must-not-print']],
+          }),
+        });
+        selfTestAssert(
+          malformed.ok === false && malformed.line === 'Unexpected PostHog response',
+          'PostHog request outcomes',
+          `malformed 2xx line wrong: ${malformed.line}`
+        );
+
+        // (d) Rejected fetch prints the error message.
+        const rejected = await postHogQuery({
+          ...baseRequest,
+          fetchImpl: async () => {
+            throw new Error('offline-now');
+          },
+        });
+        selfTestAssert(
+          rejected.ok === false && rejected.line === 'PostHog query failed: offline-now',
+          'PostHog request outcomes',
+          `rejected fetch line wrong: ${rejected.line}`
+        );
+
+        // Each failure prints once through the redacting writer, code only.
+        let printed = '';
+        const capture = {
+          write: (chunk) => {
+            printed += chunk;
+          },
+        };
+        const outcomeSecrets = redactionSecrets('k123', '987');
+        for (const outcome of [unauthorized, malformed, rejected]) {
+          writeRedacted(capture, outcome.line, outcomeSecrets);
+        }
+        selfTestAssert(
+          printed ===
+            `${unauthorizedLine}\nUnexpected PostHog response\nPostHog query failed: offline-now\n`,
+          'PostHog request outcomes',
+          `failure output duplicated or leaked body text: ${JSON.stringify(printed)}`
+        );
+      },
+    },
   ];
-  for (const check of checks) check.run();
+  for (const check of checks) await check.run();
   return `self-test ok (${checks.length} checks)`;
 }
 
@@ -1253,7 +1425,7 @@ async function main(argv) {
   }
   if (command === 'self-test') {
     if (rest.length > 0) throw new UsageError(`unknown argument for self-test: ${rest[0]}`);
-    process.stdout.write(`${runSelfTest()}\n`);
+    process.stdout.write(`${await runSelfTest()}\n`);
     return 0;
   }
   throw new UsageError(command ? `unknown subcommand: ${command}` : 'missing subcommand');
@@ -1263,11 +1435,14 @@ const cliCommand = process.argv[2];
 const cliPosthogEnv = cliCommand === 'posthog' ? posthogEnv(process.env) : null;
 const cliSecrets = cliPosthogEnv
   ? redactionSecrets(cliPosthogEnv.apiKey, cliPosthogEnv.projectId)
-  : [];
+  : redactionSecrets('', '');
 try {
   process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
-  if (error instanceof UsageError) {
+  if (error instanceof ConfigurationError) {
+    writeRedacted(process.stderr, error.message, cliSecrets);
+    process.exitCode = 2;
+  } else if (error instanceof UsageError) {
     writeRedacted(process.stderr, error.message, cliSecrets);
     writeRedacted(process.stderr, USAGE, cliSecrets);
     process.exitCode = 2;
