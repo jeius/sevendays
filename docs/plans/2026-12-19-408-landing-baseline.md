@@ -63,7 +63,7 @@ All commands run from the task worktree root unless a step says "primary checkou
 
 **Interfaces:** none.
 
-- [ ] **Verify the base and create the worktree (primary checkout root).**
+- [✅] **Verify the base and create the worktree (primary checkout root).**
 
   ```bash
   git fetch origin main
@@ -71,7 +71,7 @@ All commands run from the task worktree root unless a step says "primary checkou
   ```
 
   Expected: the worktree is created and `check-ignore` prints a matching rule, which only happens when `HEAD` equals `origin/main` (AGENTS.md pins `HEAD` as the base). If the chain stops at the comparison, nothing was created: stop and report instead of branching from something else.
-- [ ] **Move this plan onto the branch and commit it.**
+- [✅] **Move this plan onto the branch and commit it.**
 
   ```bash
   mv docs/plans/2026-12-19-408-landing-baseline.md .worktrees/408-landing-baseline/docs/plans/
@@ -82,7 +82,7 @@ All commands run from the task worktree root unless a step says "primary checkou
   ```
 
   Expected: one commit on `408-landing-baseline`; `git status --short` in the primary checkout shows no plan file; `em-dash check` exits 0 (the sweep reads tracked files, `scripts/em-dash-sweep.mjs:65-71`).
-- [ ] **Install and build the prerequisites in the worktree:** `pnpm install --frozen-lockfile && pnpm build:packages && pnpm --filter @sevendays/api build`.
+- [✅] **Install and build the prerequisites in the worktree:** `pnpm install --frozen-lockfile && pnpm build:packages && pnpm --filter @sevendays/api build`.
 
   Expected: exit 0 (a fresh checkout needs these before its first `pnpm check`).
 
@@ -101,10 +101,10 @@ All commands run from the task worktree root unless a step says "primary checkou
   - In both: `### Server response time (context for #416)`: `TTFB median of 5 cold loads: <ms> ms (min <ms>, max <ms>)`.
   - Last line: `Real iOS Safari was not measured (Chromium emulation only).`
 
-- [ ] **Run the red pin.** `node scripts/probe-landing-payload.mjs payload --base https://sevendays-landing.pahamajulius.workers.dev`
+- [✅] **Run the red pin.** `node scripts/probe-landing-payload.mjs payload --base https://sevendays-landing.pahamajulius.workers.dev`
 
   Expected: `Cannot find module …/scripts/probe-landing-payload.mjs`, exit 1.
-- [ ] **Implement `payload`.**
+- [✅] **Implement `payload`.**
   - Header comment: the purpose (baseline for the Image Renditions epic, #408/#407), the three measurement points and the rule that later points rerun it unchanged, both profiles, "deployed-only owner tooling: never in `pnpm check`, main-only", and "the canonical record is the #408 comment".
   - Chromium is launched with an `env` that omits every `POSTHOG_*` variable (`LaunchOptions.env`, `playwright-core/types/types.d.ts:25414`).
   - Desktop context: `browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, serviceWorkers: 'block' })`. Phone context: `devices['iPhone 13']` with `defaultBrowserType` removed and `viewport` overridden to `{ width: 390, height: 844 }` (the descriptor's viewport is 390×664, its screen 390×844), plus `serviceWorkers: 'block'`. A new context per load; no throttling; the cache starts empty.
@@ -116,10 +116,10 @@ All commands run from the task worktree root unless a step says "primary checkou
   - Format (bytes): magic-number sniff, JPEG `FF D8 FF`, PNG `89 50 4E 47`, WebP `RIFF…WEBP`, AVIF `…ftypavif`, GIF `47 49 46`; otherwise `unknown`.
   - Entry JS/CSS: from the desktop instrumented load, the responses inside the first-load window whose resource type is `script` or `stylesheet`.
   - TTFB: `performance.getEntriesByType('navigation')[0].responseStart` in ms to one decimal, over five cold loads per profile (the instrumented load is the first); median, min, max.
-- [ ] **Run the green pin.** The same command as the red step.
+- [✅] **Run the green pin.** The same command as the red step.
 
   Expected: exit 0 and every section above; the headers read `viewport 1440×900 · DPR 1 · mobile false` and `viewport 390×844 · DPR 3 · mobile true`; the first hero row is marked `(first-painted)`; `Reel mode: rotating (N frames)` with N equal to the controls.
-- [ ] **Cross-check bytes with curl** (validation owner: the executor). Take the first-painted frame's URL, the largest JS URL and the CSS URL from the report and run, for each:
+- [✅] **Cross-check bytes with curl** (validation owner: the executor). Take the first-painted frame's URL, the largest JS URL and the CSS URL from the report and run, for each:
 
   ```bash
   mkdir -p /tmp/opencode/408
@@ -128,13 +128,13 @@ All commands run from the task worktree root unless a step says "primary checkou
   ```
 
   Expected: the hero's first number equals its `bytes` (no encoding is involved); for JS and CSS the first equals decoded bytes. Before the second number is compared, the `content-encoding` line in `headers.txt` must equal the report's `content-encoding` for that file (the same representation); it then equals wire bytes. A different encoding chosen for the same request is a finding to note, not a probe failure.
-- [ ] **Prove the run is repeatable.** Run the probe a second time and diff the two reports, ignoring the `Measured` lines and the TTFB sections.
+- [✅] **Prove the run is repeatable.** Run the probe a second time and diff the two reports, ignoring the `Measured` lines and the TTFB sections.
 
   Expected: identical hero rows, JS/CSS tables and totals.
-- [ ] **Lint, then stage before the sweep.** `pnpm exec biome check --write scripts/probe-landing-payload.mjs && pnpm lint:root && git add scripts/probe-landing-payload.mjs && pnpm em-dash check`
+- [✅] **Lint, then stage before the sweep.** `pnpm exec biome check --write scripts/probe-landing-payload.mjs && pnpm lint:root && git add scripts/probe-landing-payload.mjs && pnpm em-dash check`
 
   Expected: exit 0 for each command except `pnpm lint:root`, which exits 0 or names no diagnostic in the script (it fails on `main` in untouched files; `scripts/` is covered by the root Biome scripts only, `package.json:10`; the sweep reads tracked files, so the new script must be staged first).
-- [ ] **Checkpoint.** `git commit -m "chore(scripts): add landing payload probe"`. The script is referenced from no `package.json`.
+- [✅] **Checkpoint.** `git commit -m "chore(scripts): add landing payload probe"`. The script is referenced from no `package.json`.
 
 ## Task 3: PostHog subcommand and self-test
 
@@ -182,24 +182,24 @@ All commands run from the task worktree root unless a step says "primary checkou
 
   One Desktop and one Mobile row per `--host`, in that order; a row missing from the response prints `- | - | 0`; an `n` below 100 prints with ` ⚠ low sample` appended. The excluded line lists every other device type with n > 0 for that host and is omitted when there is none.
 
-- [ ] **Run the red pins.** No real credentials are involved.
+- [✅] **Run the red pins.** No real credentials are involved.
   1. `env -u POSTHOG_PERSONAL_API_KEY -u POSTHOG_PROJECT_ID -u POSTHOG_API_HOST node scripts/probe-landing-payload.mjs posthog --host sevendays-landing.pahamajulius.workers.dev --now 2026-12-19T15:00:00Z --window-days 7 > /tmp/opencode/408/posthog-red-1.txt 2>&1; echo "exit=$?"`. Expected: `exit=2`; the capture names exactly `POSTHOG_PERSONAL_API_KEY` and `POSTHOG_PROJECT_ID` and holds the query.
   2. `env -u POSTHOG_API_HOST POSTHOG_PERSONAL_API_KEY=not-a-real-key POSTHOG_PROJECT_ID=123456789 node scripts/probe-landing-payload.mjs posthog --host sevendays-landing.pahamajulius.workers.dev --now 2026-12-19T15:00:00Z --window-days 7 > /tmp/opencode/408/posthog-red-2.txt 2>&1; echo "exit=$?"`. Expected: `exit=1`; a line `PostHog query failed: HTTP <status>` (for 401, 403 or 404 it is followed by the `POSTHOG_API_HOST` hint); `grep -c not-a-real-key /tmp/opencode/408/posthog-red-2.txt` is 0.
   3. `node scripts/probe-landing-payload.mjs self-test`. Expected: `self-test ok (<k> checks)`, exit 0.
 
   Before implementation all three fail (no `posthog` or `self-test` subcommand exists).
-- [ ] **Implement `posthog`** to the interfaces above, and **`self-test`** with these checks:
+- [✅] **Implement `posthog`** to the interfaces above, and **`self-test`** with these checks:
   1. `window('2026-12-19T15:00:00Z', 7)` gives `2026-12-12 00:00:00` and `2026-12-19 00:00:00`; with `28`, `2026-11-21 00:00:00`.
   2. The HogQL for hosts `a.example` and `b.example` contains `toDateTime('2026-12-12 00:00:00', 'UTC')`, `< toDateTime('2026-12-19 00:00:00', 'UTC')`, `properties.$host in ('a.example', 'b.example')` and `properties.$pathname = '/'`.
   3. Report rendering: n = 99 gets ` ⚠ low sample`, n = 100 does not; a missing Mobile row renders `- | - | 0`; a Tablet row with n = 3 appears on the excluded line and not as a table row.
   4. Response validation: `{ columns: ['host'], results: [[1]] }`, `{ columns: <the four>, results: [['h', 'Desktop', 'x', 3]] }`, `{ columns: <the four>, results: [['h', 'Desktop', null, 5]] }` and `{ columns: <the four>, results: [['h', 'Desktop', 900, 5]], error: 'boom' }` are rejected; a well-formed body is accepted.
   5. Redaction: with key `k123` and project ID `987`, the line `HTTP 401 k123 /projects/987` prints as `HTTP 401 <redacted> /projects/<redacted>`.
   6. Format sniff: the five magic numbers map to their names; `[0, 1, 2]` maps to `unknown`.
-- [ ] **Run the green pins.** Re-run the three commands.
+- [✅] **Run the green pins.** Re-run the three commands.
 
   Expected: all three behave as stated.
-- [ ] **Lint and sweep.** `pnpm exec biome check --write scripts/probe-landing-payload.mjs && pnpm lint:root && git add scripts/probe-landing-payload.mjs && pnpm em-dash check`: exit 0 for each command except `pnpm lint:root`, which exits 0 or names no diagnostic in the script.
-- [ ] **Checkpoint.** `git commit -m "chore(scripts): add the PostHog LCP mode and self-test to the landing payload probe"`.
+- [✅] **Lint and sweep.** `pnpm exec biome check --write scripts/probe-landing-payload.mjs && pnpm lint:root && git add scripts/probe-landing-payload.mjs && pnpm em-dash check`: exit 0 for each command except `pnpm lint:root`, which exits 0 or names no diagnostic in the script.
+- [✅] **Checkpoint.** `git commit -m "chore(scripts): add the PostHog LCP mode and self-test to the landing payload probe"`.
 
 ## Task 4: Record the baseline on #408 and #407
 
@@ -209,7 +209,7 @@ All commands run from the task worktree root unless a step says "primary checkou
 
 **Interfaces:** consumes `payload`, `posthog` and `self-test` unchanged.
 
-- [ ] **Capture the context once.**
+- [✅] **Capture the context once.**
 
   ```bash
   NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "$NOW"
@@ -221,7 +221,7 @@ All commands run from the task worktree root unless a step says "primary checkou
   ```
 
   Expected: the UTC time, the window end, the 7-day window start (the 28-day start is the same command with `- 28 days`), the `main` SHA and subject, and `site inputs identical to origin/main`. A missing last line means stop: the worktree holds a site change.
-- [ ] **Deployment gate.** The owner's rule is that no landing deploy happens between the window's end and the probe run. Check it on the landing *step* of each deploy job, for teaser and v1 alike (v1: `--branch v1`, job `Deploy v1 (private)`, step `Deploy landing (sevendays-v1-landing)`).
+- [✅] **Deployment gate.** The owner's rule is that no landing deploy happens between the window's end and the probe run. Check it on the landing *step* of each deploy job, for teaser and v1 alike (v1: `--branch v1`, job `Deploy v1 (private)`, step `Deploy landing (sevendays-v1-landing)`).
 
   ```bash
   gh run list --branch main --workflow ci.yml --limit 30 --json databaseId,createdAt,conclusion,headSha
@@ -229,7 +229,7 @@ All commands run from the task worktree root unless a step says "primary checkou
   ```
 
   Take every landing step whose own `conclusion` is `success`, whatever the run's overall conclusion (a later failure in the same run, such as the admin deploy, does not undo the landing deploy), with its `completed_at` and the run's `headSha`; raise `--limit` when the oldest run listed is newer than the window's start. Sort them into three groups: inside the window (window start ≤ time < `$UNTIL`), intervening (`$UNTIL` ≤ time ≤ the probe's completion), and later. The comment records the first group as `Deploys during the window: <SHA subject>; …` and never claims one deployment throughout the window. Any intervening deploy means stop for the owner: their rule is broken, and they choose between waiting for a clean window and proceeding with `Deployment state: <SHA subject> deployed between the window end and the measurement`. Run this listing again after the probe, so a deploy during the measurement is caught the same way.
-- [ ] **Run the probe.** Each command writes its own file (no pipe, so the exit code is the script's). Any non-zero exit stops the task: nothing is composed from partial output.
+- [✅] **Run the probe.** Each command writes its own file (no pipe, so the exit code is the script's). Any non-zero exit stops the task: nothing is composed from partial output.
 
   ```bash
   node scripts/probe-landing-payload.mjs payload --base https://sevendays-landing.pahamajulius.workers.dev --now "$NOW" > /tmp/opencode/408/payload-teaser.md
@@ -240,10 +240,10 @@ All commands run from the task worktree root unless a step says "primary checkou
   The owner's v1 command (when the owner runs it; the agent hands it over with the literal `$NOW` value): `node scripts/probe-landing-payload.mjs posthog --host sevendays-v1-landing.sevendays-studio.workers.dev --now "$NOW" --window-days 7 > /tmp/opencode/408/lcp-v1-7d.md`.
 
   Expected: exit 0 each; both payload reports end with the iOS note; every `Reel mode` line matches the frame count.
-- [ ] **Apply the window rule across every measured project.** If any Desktop or Mobile row in the 7-day reports shows ` ⚠ low sample` or is missing, rerun the same `posthog` commands with `--window-days 28` into `lcp-<edition>-28d.md` (the owner's command for v1) and use the 28-day reports for all rows. If a teaser row is still low or missing at 28 days, stop for the owner's disposition.
+- [✅] **Apply the window rule across every measured project.** If any Desktop or Mobile row in the 7-day reports shows ` ⚠ low sample` or is missing, rerun the same `posthog` commands with `--window-days 28` into `lcp-<edition>-28d.md` (the owner's command for v1) and use the 28-day reports for all rows. If a teaser row is still low or missing at 28 days, stop for the owner's disposition.
 
   Expected: one `Window:` line, identical in every LCP report used.
-- [ ] **Take the local-build line** (the secondary figure for #415).
+- [✅] **Take the local-build line** (the secondary figure for #415).
 
   ```bash
   pnpm --filter @sevendays/landing build
@@ -252,10 +252,10 @@ All commands run from the task worktree root unless a step says "primary checkou
   ```
 
   Expected: two lines, labelled `Local build at <branch SHA>; site inputs identical to origin/main <MAIN>; built without the Vite vars CI injects (.github/workflows/ci.yml:101-106), so it is not the deployed bundle`.
-- [ ] **Cross-check both hosts.** Repeat Task 2's two curl commands for each host's first-painted frame and keep the outputs.
+- [✅] **Cross-check both hosts.** Repeat Task 2's two curl commands for each host's first-painted frame and keep the outputs.
 
   Expected: each equals its report's hero `bytes`.
-- [ ] **Compose `/tmp/opencode/408/comment-408.md`** by `cat`-ing the saved files into this shape; the only hand-written lines are the header, the deployment state and the three notes:
+- [✅] **Compose `/tmp/opencode/408/comment-408.md`** by `cat`-ing the saved files into this shape; the only hand-written lines are the header, the deployment state and the three notes:
 
   ```text
   ## Baseline: <UTC date>
@@ -276,7 +276,7 @@ All commands run from the task worktree root unless a step says "primary checkou
   ```
 
   No project ID appears anywhere in the file.
-- [ ] **Prove no secret is in any composed file**, reading each value inside the shell so that it never becomes a command argument:
+- [✅] **Prove no secret is in any composed file**, reading each value inside the shell so that it never becomes a command argument:
 
   ```bash
   if [ -n "${POSTHOG_PERSONAL_API_KEY:-}" ]; then grep -rlwF -f <(printf %s "$POSTHOG_PERSONAL_API_KEY") /tmp/opencode/408/; [ $? -eq 1 ]; else echo "key not in this environment"; fi
@@ -284,10 +284,10 @@ All commands run from the task worktree root unless a step says "primary checkou
   ```
 
   Expected: exit 0 for both and no file name printed (`grep` exit 1 is "no match"; exit 2, an error, fails the step; `-w` stops a short project ID from matching inside a byte count). When the owner ran the `posthog` commands elsewhere, the `not in this environment` line proves nothing about the files they supplied: before anything is posted, the owner runs these same two checks in the environment that holds the values and confirms the result to the agent, and the agent waits for that confirmation.
-- [ ] **Post on #408.** `gh issue comment 408 --body-file /tmp/opencode/408/comment-408.md`
+- [✅] **Post on #408.** `gh issue comment 408 --body-file /tmp/opencode/408/comment-408.md`
 
   Expected: the comment URL. Keep it: this is the canonical record.
-- [ ] **Tick #408's line in the epic without touching anything else.** `gh issue view --json body --jq .body` appends a newline, so go through the JSON body and verify the result:
+- [✅] **Tick #408's line in the epic without touching anything else.** `gh issue view --json body --jq .body` appends a newline, so go through the JSON body and verify the result:
 
   ```bash
   gh api repos/jeius/sevendays/issues/407 > /tmp/opencode/408/epic-407.json
@@ -298,10 +298,10 @@ All commands run from the task worktree root unless a step says "primary checkou
   ```
 
   Expected: the first `node` exits 0 (its assertion guarantees that exactly one line is replaced and the rest of the body is carried over byte for byte); the pre-edit comparison exits 0 (the body is unchanged since it was read; otherwise the chain stops before the edit and the step restarts); the last `node` exits 0; if it fails, the body changed underneath the edit: do not edit again, fetch the body, diff it against `epic-407.after.md`, and stop for the owner. GitHub task lists need `- [x]`; the `- [✅]` rule is for files under `docs/`. The three success-criteria checkboxes stay unticked.
-- [ ] **Link from the epic.** Build a short comment from the saved files, not from memory: `Baseline recorded on #408: <comment URL>`, then the `Window:` line and the Desktop and Mobile rows taken with `grep -h -E '^(Window:|\| .* \| (Desktop|Mobile) \|)' <the LCP reports used>`. Post it with `gh issue comment 407 --body-file`.
+- [✅] **Link from the epic.** Build a short comment from the saved files, not from memory: `Baseline recorded on #408: <comment URL>`, then the `Window:` line and the Desktop and Mobile rows taken with `grep -h -E '^(Window:|\| .* \| (Desktop|Mobile) \|)' <the LCP reports used>`. Post it with `gh issue comment 407 --body-file`.
 
   Expected: one comment on #407 whose numbers are byte-identical to the #408 comment's.
-- [ ] **Checkpoint.** Stop for the owner's review of the numbers. Nothing is committed in this task.
+- [✅] **Checkpoint.** Stop for the owner's review of the numbers. Nothing is committed in this task.
 
 ## Task 5: Handoff, PR and gates
 
@@ -309,9 +309,9 @@ All commands run from the task worktree root unless a step says "primary checkou
 
 **Interfaces:** none new.
 
-- [ ] **Add one bullet to `## Current state` in `docs/progress.md`**, verbatim: "Landing performance baseline is recorded on #408 (home-route LCP p75 for desktop and mobile from PostHog, hero bytes at 1440×900 DPR 1 and 390×844 DPR 3, entry JS/CSS) with the reusable owner probe `scripts/probe-landing-payload.mjs` (main-only, never in `pnpm check`). Next measurement points: after #192, after Renditions."
-- [ ] **Update the graph:** `graphify update .`: dirty graph files are expected and are committed with this branch.
-- [ ] **Tick this file's completed steps for Tasks 1 to 5** as `- [✅]`.
+- [✅] **Add one bullet to `## Current state` in `docs/progress.md`**, verbatim: "Landing performance baseline is recorded on #408 (home-route LCP p75 for desktop and mobile from PostHog, hero bytes at 1440×900 DPR 1 and 390×844 DPR 3, entry JS/CSS) with the reusable owner probe `scripts/probe-landing-payload.mjs` (main-only, never in `pnpm check`). Next measurement points: after #192, after Renditions."
+- [✅] **Update the graph:** `graphify update .`: dirty graph files are expected and are committed with this branch.
+- [✅] **Tick this file's completed steps for Tasks 1 to 5** as `- [✅]`.
 - [ ] **Stage everything, then sweep.** `git add -A docs/progress.md docs/plans graphify-out scripts/probe-landing-payload.mjs && pnpm em-dash check`
 
   Expected: exit 0.
@@ -360,10 +360,11 @@ Decisions taken while executing this plan, recorded because points 2 and 3 rerun
 - `pnpm lint:root` fails on `main` with three errors in files this plan does not touch and is not part of `pnpm check` or CI. The gate is that its output names no diagnostic in the probe script.
 - The project ID is redacted as a whole token (not adjacent to another digit), the key as a substring; an ID inside another number is not a leak and redacting it would corrupt a data cell.
 - `self-test` has 8 checks: the six above, a stubbed-fetch check over the failure paths and a 2xx path, and a network-retry check.
-- `posthog` retries a failure that produced no HTTP response up to 3 attempts, 5 s apart, and never retries an HTTP status or a malformed body. The script raises Node's connect-attempt timeout to 5 s, because a network that takes longer than the 250 ms default to connect makes every `fetch` fail with `fetch failed`.
-- Hardening beyond the text above: `--host` accepts valid hostnames only and rejects repeats; `POSTHOG_API_HOST` must be `https`; the key and project ID are trimmed and the ID is URL-encoded; the query has a 60 s timeout; `--now` must be an ISO-8601 UTC timestamp ending in `Z`; the frame controls are polled for up to 5 s before a reel is called static; the hero's `currentSrc` is read with `page.evaluate`, so no path can wait forever; an empty line follows every Markdown table; a desktop entry script or stylesheet whose decoded size cannot be read fails the run.
+- `posthog` retries a rejected fetch or a rejected body read up to 3 attempts, 5 s apart, with a 60 s timeout per attempt, and never retries an HTTP status or a malformed body. The script raises Node's connect-attempt timeout to 5 s, because a network whose connect time exceeds the 250 ms default makes `fetch` fail with `fetch failed`.
+- Hardening beyond the text above: `--host` accepts valid hostnames only and rejects repeats; `POSTHOG_API_HOST` must be `https`; the key and project ID are trimmed and the ID is URL-encoded; the query has a 60 s timeout; `--now` must be an ISO-8601 UTC timestamp ending in `Z`; the frame controls are polled for up to 5 s before a reel is called static; the hero's `currentSrc` is read with `page.evaluate`, which avoids locator auto-waiting; a blank line separates each table from the content that follows it within a report; a desktop entry script or stylesheet whose decoded size cannot be read fails the run.
 - Known limitation, not guarded: if the hero image loads more slowly than hydration plus the first 5 s rotation, the frame labelled first-painted can be a later one. The tell is an `LCP element:` line that names a different frame's URL. Record it if it appears.
 - Under the owner's autonomy grant an intervening landing deploy does not stop Task 4. The comment carries, per edition, the `Deploys during the window:` line, one `Deployment state:` line per intervening deploy, and a line derived from git naming the inputs that changed between the last landing deploy at or before the window's end and the measured deploy.
+- The teaser LCP p75 is not measurable: no samples at 7 or at 28 complete days, and the project holds no `$web_vitals` events in 28 days (the landing's PostHog init enables web vitals, so the cause is open). By the owner's decision the baseline records that result and `v1 LCP: not measured`, the comment carries the diagnostic, and the handoff bullet in `docs/progress.md` says so instead of the LCP p75 wording above.
 
 ## Settled Verification and Handoff
 
