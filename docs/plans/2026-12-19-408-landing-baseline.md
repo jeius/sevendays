@@ -312,19 +312,19 @@ All commands run from the task worktree root unless a step says "primary checkou
 - [✅] **Add one bullet to `## Current state` in `docs/progress.md`**, verbatim: "Landing performance baseline is recorded on #408 (home-route LCP p75 for desktop and mobile from PostHog, hero bytes at 1440×900 DPR 1 and 390×844 DPR 3, entry JS/CSS) with the reusable owner probe `scripts/probe-landing-payload.mjs` (main-only, never in `pnpm check`). Next measurement points: after #192, after Renditions."
 - [✅] **Update the graph:** `graphify update .`: dirty graph files are expected and are committed with this branch.
 - [✅] **Tick this file's completed steps for Tasks 1 to 5** as `- [✅]`.
-- [ ] **Stage everything, then sweep.** `git add -A docs/progress.md docs/plans graphify-out scripts/probe-landing-payload.mjs && pnpm em-dash check`
+- [✅] **Stage everything, then sweep.** `git add -A docs/progress.md docs/plans graphify-out scripts/probe-landing-payload.mjs && pnpm em-dash check`
 
   Expected: exit 0.
-- [ ] **Run the gates against the disposable database.** The api test setup migrates and truncates whatever `TEST_DATABASE_URL` points at (`apps/api/test/global-setup.ts:6-8,24-31`), so point it at the compose database and nothing else:
+- [✅] **Run the gates against the disposable database.** The api test setup migrates and truncates whatever `TEST_DATABASE_URL` points at (`apps/api/test/global-setup.ts:6-8,24-31`), so point it at the compose database and nothing else:
 
   ```bash
   docker compose up -d --wait db && pnpm build:packages && pnpm --filter @sevendays/api build && TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/sevendays_test' pnpm check && pnpm build && pnpm exec biome check scripts/probe-landing-payload.mjs
   ```
 
   Expected: the chain stops at its first failure and nothing after it runs; every command exits 0. Setting `TEST_DATABASE_URL` explicitly overrides any ambient value, so the api tests can only reach the compose database. Re-run the affected check after any fix.
-- [ ] **Commit and push:** `git commit -m "docs: record the #408 baseline handoff"`, then `git push -u origin 408-landing-baseline`.
-- [ ] **Open the PR.** Title `chore(scripts): landing payload probe and #408 baseline (#408)`. Body: what the probe measures, the link to the #408 comment, the gate results, the line `v1 verdict: skip (scripts/, docs/plans, docs/progress.md and graphify-out are main-only, scripts/seed-v1/paths.txt:25)`, and `Baseline for #408`. The body must not contain `Closes #408` or `Fixes #408`: the owner closes the issue after review.
-- [ ] **Checkpoint.** Stop. The owner reviews the numbers and the PR; Task 6 runs only on the owner's explicit OK.
+- [✅] **Commit and push:** `git commit -m "docs: record the #408 baseline handoff"`, then `git push -u origin 408-landing-baseline`.
+- [✅] **Open the PR.** Title `chore(scripts): landing payload probe and #408 baseline (#408)`. Body: what the probe measures, the link to the #408 comment, the gate results, the line `v1 verdict: skip (scripts/, docs/plans, docs/progress.md and graphify-out are main-only, scripts/seed-v1/paths.txt:25)`, and `Baseline for #408`. The body must not contain `Closes #408` or `Fixes #408`: the owner closes the issue after review.
+- [✅] **Checkpoint.** Stop. The owner reviews the numbers and the PR; Task 6 runs only on the owner's explicit OK.
 
 ## Task 6: Merge, v1 ledger row, close #408 (owner-gated)
 
@@ -332,10 +332,10 @@ All commands run from the task worktree root unless a step says "primary checkou
 
 **Interfaces:** none new.
 
-- [ ] **Merge on the owner's OK and record the identity.** `gh pr merge <PR number> --squash`, then `gh pr view <PR number> --json state,mergeCommit --jq '.state + " " + .mergeCommit.oid'`
+- [✅] **Merge on the owner's OK and record the identity.** `gh pr merge <PR number> --squash`, then `gh pr view <PR number> --json state,mergeCommit --jq '.state + " " + .mergeCommit.oid'`
 
   Expected: `MERGED <merge SHA>`. The ledger takes the PR number and this SHA; the squash subject ends in the PR number, not in #408.
-- [ ] **Remove the worktree safely (primary checkout root).** `git fetch origin main && git -C .worktrees/408-landing-baseline status --short` (must print nothing) and `[ "$(git -C .worktrees/408-landing-baseline rev-parse HEAD)" = "$(git rev-parse origin/408-landing-baseline)" ]`; only then:
+- [✅] **Remove the worktree safely (primary checkout root).** `git fetch origin main && git -C .worktrees/408-landing-baseline status --short` (must print nothing) and `[ "$(git -C .worktrees/408-landing-baseline rev-parse HEAD)" = "$(git rev-parse origin/408-landing-baseline)" ]`; only then:
 
   ```bash
   git push origin --delete 408-landing-baseline
@@ -344,10 +344,10 @@ All commands run from the task worktree root unless a step says "primary checkou
   ```
 
   Expected: `git worktree list` no longer shows it.
-- [ ] **Triage for v1** (primary checkout root; the script needs the fetched commit, `scripts/v1-triage.mjs:81`): `node scripts/v1-triage.mjs <merge SHA>`
+- [✅] **Triage for v1** (primary checkout root; the script needs the fetched commit, `scripts/v1-triage.mjs:81`): `node scripts/v1-triage.mjs <merge SHA>`
 
   Expected: `SKIP`, every path main-only.
-- [ ] **Record the ledger row.** Bring the primary checkout's `main` up to date with a fast-forward only (primary checkout root): `git fetch origin main && git merge --ff-only origin/main`. If it is not a fast-forward, or tracked files other than `graphify-out/` are dirty, stop and report. Then follow AGENTS.md to the letter: `git worktree add -b 408-v1-ledger .worktrees/408-v1-ledger HEAD && git check-ignore -v .worktrees/`. In that worktree add one row after `docs/agents/v1-picks.md:268`, `| <merge date> | #<PR number> | \`<merge SHA>\` | skip | - | owner tooling: scripts/probe-landing-payload.mjs + plan + progress + graph, all main-only (classifier) |`, and tick the remaining steps of this file. `pnpm em-dash check` after staging; commit `docs: v1 ledger row for #408`; open the PR with that title; squash-merge it (it is itself a skip); remove that worktree and branch the same way.
+- [✅] **Record the ledger row.** Bring the primary checkout's `main` up to date with a fast-forward only (primary checkout root): `git fetch origin main && git merge --ff-only origin/main`. If it is not a fast-forward, or tracked files other than `graphify-out/` are dirty, stop and report. Then follow AGENTS.md to the letter: `git worktree add -b 408-v1-ledger .worktrees/408-v1-ledger HEAD && git check-ignore -v .worktrees/`. In that worktree add one row after `docs/agents/v1-picks.md:268`, `| <merge date> | #<PR number> | \`<merge SHA>\` | skip | - | owner tooling: scripts/probe-landing-payload.mjs + plan + progress + graph, all main-only (classifier) |`, and tick the remaining steps of this file. `pnpm em-dash check` after staging; commit `docs: v1 ledger row for #408`; open the PR with that title; squash-merge it (it is itself a skip); remove that worktree and branch the same way.
 - [ ] **Close the ticket on the owner's OK.** `gh issue close 408 --comment "Baseline recorded above; probe merged in #<PR number>."`
 
   Expected: #408 closed; #410, #415 and #416 are unblocked.
@@ -368,8 +368,8 @@ Decisions taken while executing this plan, recorded because points 2 and 3 rerun
 
 ## Settled Verification and Handoff
 
-- [ ] Gates run before the merge, in the worktree, against the compose database: `docker compose up -d --wait db && pnpm build:packages && pnpm --filter @sevendays/api build && TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/sevendays_test' pnpm check && pnpm build`. Exit 0 required. Re-run affected checks after any change that follows a failure.
-- [ ] Evidence stays apart: the probe and curl outputs are deployed-environment evidence, kept under `/tmp/opencode/408/` and in the #408 comment; the local-build line is local evidence and says so; nothing from the probe joins `pnpm check` (ADR-0022).
-- [ ] The v1 disposition (expected skip) is recorded in the PR and in `docs/agents/v1-picks.md` at merge time. This plan file is main-only and never enters the v1 artifact.
-- [ ] `docs/progress.md` carries the one-line handoff; local verification stays distinct from deployment. `graphify update .` has run.
-- [ ] Each completed step is ticked `- [✅]` in this file as the work lands (Tasks 1 to 5 on the branch, the rest in the ledger PR). No release, deployment, or production content action is authorised by this plan.
+- [✅] Gates run before the merge, in the worktree, against the compose database: `docker compose up -d --wait db && pnpm build:packages && pnpm --filter @sevendays/api build && TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/sevendays_test' pnpm check && pnpm build`. Exit 0 required. Re-run affected checks after any change that follows a failure.
+- [✅] Evidence stays apart: the probe and curl outputs are deployed-environment evidence, kept under `/tmp/opencode/408/` and in the #408 comment; the local-build line is local evidence and says so; nothing from the probe joins `pnpm check` (ADR-0022).
+- [✅] The v1 disposition (expected skip) is recorded in the PR and in `docs/agents/v1-picks.md` at merge time. This plan file is main-only and never enters the v1 artifact.
+- [✅] `docs/progress.md` carries the one-line handoff; local verification stays distinct from deployment. `graphify update .` has run.
+- [✅] Each completed step is ticked `- [✅]` in this file as the work lands (Tasks 1 to 5 on the branch, the rest in the ledger PR). No release, deployment, or production content action is authorised by this plan.
