@@ -226,6 +226,28 @@ async function collectErrorIds(page) {
   });
 }
 
+async function resetErrorTargetVisits(page) {
+  await page.evaluate(() => {
+    window.errorTargetVisits = [];
+    if (window.__errorTargetFocusListenerInstalled) return;
+    window.__errorTargetFocusListenerInstalled = true;
+    document.addEventListener('focusin', (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (!target.closest('[data-settings-section="site"]')) return;
+      const isSummary = target.matches('[data-site-error-summary]');
+      if (!isSummary && !target.matches('[data-site-inline-error]')) return;
+      window.errorTargetVisits.push(
+        isSummary ? 'summary' : (target.getAttribute('aria-label') ?? target.tagName)
+      );
+    });
+  });
+}
+
+async function getErrorTargetVisits(page) {
+  return page.evaluate(() => window.errorTargetVisits ?? []);
+}
+
 async function caseClientAssociations(page) {
   const { save } = await gotoCase(page, 'ok');
   const email = page.getByLabel('Studio email', { exact: true });
@@ -384,6 +406,90 @@ async function caseClearAndReset(page) {
   return 'client id cleared, discards reset, ok save baseline clean';
 }
 
+async function caseClientRetry(page) {
+  const { save } = await gotoCase(page, 'ok');
+  const email = page.getByLabel('Studio email', { exact: true });
+  const instagram = page.getByLabel('Instagram URL', { exact: true });
+  await email.fill('not-an-email');
+  await instagram.fill('instagram.com/sevendays');
+  await expect(save).toBeEnabled();
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await resetErrorTargetVisits(page);
+    await save.press('Enter');
+    await expect(page.getByText('Enter a full URL (https://…).', { exact: true })).toBeVisible();
+    await expect(instagram).toBeFocused();
+    const errorTargetVisits = await getErrorTargetVisits(page);
+    expect(errorTargetVisits).toHaveLength(1);
+    expect(await page.evaluate(() => window.saveCalls)).toBe(0);
+  }
+
+  await email.fill('studio@example.com');
+  await expect(email).toBeFocused();
+  await expect(instagram).toHaveAccessibleDescription('Enter a full URL (https://…).');
+  return 'both attempts focus Instagram once; typing keeps email focused';
+}
+
+async function caseServerPageOrder(page) {
+  const { site, save } = await gotoCase(page, 'mixed&hold=1');
+  const brand = page.getByLabel('Brand name', { exact: true });
+  const email = page.getByLabel('Studio email', { exact: true });
+  await brand.fill('Studio');
+  await expect(save).toBeEnabled();
+  await resetErrorTargetVisits(page);
+  await save.press('Enter');
+  await expect(brand).toBeDisabled();
+  await page.evaluate(() => window.releaseSave());
+  await expect(page.getByText('Server brand error.', { exact: true })).toBeVisible();
+  await expect(brand).toBeEnabled();
+  await expect(brand).toBeFocused();
+  const errorTargetVisits = await getErrorTargetVisits(page);
+  expect(errorTargetVisits).toHaveLength(1);
+  await expect(email).toHaveAccessibleDescription('Server email error.');
+  await expect(site.locator('[data-site-error-summary]')).toBeVisible();
+  return 'brand focused once after delayed release despite email detail first; summary visible';
+}
+
+async function caseSummaryFallback(page) {
+  const { save } = await gotoCase(page, 'story');
+  const story = page.getByLabel('About story', { exact: true });
+  await story.fill('A new story.');
+  await expect(save).toBeEnabled();
+  await resetErrorTargetVisits(page);
+  await save.press('Enter');
+  await expect(page.getByText('Server story error.', { exact: true })).toBeVisible();
+  await expect(page.locator('[data-site-error-summary]')).toBeFocused();
+  await expect(story).toHaveAccessibleDescription('Server story error.');
+  const errorTargetVisits = await getErrorTargetVisits(page);
+  expect(errorTargetVisits).toHaveLength(1);
+  return 'summary focused once; story message available from textarea';
+}
+
+async function caseNoSpuriousFocus(page) {
+  const toastCase = await gotoCase(page, 'toast');
+  const toastBrand = page.getByLabel('Brand name', { exact: true });
+  await toastBrand.fill('Studio');
+  await expect(toastCase.save).toBeEnabled();
+  await resetErrorTargetVisits(page);
+  await toastCase.save.press('Enter');
+  await expect(page.getByText('Save failed.', { exact: true })).toBeVisible();
+  let errorTargetVisits = await getErrorTargetVisits(page);
+  expect(errorTargetVisits).toEqual([]);
+  await expect(toastCase.site.locator('[data-site-error-summary]')).toHaveCount(0);
+
+  const okCase = await gotoCase(page, 'ok');
+  const okBrand = page.getByLabel('Brand name', { exact: true });
+  await okBrand.fill('Studio');
+  await expect(okCase.save).toBeEnabled();
+  await resetErrorTargetVisits(page);
+  await okCase.save.press('Enter');
+  await expect(okCase.site.locator('[data-section-actions] [role="status"]')).toHaveText('Saved');
+  errorTargetVisits = await getErrorTargetVisits(page);
+  expect(errorTargetVisits).toEqual([]);
+  await expect(okCase.site.locator('[data-site-error-summary]')).toHaveCount(0);
+  return 'toast and ok leave errorTargetVisits empty with no summary';
+}
+
 async function runProbe() {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -415,6 +521,10 @@ async function runProbe() {
     await runCase('client associations', () => caseClientAssociations(page));
     await runCase('mixed associations', () => caseMixedAssociations(page));
     await runCase('clear and reset', () => caseClearAndReset(page));
+    await runCase('client retry', () => caseClientRetry(page));
+    await runCase('server page order', () => caseServerPageOrder(page));
+    await runCase('summary fallback', () => caseSummaryFallback(page));
+    await runCase('no spurious focus', () => caseNoSpuriousFocus(page));
   } finally {
     await context.close();
   }

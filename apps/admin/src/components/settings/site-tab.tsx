@@ -151,6 +151,18 @@ export function SiteTab() {
   const [appliedSettings, setAppliedSettings] = useState<SiteSettings | null>(null);
   const [fieldErrors, setFieldErrors] = useState<SiteSettingsFieldErrors>({});
   const fieldIdPrefix = useId();
+  const sectionRef = useRef<HTMLElement>(null);
+  const errorFocusPendingRef = useRef(false);
+
+  function reportFieldErrors(errors: SiteSettingsFieldErrors): void {
+    errorFocusPendingRef.current = Object.keys(errors).length > 0;
+    setFieldErrors(errors);
+  }
+
+  function clearFieldErrors() {
+    errorFocusPendingRef.current = false;
+    setFieldErrors({});
+  }
 
   // The logo loop (M7 #215, the #214 Cover card ported to the 'site-logo'
   // purpose): presign → XHR PUT → the staging key rides the NEXT save.
@@ -184,7 +196,7 @@ export function SiteTab() {
       setEditorState(latestSavedState);
       setBaseline(latestSavedState);
       setAppliedSettings(settings);
-      setFieldErrors({});
+      clearFieldErrors();
     }
   }
 
@@ -283,7 +295,7 @@ export function SiteTab() {
         setEditorState(next);
         setBaseline(next);
         setAppliedSettings(result.data);
-        setFieldErrors({});
+        clearFieldErrors();
         setLogoStatus({ phase: 'idle' });
         if (previewUrlRef.current) {
           URL.revokeObjectURL(previewUrlRef.current);
@@ -292,7 +304,7 @@ export function SiteTab() {
         toast.success('Saved.', { id: SECTION_FEEDBACK_ID.Site });
       } else {
         // Failure retains the inputs and surfaces the API's field details.
-        setFieldErrors(fieldErrorsFromDetails(result.details));
+        reportFieldErrors(fieldErrorsFromDetails(result.details));
         toast.error(result.message, { id: SECTION_FEEDBACK_ID.Site });
       }
     },
@@ -304,6 +316,28 @@ export function SiteTab() {
     },
   });
   const saving = save.isPending;
+
+  // Deliver one focus pass after the failed Save's errors render and its
+  // controls are enabled. Targets are scoped to the Site section and walked
+  // in DOM order, never the error map's key order.
+  useEffect(() => {
+    if (!errorFocusPendingRef.current || save.isPending) {
+      return;
+    }
+    errorFocusPendingRef.current = false;
+    if (Object.keys(fieldErrors).length === 0) {
+      return;
+    }
+    const section = sectionRef.current;
+    if (!section) {
+      return;
+    }
+    const inlineTarget = Array.from(
+      section.querySelectorAll<HTMLElement>('[data-site-inline-error]')
+    ).find((node) => !node.hasAttribute('disabled'));
+    const target = inlineTarget ?? section.querySelector<HTMLElement>('[data-site-error-summary]');
+    target?.focus();
+  }, [fieldErrors, save.isPending]);
 
   if (isError && editorState === null) {
     return (
@@ -406,7 +440,7 @@ export function SiteTab() {
       return;
     }
     const errors = validateSiteSettingsState(editorState);
-    setFieldErrors(errors);
+    reportFieldErrors(errors);
     if (Object.keys(errors).length > 0) {
       toast.error('Fix the highlighted fields.', { id: SECTION_FEEDBACK_ID.Site });
       return;
@@ -427,7 +461,7 @@ export function SiteTab() {
       previewUrlRef.current = null;
     }
     setLogoStatus({ phase: 'idle' });
-    setFieldErrors({});
+    clearFieldErrors();
     const latest = settings ? siteSettingsStateFromRead(settings) : baseline;
     setEditorState(latest);
     setBaseline(latest);
@@ -439,6 +473,7 @@ export function SiteTab() {
 
   return (
     <section
+      ref={sectionRef}
       data-settings-section='site'
       aria-labelledby='site-section-heading'
       className={SITE_TAB_STACK_CLASSES}
