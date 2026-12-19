@@ -3,6 +3,7 @@ import { type CreateTestimonialSubmissionInput, resolveSiteSettings } from '@sev
 import { createServerFn } from '@tanstack/react-start';
 import { getRequestHeaders } from '@tanstack/react-start/server';
 import { getApiClient, getApiClientForwardingIp } from './api.server';
+import { toNotFoundError } from './api-404';
 
 export const getBranches = createServerFn().handler(async () => {
   // .cursorrules: server functions get a Sentry span (no-op when Sentry is
@@ -22,14 +23,18 @@ export const getServicePackages = createServerFn().handler(async () => {
 /**
  * Package detail by slug. Callers pass the start-fn payload ({ data: slug });
  * the api-client RPC shape ({ param: { slug } }) is wrapped here.
- * Unknown/inactive slugs reject with ApiClientError(404), the loader maps
- * that to the router's notFound().
+ * Convert only API 404s before Start serializes errors. The client loader
+ * would otherwise receive a plain Error without ApiClientError.status.
  */
 export const getServicePackageBySlug = createServerFn()
   .validator((input: string) => input)
   .handler(async ({ data }) => {
     return startSpan({ name: 'GET /api/v1/service-packages/:slug' }, async () => {
-      return getApiClient().servicePackages.bySlug({ param: { slug: data } });
+      try {
+        return await getApiClient().servicePackages.bySlug({ param: { slug: data } });
+      } catch (error) {
+        throw toNotFoundError(error);
+      }
     });
   });
 

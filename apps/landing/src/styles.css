@@ -145,9 +145,7 @@ pre code {
   }
 }
 
-/* #164 Round 5 (owner ruling), built M7 #223: emphasized skeletons, a
-   brand-tinted sweep rides over the shared pulse inside .skeleton-grammar
-   layouts. */
+/* One quiet highlight across neutral placeholders. No second pulse. */
 .skeleton-grammar [data-slot="skeleton"] {
   position: relative;
   overflow: hidden;
@@ -160,11 +158,11 @@ pre code {
   background-image: linear-gradient(
     100deg,
     transparent 30%,
-    color-mix(in oklab, var(--color-brand-300) 40%, transparent) 50%,
+    color-mix(in oklab, var(--color-white) 12%, transparent) 50%,
     transparent 70%
   );
   background-size: 200% 100%;
-  animation: skeletonSweep 1.4s ease-in-out infinite;
+  animation: skeletonSweep 2.4s ease-in-out infinite;
 }
 
 @keyframes skeletonSweep {
@@ -177,6 +175,7 @@ pre code {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .skeleton-grammar [data-slot="skeleton"],
   .skeleton-grammar [data-slot="skeleton"]::after {
     animation: none;
   }
