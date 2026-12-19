@@ -668,6 +668,9 @@ function renderProfile(profile, result) {
     lines.push(
       `CSS total: ${sumWire(result.entryStylesheets)} wire / ${sumDecoded(result.entryStylesheets)} decoded bytes`
     );
+    lines.push(
+      `Wire bytes are Chromium's encoded length for each response, response headers included on HTTP/2; the edge re-encodes every request, so they vary slightly between runs and typically sit a few hundred bytes above a body-only curl count.`
+    );
   }
   lines.push('');
   lines.push('### Server response time (context for #416)');
