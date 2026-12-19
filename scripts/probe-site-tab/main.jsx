@@ -13,6 +13,15 @@ const queryClient = new QueryClient({
 
 createRoot(document.getElementById('app')).render(
   <QueryClientProvider client={queryClient}>
+    {/* The admin shell's sticky top bar and the content above the Site tab,
+        so SectionActions starts unstuck like _shell + SettingsScreen. */}
+    <header
+      data-probe-chrome="topbar"
+      className="bg-background/95 sticky top-0 z-10 flex h-14 items-center gap-3 border-b px-4 backdrop-blur"
+    >
+      <span className="text-sm font-semibold">Sevendays admin</span>
+    </header>
+    <div data-probe-chrome="spacer" aria-hidden="true" style={{ height: 120 }} />
     <SiteTab />
     <Toaster />
   </QueryClientProvider>

@@ -380,7 +380,7 @@ export function SiteTab() {
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? errorId : undefined}
           data-site-inline-error={error ? '' : undefined}
-          className='h-8 text-sm'
+          className='h-8 scroll-mt-44 text-sm'
           value={editorState[key]}
           placeholder={placeholder}
           disabled={saving}
@@ -418,7 +418,7 @@ export function SiteTab() {
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? errorId : undefined}
           data-site-inline-error={error ? '' : undefined}
-          className='h-8 text-sm'
+          className='h-8 scroll-mt-44 text-sm'
           value={editorState[key]}
           placeholder={placeholder}
           disabled={saving}
@@ -493,7 +493,7 @@ export function SiteTab() {
           aria-labelledby={summaryTitleId}
           aria-describedby={summaryListId}
           tabIndex={-1}
-          className='space-y-1 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm'
+          className='scroll-mt-44 space-y-1 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm'
         >
           <p id={summaryTitleId} className='font-medium text-destructive text-xs'>
             Fix the highlighted fields.

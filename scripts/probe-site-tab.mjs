@@ -466,6 +466,25 @@ async function caseSummaryFallback(page) {
 }
 
 async function caseNoSpuriousFocus(page) {
+  // Clicking Save programmatically keeps focus on the error target so a
+  // spurious focus pass would be visible as a moved activeElement.
+  const mixedCase = await gotoCase(page, 'mixed');
+  const mixedBrand = page.getByLabel('Brand name', { exact: true });
+  await mixedBrand.fill('Studio');
+  await expect(mixedCase.save).toBeEnabled();
+  await mixedCase.save.press('Enter');
+  await expect(page.getByText('Server brand error.', { exact: true })).toBeVisible();
+  await expect(mixedBrand).toBeFocused();
+  await expect(mixedCase.site.locator('[data-site-error-summary]')).toHaveCount(1);
+  await page.evaluate(() => window.history.replaceState(null, '', '?case=toast'));
+  await resetErrorTargetVisits(page);
+  await mixedCase.save.evaluate((button) => button.click());
+  await expect(page.getByText('Save failed.', { exact: true })).toBeVisible();
+  let errorTargetVisits = await getErrorTargetVisits(page);
+  expect(errorTargetVisits).toEqual([]);
+  await expect(mixedBrand).toBeFocused();
+  await expect(mixedCase.site.locator('[data-site-error-summary]')).toHaveCount(0);
+
   const toastCase = await gotoCase(page, 'toast');
   const toastBrand = page.getByLabel('Brand name', { exact: true });
   await toastBrand.fill('Studio');
@@ -473,7 +492,7 @@ async function caseNoSpuriousFocus(page) {
   await resetErrorTargetVisits(page);
   await toastCase.save.press('Enter');
   await expect(page.getByText('Save failed.', { exact: true })).toBeVisible();
-  let errorTargetVisits = await getErrorTargetVisits(page);
+  errorTargetVisits = await getErrorTargetVisits(page);
   expect(errorTargetVisits).toEqual([]);
   await expect(toastCase.site.locator('[data-site-error-summary]')).toHaveCount(0);
 
@@ -487,7 +506,84 @@ async function caseNoSpuriousFocus(page) {
   errorTargetVisits = await getErrorTargetVisits(page);
   expect(errorTargetVisits).toEqual([]);
   await expect(okCase.site.locator('[data-site-error-summary]')).toHaveCount(0);
-  return 'toast and ok leave errorTargetVisits empty with no summary';
+  return 'mixed→toast keeps focus on Brand with no error-target visits; toast and ok leave visits empty with no summary';
+}
+
+async function expectFocusedTargetUnoccluded(page) {
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  );
+  const hit = await page.evaluate(() => {
+    const target = document.activeElement;
+    if (!(target instanceof HTMLElement)) {
+      return { ok: false, reason: 'no focused element' };
+    }
+    const rect = target.getBoundingClientRect();
+    const point = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    const atPoint = document.elementFromPoint(point.x, point.y);
+    const label = target.matches('[data-site-error-summary]')
+      ? 'summary'
+      : (target.getAttribute('aria-label') ?? target.tagName);
+    return {
+      ok: atPoint instanceof Node && (atPoint === target || target.contains(atPoint)),
+      label,
+      rect: { top: rect.top, bottom: rect.bottom },
+      scrollY: window.scrollY,
+      hit: atPoint
+        ? {
+            tag: atPoint.tagName,
+            text: (atPoint.textContent ?? '').trim().slice(0, 80),
+          }
+        : null,
+    };
+  });
+  expect(
+    hit.ok,
+    `focused ${hit.label ?? 'element'} centre hit ${JSON.stringify(hit.hit)}; rect=${JSON.stringify(hit.rect)} scrollY=${hit.scrollY}`
+  ).toBe(true);
+  return hit;
+}
+
+async function caseScrolledVisibility(page) {
+  const runs = [
+    { width: 1280, height: 720, mode: 'mixed', scroll: 300, label: 'Brand name' },
+    { width: 390, height: 844, mode: 'mixed', scroll: 300, label: 'Brand name' },
+    { width: 390, height: 844, mode: 'mixed', scroll: 420, label: 'Brand name' },
+    { width: 390, height: 844, mode: 'story', scroll: 250, label: 'About story' },
+  ];
+  const observations = [];
+  try {
+    for (const run of runs) {
+      await page.setViewportSize({ width: run.width, height: run.height });
+      const { save } = await gotoCase(page, run.mode);
+      const field = page.getByLabel(run.label, { exact: true });
+      await field.fill(run.mode === 'story' ? 'A new story.' : 'Studio');
+      await expect(save).toBeEnabled();
+      await page.evaluate((offset) => window.scrollTo(0, offset), run.scroll);
+      expect(await page.evaluate(() => Math.round(window.scrollY))).toBe(run.scroll);
+      await resetErrorTargetVisits(page);
+      await save.press('Enter');
+      await expect(
+        page.getByText(run.mode === 'story' ? 'Server story error.' : 'Server brand error.', {
+          exact: true,
+        })
+      ).toBeVisible();
+      if (run.mode === 'story') {
+        await expect(page.locator('[data-site-error-summary]')).toBeFocused();
+      } else {
+        await expect(field).toBeFocused();
+      }
+      const hit = await expectFocusedTargetUnoccluded(page);
+      expect(await getErrorTargetVisits(page)).toHaveLength(1);
+      observations.push(
+        `${run.width} ${run.mode} @${run.scroll}: ${hit.label} y=${hit.rect.top.toFixed(0)}-${hit.rect.bottom.toFixed(0)} scrollY=${Math.round(hit.scrollY)}`
+      );
+    }
+  } finally {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+  }
+  return observations.join('; ');
 }
 
 async function runProbe() {
@@ -525,6 +621,7 @@ async function runProbe() {
     await runCase('server page order', () => caseServerPageOrder(page));
     await runCase('summary fallback', () => caseSummaryFallback(page));
     await runCase('no spurious focus', () => caseNoSpuriousFocus(page));
+    await runCase('scrolled visibility', () => caseScrolledVisibility(page));
   } finally {
     await context.close();
   }
