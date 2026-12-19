@@ -159,6 +159,34 @@ describe('fieldErrorsFromDetails (the API 400 → inline field errors)', () => {
   });
 });
 
+describe('partitionSiteFieldErrors (inline vs summary-only messages)', () => {
+  it('keeps text and icon messages inline, with no duplicate summary entry', () => {
+    const errors = {
+      brandName: 'Brand',
+      contactEmail: 'Email',
+      aboutStory: 'Story',
+      logoImageKey: 'Logo',
+    };
+    expect(seam.partitionSiteFieldErrors(errors)).toEqual({
+      byField: { brandName: 'Brand', contactEmail: 'Email' },
+      unrendered: [
+        ['aboutStory', 'Story'],
+        ['logoImageKey', 'Logo'],
+      ],
+    });
+  });
+
+  it('retains non-text and unknown messages without inventing controls', () => {
+    expect(
+      seam.partitionSiteFieldErrors({ bannerIsActive: 'Banner', future: 'Other' }).unrendered
+    ).toEqual([
+      ['bannerIsActive', 'Banner'],
+      ['future', 'Other'],
+    ]);
+    expect(seam.partitionSiteFieldErrors({})).toEqual({ byField: {}, unrendered: [] });
+  });
+});
+
 describe('site tab mobile vocabulary (#356)', () => {
   it('stacks settings rows below sm and restores the fixed label column at sm', () => {
     expect(SITE_TAB_ROW_CLASSES).toBe(
