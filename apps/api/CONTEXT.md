@@ -116,6 +116,10 @@ _Avoid_: picture (unqualified, collides with framed-picture Inclusions), image, 
 A staff-managed grouping of Gallery Photos, one tab of the about grid, shown in a fixed order. A photo belongs to at most one category.
 _Avoid_: album, collection, tag
 
+**Image**:
+A picture stored for the site. A Gallery Photo has an Image; a Service Package, Branch, or Studio Service has a cover Image; the site has a logo Image.
+_Avoid_: asset, media, file
+
 **Original**:
 A file exactly as the staff member supplied it, before any Rendition is derived from it.
 _Avoid_: upload, source file, master
