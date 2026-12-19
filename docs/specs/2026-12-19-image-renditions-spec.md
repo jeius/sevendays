@@ -97,6 +97,7 @@ Platform facts:
 To confirm in plan:
 
 - Ladder numbers (800 / 1600 / 2400 / 3200 px) against the layout's real slot widths (D4).
+- That the Workers account is on the Paid plan (1,000 subrequests per invocation) before relying on the per-Save cap (D3).
 - ICC/CMYK handling on real output (D12).
 - Whether 3200 px AVIF output comes back as AVIF.
 - API compatibility strategy for existing URL fields (D9).
