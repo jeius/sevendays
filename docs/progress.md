@@ -13,6 +13,7 @@ _Last updated: 2026-12-19. This file is now a short current-state handoff only. 
 - **#377 (Site tab error associations and failed-Save focus) shipped as PR #421 (squash `a8c0d43`).** Main deploy run `50449394203` green (`check` + `Deploy teaser (main)` success); v1 split `be867b7` deployed green (run `50436410963`). The real screen-reader walk remains open, with the residual summary-occlusion owner call; see Known gaps.
 - **M7 post-flight T1 to T9 have landed** (#241 to #248 and #275, with #248's coordinate path superseded by #273's Maps links and the coordinate code kept dormant in-tree; harness rounds #254, #256, #255, and #259 landed alongside). What remains of the post-flight is listed under Known gaps and Next actions.
 - Every merge is triaged pick, skip, or split for the booking-free `v1` branch per `docs/agents/v1-picks.md` (ADR-0015). Plans in `docs/plans/` and specs in `docs/specs/` are main-only and never enter the v1 artifact.
+- Landing performance baseline is recorded on #408 (hero bytes at 1440×900 DPR 1 and 390×844 DPR 3, entry JS/CSS; home-route LCP p75 is not measurable on the teaser, PostHog holds no web-vitals samples) with the reusable owner probe `scripts/probe-landing-payload.mjs` (main-only, never in `pnpm check`). Next measurement points: after #192, after Renditions.
 
 ## Known gaps / open blockers
 
