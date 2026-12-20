@@ -348,7 +348,7 @@ All commands run from the task worktree root unless a step says "primary checkou
 
   Expected: `SKIP`, every path main-only.
 - [✅] **Record the ledger row.** Bring the primary checkout's `main` up to date with a fast-forward only (primary checkout root): `git fetch origin main && git merge --ff-only origin/main`. If it is not a fast-forward, or tracked files other than `graphify-out/` are dirty, stop and report. Then follow AGENTS.md to the letter: `git worktree add -b 408-v1-ledger .worktrees/408-v1-ledger HEAD && git check-ignore -v .worktrees/`. In that worktree add one row after `docs/agents/v1-picks.md:268`, `| <merge date> | #<PR number> | \`<merge SHA>\` | skip | - | owner tooling: scripts/probe-landing-payload.mjs + plan + progress + graph, all main-only (classifier) |`, and tick the remaining steps of this file. `pnpm em-dash check` after staging; commit `docs: v1 ledger row for #408`; open the PR with that title; squash-merge it (it is itself a skip); remove that worktree and branch the same way.
-- [ ] **Close the ticket on the owner's OK.** `gh issue close 408 --comment "Baseline recorded above; probe merged in #<PR number>."`
+- [✅] **Close the ticket on the owner's OK.** `gh issue close 408 --comment "Baseline recorded above; probe merged in #<PR number>."`
 
   Expected: #408 closed; #410, #415 and #416 are unblocked.
 
