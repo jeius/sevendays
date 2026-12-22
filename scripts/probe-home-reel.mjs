@@ -127,6 +127,26 @@ const framedFrame = (n, title, framing, image = 'asymmetric.svg') => ({
   ...(framing ? { framing } : {}),
 });
 
+// #410 task 3: large, distinguishable viewer photos (1x1 stand-ins cannot
+// zoom past 1x in the library). Served by the stub like ASYMMETRIC_SVG.
+const viewerSvg = (
+  label,
+  fill,
+  accent
+) => `<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1200" viewBox="0 0 1600 1200">
+  <rect width="1600" height="1200" fill="${fill}"/>
+  <circle cx="400" cy="300" r="180" fill="${accent}"/>
+  <rect x="1000" y="700" width="400" height="300" fill="${accent}"/>
+  <text x="800" y="640" font-family="sans-serif" font-size="120" fill="#ffffff" text-anchor="middle">${label}</text>
+</svg>`;
+const VIEWER_SVGS = {
+  '/images/viewer-1.svg': viewerSvg('Viewer one', '#1f6feb', '#ff00ff'),
+  '/images/viewer-2.svg': viewerSvg('Viewer two', '#8250df', '#00ffff'),
+  '/images/viewer-3.svg': viewerSvg('Viewer three', '#2ea043', '#ffff00'),
+  '/images/viewer-4.svg': viewerSvg('Viewer four', '#d29922', '#ff7b72'),
+  '/images/viewer-cover.svg': viewerSvg('Viewer cover', '#8957e5', '#79c0ff'),
+};
+
 // Mutable fixture scenario: each case varies ONLY the reel response.
 const scenario = { status: 200, body: { rotationEnabled: false, frames: [] } };
 let writeAttempts = 0;
@@ -135,6 +155,9 @@ let writeAttempts = 0;
 // including any retries. A cache hit instead of a real GET is a test failure.
 const gates = new Map();
 let responses;
+// #410 task 3: populated gallery/package fixtures for the viewer walk,
+// scoped to that section (undefined = the reel stub's empty gallery).
+let viewerResponses;
 const fixtures = {
   select(id, outcome) {
     responses = loadingResponses(id, outcome, EMPTY_SITE_SETTINGS, frame);
@@ -179,6 +202,10 @@ const stub = createServer(async (req, res) => {
     }
     return json(status, body);
   }
+  if (images && viewerResponses?.has(url.pathname)) {
+    const { status = 200, body } = viewerResponses.get(url.pathname);
+    return json(status, body);
+  }
   switch (url.pathname) {
     case '/api/v1/site-settings':
       return json(200, EMPTY_SITE_SETTINGS);
@@ -197,6 +224,11 @@ const stub = createServer(async (req, res) => {
       if (url.pathname === '/images/asymmetric.svg') {
         res.writeHead(200, { 'content-type': 'image/svg+xml' });
         res.end(ASYMMETRIC_SVG);
+        return;
+      }
+      if (VIEWER_SVGS[url.pathname]) {
+        res.writeHead(200, { 'content-type': 'image/svg+xml' });
+        res.end(VIEWER_SVGS[url.pathname]);
         return;
       }
       if (url.pathname.startsWith('/images/') && url.pathname !== '/images/broken.png') {
@@ -1094,6 +1126,345 @@ async function runImageCases() {
       `requests ${first}→${builtinRequests} src=${attrs.src} alt="${attrs.alt}" controls=${controls}`
     );
     await context.close();
+  }
+
+  // #410 task 3: the shared image policy in BOTH viewers, through all three
+  // entry points. Populated fixtures from loadingResponses (package-detail
+  // seeded, so detailFixture + its slug ride along) with the reel key
+  // removed (scenario still drives the reel) and the 1x1 stand-ins swapped
+  // for large distinguishable SVGs. No request-count inference from
+  // preload: 2; the assertions are on the rendered slides only.
+  {
+    const words = ['one', 'two', 'three', 'four'];
+    scenario.status = 200;
+    scenario.body = { rotationEnabled: false, frames: [] };
+    viewerResponses = loadingResponses('package-detail', 'long', EMPTY_SITE_SETTINGS, frame);
+    viewerResponses.delete('/api/v1/home-reel');
+    const galleryBody = viewerResponses.get('/api/v1/gallery').body;
+    const categoryId = galleryBody.categories[0].id;
+    galleryBody.photos = words.map((word, i) => ({
+      id: frame(41 + i).id,
+      photoUrl: `${stubOrigin}/images/viewer-${i + 1}.svg`,
+      title: `Viewer photo ${word}`,
+      caption: `Viewer caption ${word}`,
+      categoryId,
+    }));
+    const detailBody = viewerResponses.get('/api/v1/service-packages/portrait-package-1').body;
+    detailBody.coverImageUrl = `${stubOrigin}/images/viewer-cover.svg`;
+    viewerResponses.get('/api/v1/service-packages').body[0].coverImageUrl =
+      detailBody.coverImageUrl;
+
+    const currentSlide = (page) =>
+      page.evaluate(() => {
+        const current = document.querySelector('.yarl__slide_current');
+        const img = current?.querySelector('img.yarl__slide_image');
+        const wrapper = current?.querySelector('.yarl__slide_wrapper');
+        const transform = wrapper ? getComputedStyle(wrapper).transform : '';
+        let scale = null;
+        if (transform && transform !== 'none') {
+          try {
+            scale = new DOMMatrixReadOnly(transform).a;
+          } catch {}
+        }
+        const rect = img?.getBoundingClientRect();
+        return {
+          label: current?.getAttribute('aria-label') ?? null,
+          src: img?.getAttribute('src') ?? null,
+          alt: img?.getAttribute('alt') ?? null,
+          loading: img?.getAttribute('loading') ?? null,
+          complete: Boolean(img?.complete),
+          naturalWidth: img?.naturalWidth ?? 0,
+          naturalHeight: img?.naturalHeight ?? 0,
+          objectFit: img ? getComputedStyle(img).objectFit : null,
+          ratio: rect?.height ? rect.width / rect.height : null,
+          hasError: Boolean(current?.querySelector('.yarl__slide_error')),
+          isLoading: img ? img.classList.contains('yarl__slide_image_loading') : null,
+          scale,
+          counter:
+            document.querySelector('.yarl__portal .yarl__counter')?.textContent?.trim() ?? null,
+          caption: current?.querySelector('.yarl__slide_description')?.textContent?.trim() ?? null,
+        };
+      });
+
+    const waitForCurrentSlide = (page, suffix) =>
+      page.waitForFunction(
+        (expected) => {
+          const current = document.querySelector('.yarl__slide_current');
+          const img = current?.querySelector('img.yarl__slide_image');
+          return Boolean(
+            img?.getAttribute('src')?.endsWith(expected) &&
+              img.complete &&
+              img.naturalWidth > 0 &&
+              !img.classList.contains('yarl__slide_image_loading')
+          );
+        },
+        suffix,
+        { timeout: 10_000 }
+      );
+
+    const allSlideLoadings = (page) =>
+      page.evaluate(() =>
+        [...document.querySelectorAll('.yarl__portal img.yarl__slide_image')].map((img) =>
+          img.getAttribute('loading')
+        )
+      );
+
+    const uncroppedOk = (info) =>
+      info.objectFit === 'contain' &&
+      info.naturalWidth === 1600 &&
+      info.naturalHeight === 1200 &&
+      info.ratio !== null &&
+      Math.abs(info.ratio - 1600 / 1200) < 0.05;
+
+    const checkZoom = async (page, caseName) => {
+      const portal = page.locator('.yarl__portal');
+      await portal.getByLabel('Zoom in').click();
+      await page.waitForFunction(
+        () => {
+          const wrapper = document.querySelector('.yarl__slide_current .yarl__slide_wrapper');
+          return Boolean(wrapper?.style.transform?.startsWith('scale('));
+        },
+        null,
+        { timeout: 10_000 }
+      );
+      await page.waitForTimeout(700);
+      const info = await currentSlide(page);
+      check(
+        caseName,
+        info.scale !== null && info.scale > 1.01 && !info.hasError,
+        `zoomScale=${info.scale} src=${info.src}`
+      );
+      const zoomOut = portal.getByLabel('Zoom out');
+      if ((await zoomOut.count()) > 0) {
+        await zoomOut.click().catch(() => {});
+        await page.waitForTimeout(300);
+      }
+    };
+
+    const checkEscapeRestoresFocus = async (page, caseName, expected) => {
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('.yarl__portal'), null, {
+        timeout: 10_000,
+      });
+      const focused = await page.evaluate((exp) => {
+        const el = document.activeElement;
+        const imgAlt = el?.querySelector?.('img')?.getAttribute('alt') ?? null;
+        const ariaLabel = el?.getAttribute?.('aria-label') ?? null;
+        return {
+          ariaLabel,
+          imgAlt,
+          ok: Boolean(
+            (exp.ariaLabel && ariaLabel === exp.ariaLabel) || (exp.imgAlt && imgAlt === exp.imgAlt)
+          ),
+        };
+      }, expected);
+      check(caseName, focused.ok, JSON.stringify(focused));
+    };
+
+    // Home wall (/): captions law OFF, rapid + keyboard navigation, zoom.
+    {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      page.setDefaultTimeout(15_000);
+      await gotoHome(page);
+      const trigger = page
+        .locator('[data-strip="gallery"]')
+        .getByLabel('Viewer photo one', { exact: true });
+      await trigger.click();
+      await waitForCounter(page, '1 / 4');
+      await waitForCurrentSlide(page, 'viewer-1.svg');
+      const loadings = await allSlideLoadings(page);
+      const first = await currentSlide(page);
+      check(
+        'viewer/home-lazy-slides',
+        loadings.length > 0 && loadings.every((value) => value === 'lazy'),
+        `slideLoadings=${JSON.stringify(loadings)} current=${first.loading}`
+      );
+      check(
+        'viewer/home-uncropped-contain',
+        uncroppedOk(first),
+        `objectFit=${first.objectFit} ratio=${first.ratio} natural=${first.naturalWidth}x${first.naturalHeight}`
+      );
+      const captionCount = await page.locator('.yarl__portal .yarl__slide_description').count();
+      check(
+        'viewer/home-captions-gated-off',
+        captionCount === 0,
+        `portalCaptions=${captionCount} currentCaption=${first.caption}`
+      );
+      const portal = page.locator('.yarl__portal');
+      const next = portal.getByLabel('Next photo');
+      const prev = portal.getByLabel('Previous photo');
+      for (let i = 0; i < 3; i += 1) await next.click();
+      await waitForCounter(page, '4 / 4');
+      await waitForCurrentSlide(page, 'viewer-4.svg');
+      for (let i = 0; i < 2; i += 1) await prev.click();
+      await waitForCounter(page, '2 / 4');
+      await waitForCurrentSlide(page, 'viewer-2.svg');
+      const rapid = await currentSlide(page);
+      check(
+        'viewer/home-rapid-next-prev',
+        rapid.counter === '2 / 4' &&
+          (rapid.src ?? '').endsWith('viewer-2.svg') &&
+          rapid.complete &&
+          !rapid.hasError &&
+          !rapid.isLoading,
+        `counter=${rapid.counter} src=${rapid.src} complete=${rapid.complete} error=${rapid.hasError}`
+      );
+      await page.keyboard.press('ArrowRight');
+      await waitForCounter(page, '3 / 4');
+      await waitForCurrentSlide(page, 'viewer-3.svg');
+      await page.keyboard.press('ArrowLeft');
+      await waitForCounter(page, '2 / 4');
+      await waitForCurrentSlide(page, 'viewer-2.svg');
+      const keys = await currentSlide(page);
+      check(
+        'viewer/home-keyboard-navigation',
+        keys.counter === '2 / 4' && (keys.src ?? '').endsWith('viewer-2.svg') && keys.complete,
+        `counter=${keys.counter} src=${keys.src}`
+      );
+      await checkZoom(page, 'viewer/home-zoom-above-1');
+      await checkEscapeRestoresFocus(page, 'viewer/home-escape-restores-focus', {
+        ariaLabel: 'Viewer photo one',
+        imgAlt: 'Viewer photo one',
+      });
+      await context.close();
+    }
+
+    // About portfolio (/about): captions law ON behind the filtered tab.
+    {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      page.setDefaultTimeout(15_000);
+      await page.goto(`${base}/about`, { waitUntil: 'networkidle', timeout: 60_000 });
+      await page.waitForSelector('[data-portfolio-grid]', { timeout: 30_000 });
+      const tab = page.locator('[data-gallery-tabs] button').first();
+      await tab.click();
+      const pressed = await tab.getAttribute('aria-pressed');
+      const trigger = page.locator('[data-portfolio-grid] button').first();
+      await trigger.waitFor({ state: 'visible', timeout: 10_000 });
+      await trigger.click();
+      await waitForCounter(page, '1 / 4');
+      await waitForCurrentSlide(page, 'viewer-1.svg');
+      const loadings = await allSlideLoadings(page);
+      const first = await currentSlide(page);
+      check(
+        'viewer/about-lazy-slides',
+        pressed === 'true' && loadings.length > 0 && loadings.every((v) => v === 'lazy'),
+        `tabPressed=${pressed} slideLoadings=${JSON.stringify(loadings)}`
+      );
+      check(
+        'viewer/about-uncropped-contain',
+        uncroppedOk(first),
+        `objectFit=${first.objectFit} ratio=${first.ratio} natural=${first.naturalWidth}x${first.naturalHeight}`
+      );
+      check(
+        'viewer/about-captions-gated-on',
+        first.caption === 'Viewer caption one',
+        `caption=${JSON.stringify(first.caption)}`
+      );
+      await page.keyboard.press('ArrowRight');
+      await waitForCounter(page, '2 / 4');
+      await waitForCurrentSlide(page, 'viewer-2.svg');
+      const keys = await currentSlide(page);
+      check(
+        'viewer/about-keyboard-navigation',
+        keys.counter === '2 / 4' &&
+          (keys.src ?? '').endsWith('viewer-2.svg') &&
+          keys.caption === 'Viewer caption two',
+        `counter=${keys.counter} src=${keys.src} caption=${JSON.stringify(keys.caption)}`
+      );
+      await checkZoom(page, 'viewer/about-zoom-above-1');
+      await checkEscapeRestoresFocus(page, 'viewer/about-escape-restores-focus', {
+        ariaLabel: null,
+        imgAlt: 'Viewer photo one',
+      });
+      await context.close();
+    }
+
+    // Package cover (/packages/<slug>): lone image, no arrows, zoom only.
+    {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      page.setDefaultTimeout(15_000);
+      await page.goto(`${base}/packages/portrait-package-1`, {
+        waitUntil: 'networkidle',
+        timeout: 60_000,
+      });
+      const trigger = page
+        .locator('button')
+        .filter({ has: page.locator('img[alt="Portrait package 1"]') })
+        .first();
+      await trigger.waitFor({ state: 'visible', timeout: 15_000 });
+      await trigger.click();
+      await page.waitForSelector('.yarl__slide_current', { timeout: 10_000 });
+      await waitForCurrentSlide(page, 'viewer-cover.svg');
+      const loadings = await allSlideLoadings(page);
+      const first = await currentSlide(page);
+      check(
+        'viewer/cover-lazy-slide',
+        loadings.length > 0 && loadings.every((v) => v === 'lazy'),
+        `slideLoadings=${JSON.stringify(loadings)} current=${first.loading}`
+      );
+      check(
+        'viewer/cover-uncropped-contain',
+        uncroppedOk(first),
+        `objectFit=${first.objectFit} ratio=${first.ratio} natural=${first.naturalWidth}x${first.naturalHeight}`
+      );
+      const portal = page.locator('.yarl__portal');
+      const arrows =
+        (await portal.getByLabel('Previous photo').count()) +
+        (await portal.getByLabel('Next photo').count());
+      check('viewer/cover-no-arrows', arrows === 0, `arrowButtons=${arrows}`);
+      await checkZoom(page, 'viewer/cover-zoom-above-1');
+      await checkEscapeRestoresFocus(page, 'viewer/cover-escape-restores-focus', {
+        ariaLabel: null,
+        imgAlt: 'Portrait package 1',
+      });
+      await context.close();
+    }
+
+    // Missing slide: the built-in error UI shows, then a valid neighbor
+    // recovers clean (no stuck blank, no wrong photo).
+    {
+      galleryBody.photos[1] = {
+        ...galleryBody.photos[1],
+        photoUrl: `${stubOrigin}/images/broken.png`,
+        title: 'Viewer photo broken',
+      };
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      page.setDefaultTimeout(15_000);
+      await gotoHome(page);
+      await page
+        .locator('[data-strip="gallery"]')
+        .getByLabel('Viewer photo one', { exact: true })
+        .click();
+      await waitForCounter(page, '1 / 4');
+      await waitForCurrentSlide(page, 'viewer-1.svg');
+      await page.locator('.yarl__portal').getByLabel('Next photo').click();
+      await page.waitForFunction(
+        () => Boolean(document.querySelector('.yarl__slide_current .yarl__slide_error')),
+        null,
+        { timeout: 10_000 }
+      );
+      const broken = await currentSlide(page);
+      check(
+        'viewer/missing-slide-error-ui',
+        broken.hasError && broken.counter === '2 / 4',
+        `counter=${broken.counter} src=${broken.src} error=${broken.hasError}`
+      );
+      await page.locator('.yarl__portal').getByLabel('Next photo').click();
+      await waitForCounter(page, '3 / 4');
+      await waitForCurrentSlide(page, 'viewer-3.svg');
+      const recovered = await currentSlide(page);
+      check(
+        'viewer/missing-slide-recovers',
+        !recovered.hasError && recovered.complete && (recovered.src ?? '').endsWith('viewer-3.svg'),
+        `counter=${recovered.counter} src=${recovered.src} error=${recovered.hasError}`
+      );
+      await context.close();
+    }
+    viewerResponses = undefined;
   }
 }
 

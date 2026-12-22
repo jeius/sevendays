@@ -6,11 +6,13 @@ import type {
   Labels,
   Render,
   Slide,
+  SlideImage,
 } from 'yet-another-react-lightbox';
 // Type-only: loads the Captions plugin's SlideImage.description module
 // augmentation into the type graph (erased at runtime, the plain-node
 // vitest graph never loads the plugin; the captions law typechecks without it).
 import type {} from 'yet-another-react-lightbox/plugins/captions';
+import { imageForUrl, type ResponsiveImageInput, responsiveImageAttrs } from './landing-image';
 
 // The landing image viewer's pure seam (#336 D5): the slide mapping and the
 // pinned option vocabulary, in the gallery-tabs.ts lib-seam shape. The wall
@@ -25,12 +27,48 @@ export const GALLERY_ALT_FALLBACK = 'Studio gallery photograph';
 // public gallery payload carries no image dimensions, so the library
 // discovers them on load (its loading placeholder covers the gap).
 
+// The adapter onto the shared landing image policy (#410 task 3): Task 1's
+// validator owns the selected URL and the real dimensions, this seam only
+// re-expresses them in the library's slide vocabulary. A responsive set
+// becomes a candidate ARRAY (never an HTML srcset string, and never a
+// sizes string: the library derives viewer sizes itself); a plain URL
+// keeps its URL and carries dimensions ONLY as a complete validated pair,
+// so dimensions are never invented for a remote/CMS photo.
+export function slideAttrs(
+  image: ResponsiveImageInput
+): Pick<SlideImage, 'src' | 'width' | 'height' | 'srcSet'> {
+  const attrs = responsiveImageAttrs(image);
+  if ('candidates' in image && image.candidates !== undefined) {
+    return {
+      src: attrs.src,
+      width: attrs.width,
+      height: attrs.height,
+      srcSet: image.candidates.map((candidate) => ({
+        src: candidate.src,
+        width: candidate.width,
+        height: candidate.height,
+      })),
+    };
+  }
+  return {
+    src: attrs.src,
+    ...(attrs.width !== undefined ? { width: attrs.width } : {}),
+    ...(attrs.height !== undefined ? { height: attrs.height } : {}),
+  };
+}
+
+// The viewer's loading is the shared NON-hero policy (Task 1's attrs with
+// no priority): only `.loading` is read here, the probe src never renders.
+const VIEWER_LOADING = responsiveImageAttrs({ src: 'viewer' }).loading;
+
 export function photoSlides(
   photos: PublicGalleryPhoto[],
   { captions = false }: { captions?: boolean } = {}
 ): Slide[] {
   return photos.map((photo) => ({
-    src: photo.photoUrl,
+    // The wall URL through the shared policy (imageForUrl): known locals
+    // arrive with their real size, remote/CMS URLs stay dimensionless.
+    ...slideAttrs(imageForUrl(photo.photoUrl)),
     alt: photo.title ?? GALLERY_ALT_FALLBACK,
     // D3: the caption follows the surface's law, mapped ONLY where the
     // surface asks AND the photo carries one; the key stays absent
@@ -54,6 +92,8 @@ export const MOSAIC_CAROUSEL: DeepPartialValue<CarouselSettings, 'imageProps'> =
   padding: '16px',
   spacing: '30%',
   imageFit: 'contain',
+  // Loading ONLY (the library owns src/srcSet/sizes): the shared lazy policy.
+  imageProps: { loading: VIEWER_LOADING },
 };
 
 export const VIEWER_LABELS: Labels = {
@@ -72,7 +112,7 @@ export const VIEWER_LABELS: Labels = {
 // the coverImageUrl the panel already rendered).
 export function coverSlides(pkg: { name: string; coverImageUrl: string | null }): Slide[] {
   if (!pkg.coverImageUrl) return [];
-  return [{ src: pkg.coverImageUrl, alt: pkg.name }];
+  return [{ ...slideAttrs(imageForUrl(pkg.coverImageUrl)), alt: pkg.name }];
 }
 
 // The lone-image option vocabulary (D4): the single slide cannot loop, and
@@ -87,6 +127,7 @@ export const COVER_CAROUSEL: DeepPartialValue<CarouselSettings, 'imageProps'> = 
   padding: '16px',
   spacing: '30%',
   imageFit: 'contain',
+  imageProps: { loading: VIEWER_LOADING },
 };
 
 export const COVER_RENDER: Render = {
