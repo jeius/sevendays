@@ -15,6 +15,8 @@
 //   pnpm exec playwright install chromium   (once)
 //   node scripts/probe-home-reel.mjs --checkout <path> --port <port>
 //   Add --loading [home,services] for loading only (omit IDs for all routes).
+//   Add --images for the #410 image cases only (hero priority/fallback,
+//   lazy logos, remote covers, built-in WebP, no-retry on built-in 404).
 // The stub API port is derived (10000 + landing port) so it can never
 // collide with the real API on 8787.
 
@@ -31,8 +33,9 @@ const args = process.argv.slice(2);
 const checkoutArg = args[args.indexOf('--checkout') + 1];
 const portArg = args[args.indexOf('--port') + 1];
 const usage =
-  'Usage: node scripts/probe-home-reel.mjs --checkout <path> --port <port> [--loading [ids]]';
+  'Usage: node scripts/probe-home-reel.mjs --checkout <path> --port <port> [--loading [ids]] [--images]';
 const loading = args.includes('--loading');
+const images = args.includes('--images');
 const list = args[args.indexOf('--loading') + 1];
 const cases = loading && list != null && !list.startsWith('--') ? list.split(',') : loadingCaseIds;
 if (
@@ -167,7 +170,7 @@ const stub = createServer(async (req, res) => {
     json(405, { error: 'probe stub rejects writes' });
     return;
   }
-  if (loading && responses?.has(url.pathname)) {
+  if (loading && !images && responses?.has(url.pathname)) {
     const { status = 200, body } = responses.get(url.pathname);
     const gate = gates.get(url.pathname);
     if (gate) {
@@ -851,6 +854,249 @@ async function checkMovingFocus(page) {
   );
 }
 
+// #410 task 2: the image-policy walk, independent of the timer-dependent
+// default walk. The active hero frame is eager/high — initially, after a
+// controlled-clock frame change, and on the built-in fallback — while
+// logos stay lazy, remote covers carry no invented dimensions, and the
+// built-in hero is exactly /photos/cover_photo.webp. A curated 404 (before
+// hydration or on a later frame) falls back once; a built-in 404 never
+// retries. The framed case proves natural-size measurement still lands
+// through LandingImage's forwarded ref/onLoad.
+async function heroImgAttrs(page) {
+  return heroImg(page).evaluate((img) => ({
+    src: img.getAttribute('src'),
+    alt: img.getAttribute('alt'),
+    loading: img.getAttribute('loading'),
+    fetchPriority: img.getAttribute('fetchpriority') ?? img.fetchPriority ?? null,
+    width: img.getAttribute('width'),
+    height: img.getAttribute('height'),
+  }));
+}
+
+const isEagerHigh = (attrs) => attrs.loading === 'eager' && attrs.fetchPriority === 'high';
+
+async function waitForHeroAlt(page, alt, timeout = 8000) {
+  await page.waitForFunction(
+    (expected) => {
+      const img = document.querySelector('[data-home-composition="darkroom-atelier"] section img');
+      return img?.getAttribute('alt') === expected;
+    },
+    alt,
+    { timeout }
+  );
+}
+
+async function runImageCases() {
+  const threeFrames = {
+    rotationEnabled: true,
+    frames: [frame(1, 'Frame One'), frame(2, 'Frame Two'), frame(3, 'Frame Three')],
+  };
+
+  // Controlled clock (runMotionCases' pattern): initial frame, then a
+  // 5,000 ms tick advances to frame two. Attributes are read synchronously
+  // (entrance animations stay frozen under the paused clock, so no settle).
+  {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const now = Date.now();
+    await page.clock.install({ time: new Date(now - 60_000) });
+    await page.clock.pauseAt(new Date(now));
+    scenario.status = 200;
+    scenario.body = threeFrames;
+    await gotoHome(page);
+    const initial = await heroImgAttrs(page);
+    check(
+      'images/hero-initial-priority',
+      isEagerHigh(initial) && initial.src === threeFrames.frames[0].photoUrl,
+      `loading=${initial.loading} fetchPriority=${initial.fetchPriority} src=${initial.src}`
+    );
+    check(
+      'images/remote-cover-no-dimensions',
+      initial.width === null && initial.height === null,
+      `width=${initial.width} height=${initial.height} src=${initial.src}`
+    );
+    await page.clock.runFor(5000);
+    const advanced = await sampleHold(page);
+    const after = await heroImgAttrs(page);
+    check(
+      'images/hero-after-frame-change',
+      advanced.counter === '02 / 03' &&
+        isEagerHigh(after) &&
+        after.src === threeFrames.frames[1].photoUrl,
+      `${advanced.counter} loading=${after.loading} fetchPriority=${after.fetchPriority} src=${after.src}`
+    );
+    await context.close();
+  }
+
+  // Built-in hero (empty reel): exact WebP URL with real dimensions,
+  // eager/high; header/footer logos lazy decorative with the logo's size.
+  {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    scenario.status = 200;
+    scenario.body = { rotationEnabled: true, frames: [] };
+    await gotoHome(page);
+    await settleHero(page);
+    const builtin = await heroImgAttrs(page);
+    check(
+      'images/builtin-hero-webp',
+      builtin.src === '/photos/cover_photo.webp' &&
+        builtin.width === '2000' &&
+        builtin.height === '1333',
+      `src=${builtin.src} width=${builtin.width} height=${builtin.height}`
+    );
+    check(
+      'images/builtin-hero-priority',
+      isEagerHigh(builtin),
+      `loading=${builtin.loading} fetchPriority=${builtin.fetchPriority}`
+    );
+    const logoAttrs = (locator) =>
+      locator.evaluate((img) => ({
+        src: img.getAttribute('src'),
+        alt: img.getAttribute('alt'),
+        ariaHidden: img.getAttribute('aria-hidden'),
+        loading: img.getAttribute('loading'),
+        fetchPriority: img.getAttribute('fetchpriority') ?? img.fetchPriority ?? null,
+        width: img.getAttribute('width'),
+        height: img.getAttribute('height'),
+      }));
+    const headerLogo = await logoAttrs(page.locator('header img').first());
+    const footerLogo = await logoAttrs(page.locator('footer img').first());
+    const logoOk = (logo) =>
+      logo.alt === '' &&
+      logo.ariaHidden === 'true' &&
+      logo.loading === 'lazy' &&
+      logo.fetchPriority !== 'high' &&
+      logo.width === '751' &&
+      logo.height === '492' &&
+      (logo.src ?? '').endsWith('/photos/sd.png');
+    check(
+      'images/lazy-logos',
+      logoOk(headerLogo) && logoOk(footerLogo),
+      `header=${JSON.stringify(headerLogo)} footer=${JSON.stringify(footerLogo)}`
+    );
+    await context.close();
+  }
+
+  // Curated 404 on a later frame: one fallback to the built-in, eager/high.
+  {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    scenario.status = 200;
+    scenario.body = {
+      rotationEnabled: true,
+      frames: [
+        frame(1, 'Frame One'),
+        frame(9, 'Broken Frame', 'broken.png'),
+        frame(3, 'Frame Three'),
+      ],
+    };
+    await gotoHome(page);
+    await waitForCounter(page, '01 / 03');
+    await page.getByLabel('Show studio frame 2').click();
+    await waitForHeroAlt(page, BUILTIN_ALT);
+    await settleHero(page);
+    const fallback = await heroImgAttrs(page);
+    const controls = await page.getByLabel('Pause studio reel').count();
+    check(
+      'images/curated-404-later-frame-fallback',
+      controls === 0 && fallback.src === '/photos/cover_photo.webp',
+      `src=${fallback.src} alt="${fallback.alt}" controls=${controls}`
+    );
+    check(
+      'images/fallback-priority',
+      isEagerHigh(fallback),
+      `loading=${fallback.loading} fetchPriority=${fallback.fetchPriority}`
+    );
+    await context.close();
+  }
+
+  // Framed hero: natural-size measurement (ref + onLoad) through
+  // LandingImage still places the image exactly (checkFramed settles).
+  {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    scenario.status = 200;
+    scenario.body = {
+      rotationEnabled: false,
+      frames: [framedFrame(31, 'Framed static', FRAMING_A)],
+    };
+    await gotoHome(page);
+    await checkFramed(page, 'images/framed-natural-framing', FRAMING_A, { x: 1, y: 0.5 });
+    const framed = await heroImgAttrs(page);
+    check(
+      'images/framed-hero-priority',
+      isEagerHigh(framed),
+      `loading=${framed.loading} fetchPriority=${framed.fetchPriority} src=${framed.src}`
+    );
+    await context.close();
+  }
+
+  // Curated 404 before hydration: delayed first script, SSR 404 completes
+  // first; the post-hydration guard latches the built-in (eager/high).
+  {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    scenario.status = 200;
+    scenario.body = {
+      rotationEnabled: true,
+      frames: [
+        frame(9, 'Broken Frame', 'broken.png'),
+        frame(2, 'Frame Two'),
+        frame(3, 'Frame Three'),
+      ],
+    };
+    let entryDelayed = false;
+    await page.route('**/*', async (route) => {
+      if (route.request().resourceType() === 'script' && !entryDelayed) {
+        entryDelayed = true;
+        await new Promise((r) => setTimeout(r, 5000));
+      }
+      await route.continue();
+    });
+    await gotoHome(page);
+    await waitForHeroAlt(page, BUILTIN_ALT, 15_000);
+    const controls = await page.getByLabel('Pause studio reel').count();
+    const fallback = await heroImgAttrs(page);
+    check(
+      'images/curated-404-before-hydration',
+      controls === 0 && fallback.src === '/photos/cover_photo.webp' && isEagerHigh(fallback),
+      `src=${fallback.src} loading=${fallback.loading} fetchPriority=${fallback.fetchPriority} controls=${controls}`
+    );
+    await context.close();
+  }
+
+  // Built-in 404: stays on the built-in, no retry loop (request count
+  // must be flat across a real-time dwell).
+  {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    scenario.status = 200;
+    scenario.body = { rotationEnabled: true, frames: [] };
+    let builtinRequests = 0;
+    await page.route('**/*cover_photo.webp*', async (route) => {
+      builtinRequests += 1;
+      await route.fulfill({ status: 404, contentType: 'image/webp', body: '' });
+    });
+    await gotoHome(page);
+    await page.waitForTimeout(1500);
+    const first = builtinRequests;
+    await page.waitForTimeout(2500);
+    const attrs = await heroImgAttrs(page);
+    const controls = await page.getByLabel('Pause studio reel').count();
+    check(
+      'images/builtin-404-no-retry',
+      first >= 1 &&
+        builtinRequests === first &&
+        attrs.src === '/photos/cover_photo.webp' &&
+        attrs.alt === BUILTIN_ALT &&
+        controls === 0,
+      `requests ${first}→${builtinRequests} src=${attrs.src} alt="${attrs.alt}" controls=${controls}`
+    );
+    await context.close();
+  }
+}
+
 async function runMotionCases(threeFrames, staticCases) {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -899,7 +1145,7 @@ async function runMotionCases(threeFrames, staticCases) {
 }
 
 try {
-  if (loading) fixtures.select(cases[0], 'long');
+  if (loading && !images) fixtures.select(cases[0], 'long');
   await new Promise((resolveListen) => stub.listen(stubPort, '127.0.0.1', resolveListen));
   tmp = await mkdtemp(join(tmpdir(), 'probe-home-reel-'));
   const envFile = join(tmp, 'fixture.env');
@@ -951,7 +1197,7 @@ try {
   while (Date.now() < deadline) {
     if (landing.exitCode !== null) break;
     try {
-      const res = await fetch(loading ? `${base}/share-your-story` : `${base}/`, {
+      const res = await fetch(loading && !images ? `${base}/share-your-story` : `${base}/`, {
         signal: AbortSignal.timeout(3000),
       });
       if (res.status < 500) {
@@ -966,6 +1212,9 @@ try {
   if (!up) {
     console.error(`landing dev server did not come up on ${base}\n${landingLog.slice(-3000)}`);
     process.exitCode = 1;
+  } else if (images) {
+    browser = await chromium.launch();
+    await runImageCases();
   } else if (loading) {
     browser = await chromium.launch();
     await runLoadingChecks({ browser, base, cases, fixtures });
@@ -1276,7 +1525,7 @@ try {
     await context.close();
   }
 } catch (err) {
-  if (loading) check('loading', false, err.message);
+  if (loading && !images) check('loading', false, err.message);
   console.error('probe error:', err);
   exitCode = 1;
 } finally {
@@ -1290,7 +1539,7 @@ console.log(
       checkout,
       port,
       stubPort,
-      ...(loading ? { loading: cases } : { cases: results.length }),
+      ...(loading && !images ? { loading: cases } : { cases: results.length }),
       failures: failures.map((f) => f.caseName),
       writeAttempts,
     },

@@ -6,7 +6,8 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { responsiveImageAttrs } from '../lib/landing-image';
+import { imageForUrl, responsiveImageAttrs } from '../lib/landing-image';
+import { HERO_PHOTO } from './home-copy';
 import { LandingImage, type LandingImageProps } from './landing-image';
 
 const set = {
@@ -181,6 +182,48 @@ describe('LandingImage (#410, responsive image and priority contract)', () => {
         })
       ).toThrow();
     }
+  });
+
+  // #410 task 2: the six shipped local WebP fallbacks (plus the unchanged
+  // logo) reserve their real intrinsic size by exact path; nothing else
+  // gets invented dimensions.
+  const knownLocalAssets = [
+    ['/photos/cover_photo.webp', 2000, 1333],
+    ['/photos/service-recovery.webp', 1600, 1063],
+    ['/photos/service-framing.webp', 1600, 1067],
+    ['/photos/service-id.webp', 1600, 2400],
+    ['/photos/service-printing.webp', 1600, 1067],
+    ['/photos/cover-portrait.webp', 1600, 2000],
+    ['/photos/sd.png', 751, 492],
+  ] as const;
+
+  it('known local assets reserve their real size', () => {
+    for (const [src, width, height] of knownLocalAssets) {
+      expect(imageForUrl(src)).toEqual({ src, width, height });
+    }
+    expect(HERO_PHOTO).toBe('/photos/cover_photo.webp');
+  });
+
+  it('no basename guessing', () => {
+    const remote = 'https://example.test/photos/service-id.webp';
+    expect(imageForUrl(remote)).toEqual({ src: remote });
+    expect(imageForUrl('/photos/service-id.jpg')).toEqual({ src: '/photos/service-id.jpg' });
+    expect(imageForUrl('/photos/unknown.webp')).toEqual({ src: '/photos/unknown.webp' });
+  });
+
+  it('decorative logo', () => {
+    const { img } = renderLandingImage({
+      image: imageForUrl('/photos/sd.png'),
+      alt: '',
+      'aria-hidden': true,
+    });
+    expect(img).toMatchObject({
+      alt: '',
+      'aria-hidden': 'true',
+      loading: 'lazy',
+      width: '751',
+      height: '492',
+    });
   });
 
   it('renders one img without a wrapper', () => {

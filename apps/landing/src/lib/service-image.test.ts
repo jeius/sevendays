@@ -22,19 +22,19 @@ describe('serviceImage (#333, cover-first precedence, the documented fallback)',
   });
 
   it('a null cover falls back to the name-matched stand-in', () => {
-    expect(serviceImage(s('Photo Recovery'))).toBe('/photos/service-recovery.jpg');
-    expect(serviceImage(s('Picture Framing'))).toBe('/photos/service-framing.jpg');
+    expect(serviceImage(s('Photo Recovery'))).toBe('/photos/service-recovery.webp');
+    expect(serviceImage(s('Picture Framing'))).toBe('/photos/service-framing.webp');
   });
 
   it('an absent cover falls back too, ?? treats undefined like null (the defensive pin)', () => {
-    expect(serviceImage(s('Picture Framing', undefined))).toBe('/photos/service-framing.jpg');
+    expect(serviceImage(s('Picture Framing', undefined))).toBe('/photos/service-framing.webp');
   });
 
   it('every documented stand-in still resolves, the four seeded names + the default', () => {
-    expect(serviceImage(s('Photo Recovery'))).toBe('/photos/service-recovery.jpg');
-    expect(serviceImage(s('Tarpaulin & Bulletin Printing'))).toBe('/photos/service-printing.jpg');
-    expect(serviceImage(s('Portraits & ID Photo'))).toBe('/photos/service-id.jpg');
-    expect(serviceImage(s('Picture Framing'))).toBe('/photos/service-framing.jpg');
-    expect(serviceImage(s('Something Not Seeded'))).toBe('/photos/cover-portrait.jpg');
+    expect(serviceImage(s('Photo Recovery'))).toBe('/photos/service-recovery.webp');
+    expect(serviceImage(s('Tarpaulin & Bulletin Printing'))).toBe('/photos/service-printing.webp');
+    expect(serviceImage(s('Portraits & ID Photo'))).toBe('/photos/service-id.webp');
+    expect(serviceImage(s('Picture Framing'))).toBe('/photos/service-framing.webp');
+    expect(serviceImage(s('Something Not Seeded'))).toBe('/photos/cover-portrait.webp');
   });
 });

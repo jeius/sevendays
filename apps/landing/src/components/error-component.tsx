@@ -1,6 +1,8 @@
 import { buttonVariants } from '@sevendays/ui/components/button';
 import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
+import { imageForUrl } from '../lib/landing-image';
+import { LandingImage } from './landing-image';
 
 // Branded global error surface (#164 Round 1; the ink-field family member
 // per #223, ink + logo + a way forward). Dependency-free by contract:
@@ -13,7 +15,12 @@ export function ErrorComponent({ error }: { error: Error }) {
   return (
     <div className='bg-brand-ink'>
       <div className='mx-auto flex max-w-5xl flex-col items-start gap-6 px-6 py-24 md:py-32'>
-        <img src='/photos/sd.png' alt='' aria-hidden='true' className='size-12 rounded-md' />
+        <LandingImage
+          image={imageForUrl('/photos/sd.png')}
+          alt=''
+          aria-hidden='true'
+          className='size-12 rounded-md'
+        />
         {/* Owner-ratified as rendered, 2026-10-20 (#223 round). */}
         <h1 className='max-w-2xl font-normal font-serif text-4xl text-white md:text-5xl'>
           Something went wrong.

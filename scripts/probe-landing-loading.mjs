@@ -691,7 +691,7 @@ function checkResult({ id, outcome, viewport, theme, motion, loaded, trace }) {
       assert.match(loaded.text, /Client words are on their way/);
     }
     if (outcome === 'reel-failure') {
-      assert.equal(loaded.image, '/photos/cover_photo.jpg');
+      assert.equal(loaded.image, '/photos/cover_photo.webp');
       assert.doesNotMatch(loaded.text, /01 \/ 02/);
     } else {
       assert.match(loaded.image, /\/images\/frame[12]\.png$/);

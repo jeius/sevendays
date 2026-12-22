@@ -25,6 +25,25 @@ export type ResponsiveImageSetInput = {
 
 export type ResponsiveImageInput = PlainImageInput | ResponsiveImageSetInput;
 
+// The shipped local fallbacks (#410 task 2): exact-path intrinsic sizes for
+// the six WebP stand-ins and the unchanged logo, so a local render reserves
+// its real box instead of shifting. Exact paths only — a remote or CMS URL
+// that merely shares a basename gets no invented dimensions.
+const KNOWN_LOCAL_IMAGE_SIZES: Readonly<Record<string, { width: number; height: number }>> = {
+  '/photos/cover_photo.webp': { width: 2000, height: 1333 },
+  '/photos/service-recovery.webp': { width: 1600, height: 1063 },
+  '/photos/service-framing.webp': { width: 1600, height: 1067 },
+  '/photos/service-id.webp': { width: 1600, height: 2400 },
+  '/photos/service-printing.webp': { width: 1600, height: 1067 },
+  '/photos/cover-portrait.webp': { width: 1600, height: 2000 },
+  '/photos/sd.png': { width: 751, height: 492 },
+};
+
+export function imageForUrl(src: string): ResponsiveImageInput {
+  const known = KNOWN_LOCAL_IMAGE_SIZES[src];
+  return known ? { src, width: known.width, height: known.height } : { src };
+}
+
 export interface ResponsiveImageAttrs {
   src: string;
   srcSet?: string;

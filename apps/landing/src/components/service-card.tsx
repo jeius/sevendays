@@ -12,8 +12,10 @@ import { cn } from 'cn';
 import { CalendarPlus } from 'lucide-react';
 import { useState } from 'react';
 import { peso } from '../lib/format';
+import { imageForUrl } from '../lib/landing-image';
 import { serviceImage } from '../lib/service-image';
 import { useTruncated } from '../lib/use-truncated';
+import { LandingImage } from './landing-image';
 
 // The studio-service row (/services), OWNER-RULED Round 3: the cover image
 // IS the card, full-bleed themed background (since #333 the serviceImage
@@ -68,12 +70,11 @@ export function ServiceCard({
 
   return (
     <article className='group relative flex min-h-72 flex-col justify-end overflow-hidden rounded-xl shadow-sm'>
-      <img
-        src={serviceImage(service)}
+      <LandingImage
+        image={imageForUrl(serviceImage(service))}
         alt=''
         aria-hidden='true'
         className='absolute inset-0 size-full object-cover transition-transform duration-700 group-hover:scale-[1.05] motion-reduce:transition-none'
-        loading='lazy'
       />
       <div className='absolute inset-0 bg-brand-ink/35' aria-hidden='true' />
       <div

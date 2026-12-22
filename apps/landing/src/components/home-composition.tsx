@@ -14,12 +14,14 @@ import { ABOUT_ANCHOR_IDS } from '../lib/about-anchors';
 import { selectFeaturedPackages } from '../lib/featured';
 import { bookAriaLabel, peso } from '../lib/format';
 import { resolveHomeReel } from '../lib/home-reel';
+import { imageForUrl } from '../lib/landing-image';
 import { serviceImage } from '../lib/service-image';
 import { GALLERY_ALT_FALLBACK, photoSlides } from '../lib/viewer';
 import { CoverPanel } from './cover-panel';
 import { HERO_PHOTO, HERO_PHOTO_ALT } from './home-copy';
 import { HomeReelPlayback } from './home-reel-playback';
 import { inclusionPhrase } from './inclusions-list';
+import { LandingImage } from './landing-image';
 import { PhotoViewer } from './photo-viewer';
 import { Placeholder } from './skeletons';
 
@@ -413,10 +415,9 @@ export function HomeComposition({
                       aria-label={photo.title ?? GALLERY_ALT_FALLBACK}
                       className='group relative block w-full cursor-zoom-in overflow-hidden rounded-xl border border-white/10 bg-brand-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring'
                     >
-                      <img
-                        src={photo.photoUrl}
+                      <LandingImage
+                        image={imageForUrl(photo.photoUrl)}
                         alt={photo.title ?? GALLERY_ALT_FALLBACK}
-                        loading='lazy'
                         className='w-full object-cover object-[50%_20%] transition-transform duration-700 ease-out group-hover:scale-[1.03] motion-reduce:transition-none'
                       />
                       <span
@@ -463,11 +464,10 @@ export function HomeComposition({
                     aria-label={bookAriaLabel(service.name, service.priceCents)}
                     className='group relative flex h-44 overflow-hidden rounded-2xl border border-line-soft bg-brand-ink transition-[flex-grow] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring md:h-full md:min-w-0 md:flex-1 md:hover:flex-[1.85] md:focus-visible:flex-[1.85] motion-reduce:transition-none'
                   >
-                    <img
-                      src={serviceImage(service)}
+                    <LandingImage
+                      image={imageForUrl(serviceImage(service))}
                       alt=''
                       aria-hidden='true'
-                      loading='lazy'
                       className='absolute inset-0 size-full object-cover object-[50%_20%] transition-transform duration-500 group-hover:scale-105 motion-reduce:transition-none'
                     />
                     <div className='absolute inset-0 bg-brand-ink/35' aria-hidden='true' />
