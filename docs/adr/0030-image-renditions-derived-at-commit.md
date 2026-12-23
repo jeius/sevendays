@@ -1,6 +1,6 @@
 # ADR-0030: Image Renditions derived at commit; Originals not retained
 
-**Status:** Accepted — scoped correction: only the Workers Paid premise in Decision 2 is superseded for #411 by [ADR-0031](0031-package-cover-free-tier.md) per the [2026-12-23 owner ruling](https://github.com/jeius/sevendays/issues/411#issuecomment-7984515878); the synchronous derivation policy and the separate #414 assessment are unchanged
+**Status:** Accepted. Scoped correction: only the Workers Paid premise in Decision 2 is superseded for #411 by [ADR-0031](0031-package-cover-free-tier.md) per the [2026-12-23 owner ruling](https://github.com/jeius/sevendays/issues/411#issuecomment-7984515878); the synchronous derivation policy and the separate #414 assessment are unchanged
 **Date:** 2026-12-19
 
 ## Context

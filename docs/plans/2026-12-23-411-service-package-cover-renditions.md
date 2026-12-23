@@ -164,7 +164,7 @@ For every DB-backed command below, first bind `TEST_DB` in the shell to a **veri
 - [✅] **One final local gate.** In the verified test environment, run `pnpm build:packages && pnpm --filter @sevendays/api build && TEST_DATABASE_URL="${TEST_DB:?}" pnpm check`. Require exit 0, nonzero discovery in affected suites and no failed tasks. Investigate failures before repairing, then repeat affected checks. Only commit green work. Record commands, statuses and report locations separately from browser and deployed evidence (ADR-0022).
 - [ ] **Handoff.** Expect **SPLIT** for the implementation PR per ADR-0015 (a plan-only PR is **SKIP**). At merge, run `node scripts/v1-triage.mjs <squash-sha>` on the actual squash, review content and follow [the v1 runbook](../agents/v1-picks.md) for the separate checkout, build, export audit and ledger. Runtime/schema/migration work is needed on both editions; plans, specs, ledger and main-only probes do not enter v1. Do not auto-close #411 as activated while acceptance remains pending.
 
-### Activation gates — future, owner-authorized work only
+### Activation gates: future, owner-authorized work only
 
 These checks are independent of `pnpm check`. **Leave conversion off** if any evidence is missing or fails. No command in an implementation task may provision resources, use a real staff account, or enable conversion on either live edition.
 
