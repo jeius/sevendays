@@ -1426,6 +1426,195 @@ async function runImageCases() {
       await context.close();
     }
 
+    // #415 task 3: viewer surfaces across desktop/touch widths, light/dark
+    // and reduced motion. Each fresh context opens all three entry points
+    // through the lazy boundary: Home at its original second-column index,
+    // About with captions behind the filtered tab, and the package cover
+    // (Zoom only, no arrows). Escape closes and restores the opener in every
+    // configuration.
+    for (const config of [
+      {
+        label: 'desktop-light',
+        viewport: { width: 1440, height: 900 },
+        colorScheme: 'light',
+        reducedMotion: 'no-preference',
+        touch: false,
+      },
+      {
+        label: 'desktop-dark-reduced',
+        viewport: { width: 1440, height: 900 },
+        colorScheme: 'dark',
+        reducedMotion: 'reduce',
+        touch: false,
+      },
+      {
+        label: 'touch-light-reduced',
+        viewport: { width: 390, height: 844 },
+        colorScheme: 'light',
+        reducedMotion: 'reduce',
+        touch: true,
+      },
+      {
+        label: 'touch-dark',
+        viewport: { width: 390, height: 844 },
+        colorScheme: 'dark',
+        reducedMotion: 'no-preference',
+        touch: true,
+      },
+    ]) {
+      const context = await browser.newContext({
+        viewport: config.viewport,
+        colorScheme: config.colorScheme,
+        reducedMotion: config.reducedMotion,
+        hasTouch: config.touch,
+        isMobile: config.touch,
+      });
+      const page = await context.newPage();
+      page.setDefaultTimeout(15_000);
+      const activate = async (locator) => {
+        await locator.scrollIntoViewIfNeeded().catch(() => {});
+        if (config.touch) await locator.tap();
+        else await locator.click();
+      };
+
+      try {
+        await gotoHome(page);
+        const homeTrigger = page
+          .locator('[data-strip="gallery"]')
+          .getByLabel('Viewer photo two', { exact: true });
+        await activate(homeTrigger);
+        await waitForCounter(page, '2 / 4');
+        await waitForCurrentSlide(page, 'viewer-2.svg');
+        const homeInfo = await currentSlide(page);
+        const homePortal = await page.evaluate(() => {
+          const portal = document.querySelector('.yarl__portal');
+          const container = document.querySelector('.yarl__container');
+          return {
+            portalPosition: portal ? getComputedStyle(portal).position : null,
+            containerBackground: container ? getComputedStyle(container).backgroundColor : null,
+            captions: document.querySelectorAll('.yarl__portal .yarl__slide_description').length,
+          };
+        });
+        check(
+          `viewer/matrix-home-${config.label}`,
+          homeInfo.counter === '2 / 4' &&
+            (homeInfo.src ?? '').endsWith('viewer-2.svg') &&
+            homeInfo.alt === 'Viewer photo two' &&
+            uncroppedOk(homeInfo) &&
+            homePortal.portalPosition === 'fixed' &&
+            homePortal.containerBackground === 'rgb(0, 0, 0)' &&
+            homePortal.captions === 0,
+          `counter=${homeInfo.counter} src=${homeInfo.src} portal=${homePortal.portalPosition}/${homePortal.containerBackground} captions=${homePortal.captions} objectFit=${homeInfo.objectFit}`
+        );
+        await checkEscapeRestoresFocus(page, `viewer/matrix-home-escape-${config.label}`, {
+          ariaLabel: 'Viewer photo two',
+          imgAlt: 'Viewer photo two',
+        });
+
+        await page.goto(`${base}/about`, { waitUntil: 'networkidle', timeout: 60_000 });
+        await page.waitForSelector('[data-portfolio-grid]', { timeout: 30_000 });
+        await page.locator('[data-gallery-tabs] button').first().click();
+        const aboutTrigger = page.locator('[data-portfolio-grid] button').first();
+        await aboutTrigger.waitFor({ state: 'visible', timeout: 10_000 });
+        await activate(aboutTrigger);
+        await waitForCounter(page, '1 / 4');
+        await waitForCurrentSlide(page, 'viewer-1.svg');
+        const aboutInfo = await currentSlide(page);
+        const aboutPortal = await page.evaluate(() => {
+          const portal = document.querySelector('.yarl__portal');
+          return {
+            portalPosition: portal ? getComputedStyle(portal).position : null,
+            captionFont: document.querySelector('.yarl__portal .yarl__slide_description')
+              ? getComputedStyle(document.querySelector('.yarl__portal .yarl__slide_description'))
+                  .fontFamily
+              : null,
+          };
+        });
+        check(
+          `viewer/matrix-about-${config.label}`,
+          aboutInfo.counter === '1 / 4' &&
+            (aboutInfo.src ?? '').endsWith('viewer-1.svg') &&
+            aboutInfo.caption === 'Viewer caption one' &&
+            uncroppedOk(aboutInfo) &&
+            aboutPortal.portalPosition === 'fixed' &&
+            (aboutPortal.captionFont ?? '').toLowerCase().includes('mono'),
+          `counter=${aboutInfo.counter} caption=${JSON.stringify(aboutInfo.caption)} portal=${aboutPortal.portalPosition} captionFont=${aboutPortal.captionFont}`
+        );
+        await checkEscapeRestoresFocus(page, `viewer/matrix-about-escape-${config.label}`, {
+          ariaLabel: null,
+          imgAlt: 'Viewer photo one',
+        });
+
+        await page.goto(`${base}/packages/portrait-package-1`, {
+          waitUntil: 'networkidle',
+          timeout: 60_000,
+        });
+        const coverTrigger = page
+          .locator('button')
+          .filter({ has: page.locator('img[alt="Portrait package 1"]') })
+          .first();
+        await coverTrigger.waitFor({ state: 'visible', timeout: 15_000 });
+        await activate(coverTrigger);
+        await page.waitForSelector('.yarl__slide_current', { timeout: 10_000 });
+        await waitForCurrentSlide(page, 'viewer-cover.svg');
+        const coverInfo = await currentSlide(page);
+        const coverPortal = page.locator('.yarl__portal');
+        const coverArrows =
+          (await coverPortal.getByLabel('Previous photo').count()) +
+          (await coverPortal.getByLabel('Next photo').count());
+        const coverPosition = await page.evaluate(() => {
+          const portal = document.querySelector('.yarl__portal');
+          return portal ? getComputedStyle(portal).position : null;
+        });
+        check(
+          `viewer/matrix-cover-${config.label}`,
+          (coverInfo.src ?? '').endsWith('viewer-cover.svg') &&
+            coverInfo.alt === 'Portrait package 1' &&
+            uncroppedOk(coverInfo) &&
+            coverArrows === 0 &&
+            coverPosition === 'fixed',
+          `src=${coverInfo.src} alt=${coverInfo.alt} arrows=${coverArrows} portal=${coverPosition}`
+        );
+        await checkEscapeRestoresFocus(page, `viewer/matrix-cover-escape-${config.label}`, {
+          ariaLabel: null,
+          imgAlt: 'Portrait package 1',
+        });
+      } finally {
+        await context.close();
+      }
+    }
+
+    // Cover exclusion: a coverless package renders the initials placeholder
+    // and no zoom trigger or viewer portal.
+    {
+      const previousCover = detailBody.coverImageUrl;
+      detailBody.coverImageUrl = null;
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      page.setDefaultTimeout(15_000);
+      try {
+        await page.goto(`${base}/packages/portrait-package-1`, {
+          waitUntil: 'networkidle',
+          timeout: 60_000,
+        });
+        await page.getByText('Cover photo coming soon').waitFor({ timeout: 15_000 });
+        const triggerCount = await page
+          .locator('button')
+          .filter({ has: page.locator('img[alt="Portrait package 1"]') })
+          .count();
+        await page.getByText('Cover photo coming soon').click();
+        const portalCount = await page.locator('.yarl__portal').count();
+        check(
+          'viewer/cover-exclusion-no-trigger',
+          triggerCount === 0 && portalCount === 0,
+          `coverTrigger=${triggerCount} portal=${portalCount}`
+        );
+      } finally {
+        detailBody.coverImageUrl = previousCover;
+        await context.close();
+      }
+    }
+
     // Missing slide: the built-in error UI shows, then a valid neighbor
     // recovers clean (no stuck blank, no wrong photo).
     {

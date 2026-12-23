@@ -1000,9 +1000,9 @@
     "semantic_hash": ""
   },
   "docs/progress.md": {
-    "mtime": 1797914678.9078631,
-    "seen": 1797997612.8648589,
-    "ast_hash": "dc8965949f32a2bfceb5a615c9528d75",
+    "mtime": 1798000010.6842632,
+    "seen": 1798001380.8480446,
+    "ast_hash": "9f6f347dce6ea3799e0da77fd65f7d09",
     "semantic_hash": ""
   },
   "docs/specs/2026-08-30-m1-real-data-layer-spec.md": {
@@ -5775,15 +5775,15 @@
     "semantic_hash": ""
   },
   "apps/landing/src/lib/viewer.test.ts": {
-    "mtime": 1797922028.3467257,
-    "seen": 1797997612.863376,
-    "ast_hash": "d95de553cd5b3c41da1b78539fcbf812",
+    "mtime": 1798001136.0256326,
+    "seen": 1798001380.8224404,
+    "ast_hash": "52951674c4bb944ff741f25e7a0ed5e0",
     "semantic_hash": ""
   },
   "apps/landing/src/lib/viewer.ts": {
-    "mtime": 1797922255.6395853,
-    "seen": 1797997612.8633773,
-    "ast_hash": "0190b8c314cfce7c2e1ba98c9f1ffe2d",
+    "mtime": 1798001181.6309257,
+    "seen": 1798001380.822443,
+    "ast_hash": "3017d4470c6d8d91eb9d53f1b2024267",
     "semantic_hash": ""
   },
   "apps/landing/src/lib/service-image.test.ts": {
@@ -6050,9 +6050,9 @@
     "semantic_hash": ""
   },
   "scripts/probe-home-reel.mjs": {
-    "mtime": 1797997350.913289,
-    "seen": 1797997612.8638306,
-    "ast_hash": "6e3ee94e8244358a7e76dd8f0ac48458",
+    "mtime": 1798001203.3478682,
+    "seen": 1798001380.8314316,
+    "ast_hash": "89d6f4b63ef436968f85ddafef09bb49",
     "semantic_hash": ""
   },
   "scripts/probe-landing-loading.mjs": {
@@ -7022,9 +7022,9 @@
     "semantic_hash": ""
   },
   "docs/plans/2026-12-22-410-landing-image.md": {
-    "mtime": 1797997542.826083,
-    "seen": 1797997612.8648548,
-    "ast_hash": "10f2ebe1ee1d9d1b13f35f41bb3452e7",
+    "mtime": 1798000045.2479744,
+    "seen": 1798001380.8480072,
+    "ast_hash": "8201ece374f009d7a0a7f20b4f3cbf06",
     "semantic_hash": ""
   },
   "apps/landing/public/photos/cover-portrait.webp": {
@@ -7046,9 +7046,9 @@
     "semantic_hash": ""
   },
   "apps/landing/public/photos/service-id.webp": {
-    "mtime": 1797921646.3340185,
-    "seen": 1797997612.8649561,
-    "ast_hash": "25cf065d6db885cf57c1a6ef003851c4",
+    "mtime": 1798001174.3159957,
+    "seen": 1798001380.8501914,
+    "ast_hash": "b0978e5e29edb5b23e0b22353ae91de3",
     "semantic_hash": ""
   },
   "apps/landing/public/photos/service-printing.webp": {

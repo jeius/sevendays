@@ -17,6 +17,7 @@ import { resolveHomeReel } from '../lib/home-reel';
 import { imageForUrl } from '../lib/landing-image';
 import { serviceImage } from '../lib/service-image';
 import { GALLERY_ALT_FALLBACK, photoSlides } from '../lib/viewer';
+import { warmPhotoViewer } from '../lib/viewer-load';
 import { CoverPanel } from './cover-panel';
 import { HERO_PHOTO, HERO_PHOTO_ALT } from './home-copy';
 import { HomeReelPlayback } from './home-reel-playback';
@@ -412,6 +413,8 @@ export function HomeComposition({
                       key={photo.id}
                       type='button'
                       onClick={() => setViewerIndex(originalIndex)}
+                      onPointerEnter={warmPhotoViewer}
+                      onFocus={warmPhotoViewer}
                       aria-label={photo.title ?? GALLERY_ALT_FALLBACK}
                       className={cn(
                         'group relative block w-full cursor-zoom-in overflow-hidden rounded-xl border border-white/10 bg-brand-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring',

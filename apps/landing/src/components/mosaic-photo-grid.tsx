@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { imageForUrl } from '../lib/landing-image';
 import { spanFor } from '../lib/mosaic';
 import { GALLERY_ALT_FALLBACK, photoSlides } from '../lib/viewer';
+import { warmPhotoViewer } from '../lib/viewer-load';
 import { LandingImage } from './landing-image';
 import { PhotoViewer } from './photo-viewer';
 import { Reveal } from './reveal';
@@ -48,6 +49,8 @@ export function MosaicPhotoGrid({
             <button
               type='button'
               onClick={() => setViewerIndex(i)}
+              onPointerEnter={warmPhotoViewer}
+              onFocus={warmPhotoViewer}
               className='block h-full w-full cursor-zoom-in rounded-xl focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring focus-visible:ring-inset'
             >
               <LandingImage

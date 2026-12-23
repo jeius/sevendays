@@ -6,6 +6,7 @@ import { ArrowLeft, CalendarPlus } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { peso } from '../lib/format';
 import { coverSlides } from '../lib/viewer';
+import { warmPhotoViewer } from '../lib/viewer-load';
 import { CoverPanel } from './cover-panel';
 import { inclusionPhrase } from './inclusions-list';
 import { PhotoViewer } from './photo-viewer';
@@ -100,6 +101,8 @@ export function PackageDetail({ pkg }: { pkg: ServicePackageRead }) {
             <button
               type='button'
               onClick={() => setViewerOpen(true)}
+              onPointerEnter={warmPhotoViewer}
+              onFocus={warmPhotoViewer}
               className='absolute inset-0 cursor-zoom-in rounded-none focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring focus-visible:ring-inset'
             >
               <CoverPanel

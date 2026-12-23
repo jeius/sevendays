@@ -137,7 +137,7 @@ const NON_LOOPBACK_ROUTE =
   /^(?:https?|wss?):\/\/(?!(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$))/i;
 
 const USAGE =
-  'Usage: node scripts/probe-landing-entry.mjs --checkout <path> --port <port> --out <path>';
+  'Usage: node scripts/probe-landing-entry.mjs --checkout <path> --port <port> [--viewer] --out <path>';
 const EXIT_USAGE = 2;
 const EXIT_INCOMPLETE = 1;
 
@@ -1672,8 +1672,13 @@ function parseArgs(argv) {
   let checkout = null;
   let port = null;
   let out = null;
+  let viewer = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === '--viewer') {
+      viewer = true;
+      continue;
+    }
     const value = argv[i + 1];
     if (arg !== '--checkout' && arg !== '--port' && arg !== '--out') {
       throw new UsageError(`unknown argument: ${arg}`);
@@ -1696,10 +1701,67 @@ function parseArgs(argv) {
     checkout: resolve(checkout),
     port: portNumber,
     out: resolve(out),
+    viewer,
+  };
+}
+
+function createEmptyViewerReport(options) {
+  const origin = `http://127.0.0.1:${options.port}`;
+  const stubPort = options.port + WORKER_PORT_OFFSET;
+  return {
+    schema: 'sevendays/landing-entry-viewer@1',
+    ticket: '#415',
+    task: 3,
+    measuredAt: new Date().toISOString(),
+    origin,
+    stubPort,
+    stubOrigin: `http://127.0.0.1:${stubPort}`,
+    workerPortPreflight: null,
+    checkout: options.checkout,
+    method: {
+      contexts: 'fresh context per viewer case, separate from the cold measurement',
+      viewport: { ...VIEWPORT, dpr: 1 },
+      serviceWorkers: 'block',
+      activation: 'home gallery trigger (Graduation 3, original index 3 of 6)',
+      accounting:
+        'same-origin JS/CSS decoded response body bytes, deduplicated by requestId; deferred set observed after intent',
+      faults:
+        'production output only: emitted viewer JS/CSS identified by content marker and source-name correlation',
+    },
+    revision: null,
+    buildProfile: null,
+    freshBuild: null,
+    staging: null,
+    isolation: null,
+    fixture: {
+      marker: FIXTURE_MARKER,
+      identity: null,
+      expectedApiPaths: [...EXPECTED_API_PATHS],
+      expectedImagePaths: [],
+      expectedImageCount: 0,
+      unexpectedRequests: [],
+      writes: [],
+      writeAttempts: null,
+      totalRequests: null,
+    },
+    browser: null,
+    viewer: {
+      emittedAssets: null,
+      ssr: null,
+      initial: null,
+      deferred: null,
+      firstOpenBytes: null,
+      jsRefetch: null,
+      cases: [],
+    },
+    cleanup: null,
+    failures: [],
+    complete: false,
   };
 }
 
 function createEmptyReport(options) {
+  if (options.viewer) return createEmptyViewerReport(options);
   const origin = `http://127.0.0.1:${options.port}`;
   const stubPort = options.port + WORKER_PORT_OFFSET;
   return {
@@ -1748,6 +1810,479 @@ function createEmptyReport(options) {
     failures: [],
     complete: false,
   };
+}
+
+const VIEWER_TRIGGER_LABEL = 'Graduation 3';
+const VIEWER_SLIDE_SRC = 'frame43.png';
+const VIEWER_SLIDE_COUNTER = '3 / 6';
+const VIEWER_STATUS_SELECTOR = '[data-photo-viewer-status]';
+
+function pathnameOf(value) {
+  return parseUrlSafe(value)?.pathname ?? '';
+}
+
+function sumEntryRows(rows) {
+  let jsBytes = 0;
+  let cssBytes = 0;
+  for (const row of rows) {
+    if (row.status < 200 || row.status >= 300 || typeof row.decodedBytes !== 'number') continue;
+    if (row.entryClass === 'js') jsBytes += row.decodedBytes;
+    else if (row.entryClass === 'css') cssBytes += row.decodedBytes;
+  }
+  return { jsBytes, cssBytes };
+}
+
+async function collectViewerAssets(checkout) {
+  const assetsDir = join(checkout, 'apps/landing/dist/client/assets');
+  const entries = await readdir(assetsDir, { withFileTypes: true });
+  const js = [];
+  const css = [];
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const isJs = entry.name.endsWith('.js');
+    const isCss = entry.name.endsWith('.css');
+    if (!isJs && !isCss) continue;
+    const content = await readFile(join(assetsDir, entry.name), 'utf8');
+    if (!content.includes('yarl__')) continue;
+    const row = {
+      file: entry.name,
+      urlPath: `/assets/${entry.name}`,
+      bytes: Buffer.byteLength(content),
+      marker: 'yarl__',
+      moduleHint: isJs
+        ? entry.name.startsWith('PhotoViewerContent-')
+          ? 'src/components/PhotoViewerContent.tsx'
+          : null
+        : entry.name.startsWith('photo-viewer-')
+          ? 'src/photo-viewer.css'
+          : null,
+    };
+    (isJs ? js : css).push(row);
+  }
+  let manifestModuleIds = [];
+  try {
+    const manifest = await readJsonFile(
+      join(checkout, 'apps/landing/dist/server/.vite/manifest.json')
+    );
+    manifestModuleIds = Object.keys(manifest).filter((key) =>
+      /photo-viewer|PhotoViewerContent/i.test(key)
+    );
+  } catch {
+    manifestModuleIds = [];
+  }
+  return {
+    js,
+    css,
+    manifestModuleIds,
+    correlated:
+      js.length > 0 &&
+      css.length > 0 &&
+      js.every((row) => row.moduleHint === 'src/components/PhotoViewerContent.tsx') &&
+      css.every((row) => row.moduleHint === 'src/photo-viewer.css'),
+  };
+}
+
+function createEntryRecorder(page, origin) {
+  const entries = [];
+  const requestIds = new WeakMap();
+  let nextRequestId = 0;
+  page.on('response', (response) => {
+    const request = response.request();
+    const url = parseUrlSafe(response.url());
+    if (!url || url.origin !== origin) return;
+    const resourceType = request.resourceType();
+    const mimeType = normalizeMime(response.headers()['content-type']);
+    const entryClass = entryClassFor(resourceType, mimeType);
+    if (entryClass === null) return;
+    let requestId = requestIds.get(request);
+    if (!requestId) {
+      nextRequestId += 1;
+      requestId = `r${nextRequestId}`;
+      requestIds.set(request, requestId);
+    }
+    entries.push({
+      response,
+      requestId,
+      url: response.url(),
+      resourceType,
+      mimeType,
+      entryClass,
+      status: response.status(),
+    });
+  });
+  return {
+    mark() {
+      return entries.length;
+    },
+    async drain(from = 0) {
+      const rows = [];
+      for (const entry of entries.slice(from)) {
+        let decodedBytes = null;
+        try {
+          decodedBytes = (await entry.response.body()).length;
+        } catch {
+          decodedBytes = null;
+        }
+        rows.push({
+          requestId: entry.requestId,
+          url: entry.url,
+          resourceType: entry.resourceType,
+          mimeType: entry.mimeType,
+          entryClass: entry.entryClass,
+          status: entry.status,
+          decodedBytes,
+        });
+      }
+      return rows;
+    },
+  };
+}
+
+function createAssetTracker(page, assetPaths) {
+  const records = [];
+  page.on('request', (request) => {
+    const url = parseUrlSafe(request.url());
+    if (!url || !assetPaths.has(url.pathname)) return;
+    records.push({
+      phase: 'request',
+      path: url.pathname,
+      url: request.url(),
+      resourceType: request.resourceType(),
+    });
+  });
+  page.on('response', (response) => {
+    const url = parseUrlSafe(response.url());
+    if (!url || !assetPaths.has(url.pathname)) return;
+    records.push({
+      phase: 'response',
+      path: url.pathname,
+      url: response.url(),
+      status: response.status(),
+    });
+  });
+  page.on('requestfailed', (request) => {
+    const url = parseUrlSafe(request.url());
+    if (!url || !assetPaths.has(url.pathname)) return;
+    records.push({
+      phase: 'failed',
+      path: url.pathname,
+      url: request.url(),
+      failure: request.failure()?.errorText ?? 'unknown',
+    });
+  });
+  return {
+    records,
+    requests(path) {
+      return records.filter((row) => row.phase === 'request' && (!path || row.path === path));
+    },
+    responses(path) {
+      return records.filter((row) => row.phase === 'response' && (!path || row.path === path));
+    },
+    failures(path) {
+      return records.filter((row) => row.phase === 'failed' && (!path || row.path === path));
+    },
+  };
+}
+
+async function newViewerContext(browser, origin, contextOptions = {}) {
+  const context = await browser.newContext({
+    viewport: VIEWPORT,
+    deviceScaleFactor: 1,
+    isMobile: false,
+    hasTouch: false,
+    serviceWorkers: 'block',
+    ...contextOptions,
+  });
+  const info = {
+    nonLoopbackRequests: [],
+    browserWrites: [],
+    consoleErrors: [],
+    pageErrors: [],
+    navCount: 0,
+  };
+  await context.route(NON_LOOPBACK_ROUTE, (route) => {
+    pushUnique(info.nonLoopbackRequests, route.request().url());
+    route.abort().catch(() => {});
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
+  page.on('request', (request) => {
+    const method = request.method();
+    if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+      info.browserWrites.push({ method, url: request.url() });
+    }
+    const url = parseUrlSafe(request.url());
+    if (
+      url &&
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      !isLoopbackHostname(url.hostname)
+    ) {
+      pushUnique(info.nonLoopbackRequests, request.url());
+    }
+  });
+  page.on('console', (message) => {
+    if (message.type() === 'error') info.consoleErrors.push(message.text().slice(0, 300));
+  });
+  page.on('pageerror', (error) => {
+    info.pageErrors.push(errorMessage(error).slice(0, 300));
+  });
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame()) info.navCount += 1;
+  });
+  const recorder = createEntryRecorder(page, origin);
+  return { context, page, info, recorder };
+}
+
+async function installViewerRoute(page, info, handler) {
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    const url = parseUrlSafe(request.url());
+    if (
+      url &&
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      !isLoopbackHostname(url.hostname)
+    ) {
+      pushUnique(info.nonLoopbackRequests, request.url());
+      await route.abort().catch(() => {});
+      return;
+    }
+    await handler(route, url);
+  });
+}
+
+async function gotoHomeForViewer(page, origin, info) {
+  await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await page.waitForLoadState('networkidle', { timeout: 60_000 });
+  await page.waitForFunction(
+    () => {
+      const img = document.querySelector('[data-home-composition="darkroom-atelier"] section img');
+      const hasFiber = img && Object.keys(img).some((key) => key.startsWith('__reactFiber$'));
+      const router = window.__TSR_ROUTER__;
+      return Boolean(hasFiber && router && router.state?.status === 'idle');
+    },
+    null,
+    { timeout: 15_000 }
+  );
+  // Count navigations after the initial document settles as 1 (non-reload);
+  // a visitor-initiated reload makes it 2.
+  info.navCount = 1;
+}
+
+function viewerTrigger(page) {
+  return page.locator('[data-strip="gallery"]').getByLabel(VIEWER_TRIGGER_LABEL, { exact: true });
+}
+
+async function waitForViewerReady(
+  page,
+  { srcSuffix = VIEWER_SLIDE_SRC, counter = VIEWER_SLIDE_COUNTER } = {}
+) {
+  await page.waitForSelector('.yarl__portal', { timeout: 10_000 });
+  await page.waitForFunction(
+    ({ expectedSrc, expectedCounter }) => {
+      const portal = document.querySelector('.yarl__portal');
+      const current = document.querySelector('.yarl__slide_current');
+      const img = current?.querySelector('img.yarl__slide_image');
+      const text = (portal?.querySelector('.yarl__counter')?.textContent ?? '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return Boolean(
+        img &&
+          (img.getAttribute('src') ?? '').endsWith(expectedSrc) &&
+          img.complete &&
+          img.naturalWidth > 0 &&
+          text === expectedCounter
+      );
+    },
+    { expectedSrc: srcSuffix, expectedCounter: counter },
+    { timeout: 10_000 }
+  );
+}
+
+async function viewerReadyState(page) {
+  return page.evaluate(() => {
+    const portal = document.querySelector('.yarl__portal');
+    const container = document.querySelector('.yarl__container');
+    const current = document.querySelector('.yarl__slide_current');
+    const img = current?.querySelector('img.yarl__slide_image');
+    const portalStyle = portal ? getComputedStyle(portal) : null;
+    const containerStyle = container ? getComputedStyle(container) : null;
+    const imgStyle = img ? getComputedStyle(img) : null;
+    return {
+      portalPresent: Boolean(portal),
+      portalPosition: portalStyle?.position ?? null,
+      containerBackground: containerStyle?.backgroundColor ?? null,
+      imageObjectFit: imgStyle?.objectFit ?? null,
+      src: img?.getAttribute('src') ?? null,
+      alt: img?.getAttribute('alt') ?? null,
+      complete: Boolean(img?.complete),
+      naturalWidth: img?.naturalWidth ?? 0,
+      counter: (portal?.querySelector('.yarl__counter')?.textContent ?? '')
+        .replace(/\s+/g, ' ')
+        .trim(),
+      readyFocusInsidePortal: Boolean(
+        portal && document.activeElement && portal.contains(document.activeElement)
+      ),
+      activeElementClass: document.activeElement?.className ?? null,
+      viewerStyleLinks: document.querySelectorAll('link[data-photo-viewer-styles]').length,
+    };
+  });
+}
+
+function viewerStyledOk(state) {
+  return (
+    state.portalPresent === true &&
+    state.portalPosition === 'fixed' &&
+    state.imageObjectFit === 'contain' &&
+    state.containerBackground !== 'rgba(0, 0, 0, 0)' &&
+    state.containerBackground !== 'transparent' &&
+    state.containerBackground !== ''
+  );
+}
+
+async function viewerStatusState(page) {
+  return page.evaluate((selector) => {
+    const el = document.querySelector(selector);
+    if (!el) return null;
+    const style = getComputedStyle(el);
+    return {
+      phase: el.getAttribute('data-photo-viewer-status'),
+      text: (el.textContent ?? '').replace(/\s+/g, ' ').trim(),
+      position: style.position,
+      display: style.display,
+      visibility: style.visibility,
+      buttons: [...el.querySelectorAll('button')].map((button) => {
+        const buttonStyle = getComputedStyle(button);
+        return {
+          text: (button.textContent ?? '').trim(),
+          visible:
+            button.getClientRects().length > 0 &&
+            buttonStyle.display !== 'none' &&
+            buttonStyle.visibility !== 'hidden',
+          disabled: button.disabled,
+        };
+      }),
+    };
+  }, VIEWER_STATUS_SELECTOR);
+}
+
+function hasStatusButton(status, name) {
+  return Boolean(
+    status?.buttons.some((button) => button.text === name && button.visible && !button.disabled)
+  );
+}
+
+async function waitForViewerErrorOrPortal(page, timeout = 10_000) {
+  await page.waitForFunction(
+    () =>
+      Boolean(
+        document.querySelector('.yarl__portal') ||
+          document.querySelector('[data-photo-viewer-status="error"]')
+      ),
+    null,
+    { timeout }
+  );
+  return page.evaluate(() => ({
+    portal: Boolean(document.querySelector('.yarl__portal')),
+    error: Boolean(document.querySelector('[data-photo-viewer-status="error"]')),
+  }));
+}
+
+async function waitForViewerOutcome(page, timeout = 10_000) {
+  await page.waitForFunction(
+    () =>
+      Boolean(
+        document.querySelector('.yarl__portal') ||
+          document.querySelector('[data-photo-viewer-status="loading"]') ||
+          document.querySelector('[data-photo-viewer-status="error"]')
+      ),
+    null,
+    { timeout }
+  );
+  return page.evaluate(() => ({
+    portal: Boolean(document.querySelector('.yarl__portal')),
+    loading: Boolean(document.querySelector('[data-photo-viewer-status="loading"]')),
+    error: Boolean(document.querySelector('[data-photo-viewer-status="error"]')),
+  }));
+}
+
+async function waitForErrorWithReload(page, timeout = 10_000) {
+  await page.waitForFunction(
+    () => {
+      if (document.querySelector('.yarl__portal')) return true;
+      const status = document.querySelector('[data-photo-viewer-status="error"]');
+      if (!status) return false;
+      return [...status.querySelectorAll('button')].some(
+        (button) => (button.textContent ?? '').trim() === 'Reload page'
+      );
+    },
+    null,
+    { timeout }
+  );
+  return page.evaluate(() => ({
+    portal: Boolean(document.querySelector('.yarl__portal')),
+    error: Boolean(document.querySelector('[data-photo-viewer-status="error"]')),
+  }));
+}
+
+async function recordDocumentMarker(page, value = 'unchanged') {
+  await page.evaluate((marker) => {
+    window.__viewerDocMarker = marker;
+  }, value);
+}
+
+async function readDocumentMarker(page) {
+  return page.evaluate(() => window.__viewerDocMarker ?? null);
+}
+
+function focusIsTrigger(page) {
+  return page.evaluate((label) => {
+    const el = document.activeElement;
+    return (
+      el?.tagName === 'BUTTON' && el.getAttribute('aria-label') === label && el.isConnected === true
+    );
+  }, VIEWER_TRIGGER_LABEL);
+}
+
+function finalizeViewerReport(report) {
+  const failures = [...report.failures];
+  for (const row of report.viewer.cases) {
+    if (!row.ok) failures.push(`viewer case ${row.name}: ${row.detail}`);
+  }
+  if (report.viewer.cases.length === 0) failures.push('no viewer cases were observed');
+  if (report.fixture.writeAttempts !== 0) failures.push('zero-write check failed');
+  if (report.fixture.unexpectedRequests.length > 0) {
+    failures.push(
+      `fixture received ${report.fixture.unexpectedRequests.length} unexpected request(s)`
+    );
+  }
+  if (report.buildProfile && !report.buildProfile.optionalTelemetryEnvUnset) {
+    failures.push('optional telemetry variables were set in the probe environment');
+  }
+  if (report.buildProfile && report.buildProfile.envFilesPresent?.length > 0) {
+    failures.push('build env files were present; a clean check requires none');
+  }
+  if (!report.freshBuild?.fresh) failures.push('fresh build was not verified');
+  if (!report.cleanup?.ok) {
+    if (Array.isArray(report.cleanup?.errors) && report.cleanup.errors.length > 0) {
+      for (const cleanupError of report.cleanup.errors) {
+        failures.push(`cleanup: ${cleanupError}`);
+      }
+    } else {
+      failures.push('cleanup did not complete cleanly');
+    }
+  }
+  const passed = report.viewer.cases.filter((row) => row.ok).length;
+  report.summary = {
+    cases: report.viewer.cases.length,
+    passed,
+    failed: report.viewer.cases.length - passed,
+    firstOpenBytes: report.viewer.firstOpenBytes,
+    jsRefetch: report.viewer.jsRefetch,
+    zeroWrites: report.fixture.writeAttempts === 0,
+    unexpectedFixtureRequests: report.fixture.unexpectedRequests.length,
+  };
+  report.failures = [...new Set(failures)];
+  report.complete = report.failures.length === 0;
 }
 
 function finalizeReport(report) {
@@ -1846,6 +2381,1333 @@ function finalizeReport(report) {
         source: 'fresh local production build over isolated loopback fixture',
       }
     : null;
+}
+
+async function waitUntil(predicate, timeout = 8000, interval = 50) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (await predicate()) return true;
+    await sleep(interval);
+  }
+  return false;
+}
+
+async function runViewerWalk({ browser, report, origin, checkout }) {
+  const viewerAssets = await collectViewerAssets(checkout);
+  const jsPaths = new Set(viewerAssets.js.map((asset) => asset.urlPath));
+  const cssPaths = new Set(viewerAssets.css.map((asset) => asset.urlPath));
+  const allViewerPaths = new Set([...jsPaths, ...cssPaths]);
+  const record = (name, ok, detail) => {
+    const row = {
+      name,
+      ok: Boolean(ok),
+      detail: typeof detail === 'string' ? detail : JSON.stringify(detail),
+    };
+    report.viewer.cases.push(row);
+    console.log(`${row.ok ? 'PASS' : 'FAIL'} ${name}: ${row.detail}`);
+    return row;
+  };
+  const runCase = async (scenario, fn) => {
+    try {
+      await fn();
+    } catch (error) {
+      record(scenario, false, `error: ${errorMessage(error)}`);
+    }
+  };
+
+  await runCase('viewer/initial-deferred-boundary', async () => {
+    const { context, page, info, recorder } = await newViewerContext(browser, origin);
+    try {
+      await gotoHomeForViewer(page, origin, info);
+      const initialRows = await recorder.drain(0);
+      const initialTotals = sumEntryRows(initialRows);
+      const initial = {
+        transfers: initialRows.length,
+        jsBytes: initialTotals.jsBytes,
+        cssBytes: initialTotals.cssBytes,
+        requests: initialRows,
+      };
+      const initialHtml = await page.content();
+      const initialAssetContents = [];
+      for (const row of initialRows) {
+        const assetPath = pathnameOf(row.url);
+        if (!assetPath.startsWith('/assets/')) continue;
+        try {
+          initialAssetContents.push({
+            file: basename(assetPath),
+            entryClass: row.entryClass,
+            content: await readFile(
+              join(checkout, 'apps/landing/dist/client', assetPath.slice(1)),
+              'utf8'
+            ),
+          });
+        } catch {
+          // Unreadable local asset is reported by the boundary check below.
+        }
+      }
+      const viewerAssetNames = [...viewerAssets.js, ...viewerAssets.css].map((asset) => asset.file);
+      const htmlViewerLinks = [...initialHtml.matchAll(/<link\b[^>]*>/g)]
+        .map((match) => match[0])
+        .filter(
+          (tag) =>
+            tag.includes('photo-viewer') || viewerAssetNames.some((name) => tag.includes(name))
+        );
+      const inlineCssInInitialJs = initialAssetContents.filter(
+        (asset) =>
+          asset.entryClass === 'js' &&
+          (asset.content.includes('data:text/css') ||
+            asset.content.includes('.yarl__') ||
+            asset.content.includes('yarl__'))
+      );
+      report.viewer.ssr = {
+        initialViewerLinks: htmlViewerLinks,
+        inlineViewerCssInInitialJs: inlineCssInInitialJs.map((asset) => asset.file),
+      };
+      const deferredStart = recorder.mark();
+      const trigger = viewerTrigger(page);
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.click();
+      await waitForViewerReady(page);
+      const deferredRows = await recorder.drain(deferredStart);
+      const deferredTotals = sumEntryRows(deferredRows);
+      const deferred = {
+        transfers: deferredRows.length,
+        jsBytes: deferredTotals.jsBytes,
+        cssBytes: deferredTotals.cssBytes,
+        requests: deferredRows,
+      };
+      const initialUrls = new Set(initialRows.map((row) => row.url));
+      const initialViewer = initialRows.filter((row) => allViewerPaths.has(pathnameOf(row.url)));
+      const deferredNew = deferredRows.filter((row) => !initialUrls.has(row.url));
+      const deferredViewerJs = deferredNew.filter(
+        (row) =>
+          jsPaths.has(pathnameOf(row.url)) &&
+          row.status >= 200 &&
+          row.status < 300 &&
+          typeof row.decodedBytes === 'number' &&
+          row.decodedBytes > 0
+      );
+      const deferredViewerCss = deferredNew.filter(
+        (row) =>
+          cssPaths.has(pathnameOf(row.url)) &&
+          row.status >= 200 &&
+          row.status < 300 &&
+          typeof row.decodedBytes === 'number' &&
+          row.decodedBytes > 0
+      );
+      const firstOpen = sumEntryRows(deferredNew);
+      report.viewer.emittedAssets = viewerAssets;
+      report.viewer.initial = initial;
+      report.viewer.deferred = deferred;
+      report.viewer.firstOpenBytes = {
+        jsBytes: firstOpen.jsBytes,
+        cssBytes: firstOpen.cssBytes,
+        totalBytes: firstOpen.jsBytes + firstOpen.cssBytes,
+        transfers: deferredNew.length,
+      };
+      const boundaryOk =
+        viewerAssets.js.length > 0 &&
+        viewerAssets.css.length > 0 &&
+        viewerAssets.correlated &&
+        initialViewer.length === 0 &&
+        deferredNew.length > 0 &&
+        deferredViewerJs.length > 0 &&
+        deferredViewerCss.length > 0;
+      record(
+        'viewer/deferred-boundary',
+        boundaryOk,
+        `emittedJs=${JSON.stringify(viewerAssets.js)} emittedCss=${JSON.stringify(viewerAssets.css)} manifest=${JSON.stringify(viewerAssets.manifestModuleIds)} correlated=${viewerAssets.correlated} initialViewer=${JSON.stringify(initialViewer.map((row) => row.url))} deferredJs=${JSON.stringify(deferredViewerJs.map((row) => row.url))} deferredCss=${JSON.stringify(deferredViewerCss.map((row) => row.url))} initialJs=${initial.jsBytes} initialCss=${initial.cssBytes}`
+      );
+      record(
+        'viewer/initial-no-viewer-stylesheet',
+        htmlViewerLinks.length === 0 && inlineCssInInitialJs.length === 0,
+        JSON.stringify({
+          initialViewerLinks: htmlViewerLinks,
+          inlineViewerCssInInitialJs: inlineCssInInitialJs.map((asset) => asset.file),
+        })
+      );
+      const state = await viewerReadyState(page);
+      record(
+        'viewer/first-open-selected-slide-styled',
+        (state.src ?? '').endsWith(VIEWER_SLIDE_SRC) &&
+          state.counter === VIEWER_SLIDE_COUNTER &&
+          viewerStyledOk(state),
+        JSON.stringify(state)
+      );
+      record(
+        'viewer/first-open-ready-focus',
+        state.readyFocusInsidePortal === true,
+        JSON.stringify({
+          readyFocusInsidePortal: state.readyFocusInsidePortal,
+          activeElementClass: state.activeElementClass,
+        })
+      );
+      record(
+        'viewer/first-open-no-unexpected-network',
+        info.nonLoopbackRequests.length === 0 &&
+          info.browserWrites.length === 0 &&
+          info.pageErrors.length === 0 &&
+          info.navCount === 1,
+        JSON.stringify({
+          nonLoopback: info.nonLoopbackRequests,
+          writes: info.browserWrites,
+          pageErrors: info.pageErrors,
+          consoleErrors: info.consoleErrors,
+          navCount: info.navCount,
+        })
+      );
+    } finally {
+      await context.close();
+    }
+  });
+
+  await runCase('viewer/cold-tap-delayed', async () => {
+    const { context, page, info } = await newViewerContext(browser, origin, {
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const gate = Promise.withResolvers();
+    try {
+      await gotoHomeForViewer(page, origin, info);
+      const tracker = createAssetTracker(page, allViewerPaths);
+      let held = 0;
+      await installViewerRoute(page, info, async (route, url) => {
+        const path = url?.pathname ?? '';
+        if ((jsPaths.has(path) || cssPaths.has(path)) && held === 0) {
+          held += 1;
+          await gate.promise;
+          await route.continue().catch(() => {});
+          return;
+        }
+        await route.continue().catch(() => {});
+      });
+      const trigger = viewerTrigger(page);
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.tap();
+      await waitForViewerOutcome(page, 8000);
+      const pending = await viewerStatusState(page);
+      const portalWhileHeld = await page.locator('.yarl__portal').count();
+      const pendingOk =
+        pending?.phase === 'loading' &&
+        pending.text.includes('Loading photo…') &&
+        hasStatusButton(pending, 'Cancel') &&
+        portalWhileHeld === 0;
+      record(
+        'viewer/cold-tap-pending-status',
+        pendingOk,
+        JSON.stringify({ status: pending, portalWhileHeld, held })
+      );
+      gate.resolve();
+      await waitForViewerReady(page);
+      const state = await viewerReadyState(page);
+      const jsRequests = tracker.requests().filter((row) => jsPaths.has(row.path));
+      const cssRequests = tracker.requests().filter((row) => cssPaths.has(row.path));
+      const ok =
+        pendingOk &&
+        jsRequests.length === 1 &&
+        cssRequests.length === 1 &&
+        (state.src ?? '').endsWith(VIEWER_SLIDE_SRC) &&
+        state.counter === VIEWER_SLIDE_COUNTER &&
+        viewerStyledOk(state) &&
+        info.navCount === 1 &&
+        info.pageErrors.length === 0;
+      record(
+        'viewer/cold-tap-single-activation',
+        ok,
+        JSON.stringify({
+          pendingOk,
+          jsRequests: jsRequests.length,
+          cssRequests: cssRequests.length,
+          state,
+          navCount: info.navCount,
+          pageErrors: info.pageErrors,
+          consoleErrors: info.consoleErrors,
+        })
+      );
+    } finally {
+      gate.resolve();
+      await context.close();
+    }
+  });
+
+  await runCase('viewer/hover-warmup-race', async () => {
+    const { context, page, info } = await newViewerContext(browser, origin);
+    const gate = Promise.withResolvers();
+    try {
+      await gotoHomeForViewer(page, origin, info);
+      const tracker = createAssetTracker(page, allViewerPaths);
+      let held = 0;
+      await installViewerRoute(page, info, async (route, url) => {
+        const path = url?.pathname ?? '';
+        if ((jsPaths.has(path) || cssPaths.has(path)) && held === 0) {
+          held += 1;
+          await gate.promise;
+          await route.continue().catch(() => {});
+          return;
+        }
+        await route.continue().catch(() => {});
+      });
+      const trigger = viewerTrigger(page);
+      await trigger.scrollIntoViewIfNeeded();
+      const requestPromise = page.waitForRequest(
+        (request) => jsPaths.has(pathnameOf(request.url())),
+        { timeout: 4000 }
+      );
+      await trigger.hover();
+      let requestSeen = true;
+      try {
+        await requestPromise;
+      } catch {
+        requestSeen = false;
+      }
+      if (!requestSeen) {
+        record(
+          'viewer/hover-warmup-no-premature-dialog',
+          false,
+          'no deferred viewer JS request on pointer hover'
+        );
+        record('viewer/hover-warmup-no-duplicate-fetch', false, 'warmup request missing');
+        record('viewer/hover-warmup-opens-once', false, 'warmup request missing');
+        return;
+      }
+      await page.waitForTimeout(150);
+      const premature = await page.evaluate(() => ({
+        portal: Boolean(document.querySelector('.yarl__portal')),
+        status: Boolean(document.querySelector('[data-photo-viewer-status]')),
+      }));
+      record(
+        'viewer/hover-warmup-no-premature-dialog',
+        !premature.portal && !premature.status,
+        JSON.stringify(premature)
+      );
+      await trigger.click();
+      await waitForViewerOutcome(page, 5000);
+      await page.waitForTimeout(200);
+      const jsBefore = tracker.requests().filter((row) => jsPaths.has(row.path)).length;
+      const cssBefore = tracker.requests().filter((row) => cssPaths.has(row.path)).length;
+      const statusBefore = await viewerStatusState(page);
+      const portalBefore = await page.locator('.yarl__portal').count();
+      record(
+        'viewer/hover-warmup-no-duplicate-fetch',
+        jsBefore === 1 &&
+          cssBefore === 1 &&
+          statusBefore?.phase === 'loading' &&
+          portalBefore === 0,
+        JSON.stringify({ jsBefore, cssBefore, statusBefore, portalBefore, held })
+      );
+      gate.resolve();
+      await waitForViewerReady(page);
+      const state = await viewerReadyState(page);
+      const jsAll = tracker.requests().filter((row) => jsPaths.has(row.path)).length;
+      const cssAll = tracker.requests().filter((row) => cssPaths.has(row.path)).length;
+      record(
+        'viewer/hover-warmup-opens-once',
+        jsAll === 1 &&
+          cssAll === 1 &&
+          (state.src ?? '').endsWith(VIEWER_SLIDE_SRC) &&
+          state.counter === VIEWER_SLIDE_COUNTER &&
+          viewerStyledOk(state) &&
+          info.navCount === 1,
+        JSON.stringify({ jsAll, cssAll, state, navCount: info.navCount })
+      );
+    } finally {
+      gate.resolve();
+      await context.close();
+    }
+  });
+
+  await runCase('viewer/keyboard-focus-warmup-race', async () => {
+    const { context, page, info } = await newViewerContext(browser, origin);
+    const gate = Promise.withResolvers();
+    try {
+      await gotoHomeForViewer(page, origin, info);
+      const tracker = createAssetTracker(page, allViewerPaths);
+      let held = 0;
+      await installViewerRoute(page, info, async (route, url) => {
+        const path = url?.pathname ?? '';
+        if ((jsPaths.has(path) || cssPaths.has(path)) && held === 0) {
+          held += 1;
+          await gate.promise;
+          await route.continue().catch(() => {});
+          return;
+        }
+        await route.continue().catch(() => {});
+      });
+      const requestPromise = page.waitForRequest(
+        (request) => jsPaths.has(pathnameOf(request.url())),
+        { timeout: 6000 }
+      );
+      let focused = false;
+      for (let index = 0; index < 120; index += 1) {
+        await page.keyboard.press('Tab');
+        if (await focusIsTrigger(page)) {
+          focused = true;
+          break;
+        }
+      }
+      let requestSeen = focused;
+      if (focused) {
+        try {
+          await requestPromise;
+        } catch {
+          requestSeen = false;
+        }
+      } else {
+        requestPromise.catch(() => {});
+      }
+      if (!requestSeen) {
+        record(
+          'viewer/keyboard-focus-no-premature-dialog',
+          false,
+          focused
+            ? 'no deferred viewer JS request on keyboard focus'
+            : 'keyboard focus never reached the gallery trigger'
+        );
+        record('viewer/keyboard-focus-no-duplicate-fetch', false, 'warmup request missing');
+        record('viewer/keyboard-focus-opens-once', false, 'warmup request missing');
+        return;
+      }
+      await page.waitForTimeout(150);
+      const premature = await page.evaluate(() => ({
+        portal: Boolean(document.querySelector('.yarl__portal')),
+        status: Boolean(document.querySelector('[data-photo-viewer-status]')),
+      }));
+      record(
+        'viewer/keyboard-focus-no-premature-dialog',
+        !premature.portal && !premature.status,
+        JSON.stringify(premature)
+      );
+      await page.keyboard.press('Enter');
+      await waitForViewerOutcome(page, 5000);
+      await page.waitForTimeout(200);
+      const jsBefore = tracker.requests().filter((row) => jsPaths.has(row.path)).length;
+      const cssBefore = tracker.requests().filter((row) => cssPaths.has(row.path)).length;
+      const statusBefore = await viewerStatusState(page);
+      const portalBefore = await page.locator('.yarl__portal').count();
+      record(
+        'viewer/keyboard-focus-no-duplicate-fetch',
+        jsBefore === 1 &&
+          cssBefore === 1 &&
+          statusBefore?.phase === 'loading' &&
+          portalBefore === 0,
+        JSON.stringify({ jsBefore, cssBefore, statusBefore, portalBefore, held })
+      );
+      gate.resolve();
+      await waitForViewerReady(page);
+      const state = await viewerReadyState(page);
+      const jsAll = tracker.requests().filter((row) => jsPaths.has(row.path)).length;
+      const cssAll = tracker.requests().filter((row) => cssPaths.has(row.path)).length;
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('.yarl__portal'), null, {
+        timeout: 5000,
+      });
+      const focusRestored = await focusIsTrigger(page);
+      record(
+        'viewer/keyboard-focus-opens-once',
+        jsAll === 1 &&
+          cssAll === 1 &&
+          (state.src ?? '').endsWith(VIEWER_SLIDE_SRC) &&
+          state.counter === VIEWER_SLIDE_COUNTER &&
+          viewerStyledOk(state) &&
+          focusRestored &&
+          info.navCount === 1,
+        JSON.stringify({ jsAll, cssAll, state, focusRestored, navCount: info.navCount })
+      );
+    } finally {
+      gate.resolve();
+      await context.close();
+    }
+  });
+
+  await runCase('viewer/css-recovery', async () => {
+    const { context, page, info } = await newViewerContext(browser, origin);
+    try {
+      await gotoHomeForViewer(page, origin, info);
+      const tracker = createAssetTracker(page, allViewerPaths);
+      let aborted = false;
+      await installViewerRoute(page, info, async (route, url) => {
+        const path = url?.pathname ?? '';
+        if (cssPaths.has(path) && !aborted) {
+          aborted = true;
+          await route.abort('failed').catch(() => {});
+          return;
+        }
+        await route.continue().catch(() => {});
+      });
+      const trigger = viewerTrigger(page);
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.click();
+      const outcome = await waitForViewerErrorOrPortal(page, 8000);
+      const status = await viewerStatusState(page);
+      const cssFailures = tracker.failures().filter((row) => cssPaths.has(row.path));
+      const failedLinkCount = await page.locator('link[data-photo-viewer-styles]').count();
+      const errorUiOk =
+        !outcome.portal &&
+        outcome.error &&
+        status?.phase === 'error' &&
+        status.text.includes('Couldn’t load the photo viewer.') &&
+        hasStatusButton(status, 'Retry') &&
+        hasStatusButton(status, 'Cancel') &&
+        !hasStatusButton(status, 'Reload page') &&
+        status.position === 'fixed';
+      record(
+        'viewer/css-failure-error-ui',
+        errorUiOk && aborted && cssFailures.length >= 1 && failedLinkCount === 0,
+        JSON.stringify({ outcome, status, aborted, cssFailures, failedLinkCount })
+      );
+      if (!errorUiOk) {
+        record(
+          'viewer/css-failure-retry-recovers',
+          false,
+          'error UI absent (no deferred stylesheet boundary)'
+        );
+        return;
+      }
+      await recordDocumentMarker(page);
+      await page
+        .locator(VIEWER_STATUS_SELECTOR)
+        .getByRole('button', { name: 'Retry', exact: true })
+        .click();
+      await waitForViewerReady(page);
+      const state = await viewerReadyState(page);
+      const marker = await readDocumentMarker(page);
+      const cssRequests = tracker.requests().filter((row) => cssPaths.has(row.path));
+      const cssSuccess = tracker
+        .responses()
+        .filter((row) => cssPaths.has(row.path) && row.status >= 200 && row.status < 300);
+      const ok =
+        cssRequests.length >= 2 &&
+        cssSuccess.length >= 1 &&
+        cssFailures.length >= 1 &&
+        state.viewerStyleLinks === 1 &&
+        (state.src ?? '').endsWith(VIEWER_SLIDE_SRC) &&
+        state.counter === VIEWER_SLIDE_COUNTER &&
+        viewerStyledOk(state) &&
+        marker === 'unchanged' &&
+        info.navCount === 1;
+      record(
+        'viewer/css-failure-retry-recovers',
+        ok,
+        JSON.stringify({
+          cssRequests: cssRequests.length,
+          cssSuccess: cssSuccess.length,
+          cssFailures: cssFailures.length,
+          state,
+          marker,
+          navCount: info.navCount,
+        })
+      );
+    } finally {
+      await context.close();
+    }
+  });
+
+  await runCase('viewer/css-repeated-failure', async () => {
+    const { context, page, info } = await newViewerContext(browser, origin);
+    try {
+      await gotoHomeForViewer(page, origin, info);
+      const tracker = createAssetTracker(page, allViewerPaths);
+      let abortedCount = 0;
+      await installViewerRoute(page, info, async (route, url) => {
+        const path = url?.pathname ?? '';
+        if (cssPaths.has(path)) {
+          abortedCount += 1;
+          await route.abort('failed').catch(() => {});
+          return;
+        }
+        await route.continue().catch(() => {});
+      });
+      const trigger = viewerTrigger(page);
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.click();
+      const first = await waitForViewerErrorOrPortal(page, 8000);
+      const status1 = await viewerStatusState(page);
+      const firstOk =
+        !first.portal &&
+        first.error &&
+        hasStatusButton(status1, 'Retry') &&
+        hasStatusButton(status1, 'Cancel') &&
+        !hasStatusButton(status1, 'Reload page');
+      if (!firstOk) {
+        record(
+          'viewer/css-repeated-failure-no-reload',
+          false,
+          `first error UI absent: ${JSON.stringify({ first, status1 })}`
+        );
+        return;
+      }
+      await page
+        .locator(VIEWER_STATUS_SELECTOR)
+        .getByRole('button', { name: 'Retry', exact: true })
+        .click();
+      const secondError = await waitUntil(async () => {
+        const failures = tracker.failures().filter((row) => cssPaths.has(row.path)).length;
+        const errorCount = await page
+          .locator(`${VIEWER_STATUS_SELECTOR}[data-photo-viewer-status="error"]`)
+          .count();
+        return failures >= 2 && errorCount > 0;
+      }, 8000);
+      const status2 = await viewerStatusState(page);
+      const portalCount = await page.locator('.yarl__portal').count();
+      const failedLinkCount = await page.locator('link[data-photo-viewer-styles]').count();
+      const secondOk =
+        secondError &&
+        status2?.phase === 'error' &&
+        hasStatusButton(status2, 'Retry') &&
+        hasStatusButton(status2, 'Cancel') &&
+        !hasStatusButton(status2, 'Reload page') &&
+        portalCount === 0 &&
+        failedLinkCount === 0;
+      await recordDocumentMarker(page);
+      await page
+        .locator(VIEWER_STATUS_SELECTOR)
+        .getByRole('button', { name: 'Cancel', exact: true })
+        .click();
+      await page.waitForFunction(
+        () =>
+          !document.querySelector('[data-photo-viewer-status]') &&
+          !document.querySelector('.yarl__portal'),
+        null,
+        { timeout: 5000 }
+      );
+      const focused = await focusIsTrigger(page);
+      const marker = await readDocumentMarker(page);
+      const ok =
+        firstOk &&
+        secondOk &&
+        abortedCount >= 2 &&
+        focused &&
+        marker === 'unchanged' &&
+        info.navCount === 1;
+      record(
+        'viewer/css-repeated-failure-no-reload',
+        ok,
+        JSON.stringify({
+          firstOk,
+          secondOk,
+          abortedCount,
+          cssFailures: tracker.failures().filter((row) => cssPaths.has(row.path)).length,
+          status2,
+          portalCount,
+          focused,
+          marker,
+          navCount: info.navCount,
+        })
+      );
+    } finally {
+      await context.close();
+    }
+  });
+
+  await runCase('viewer/js-recovery', async () => {
+    const { context, page, info } = await newViewerContext(browser, origin);
+    try {
+      await gotoHomeForViewer(page, origin, info);
+      const tracker = createAssetTracker(page, allViewerPaths);
+      let aborted = false;
+      await installViewerRoute(page, info, async (route, url) => {
+        const path = url?.pathname ?? '';
+        if (jsPaths.has(path) && !aborted) {
+          aborted = true;
+          await route.abort('failed').catch(() => {});
+          return;
+        }
+        await route.continue().catch(() => {});
+      });
+      const trigger = viewerTrigger(page);
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.click();
+      const outcome = await waitForViewerErrorOrPortal(page, 8000);
+      const status = await viewerStatusState(page);
+      const jsFailures = tracker.failures().filter((row) => jsPaths.has(row.path));
+      const errorUiOk =
+        !outcome.portal &&
+        outcome.error &&
+        status?.phase === 'error' &&
+        status.text.includes('Couldn’t load the photo viewer.') &&
+        hasStatusButton(status, 'Retry') &&
+        hasStatusButton(status, 'Cancel') &&
+        !hasStatusButton(status, 'Reload page') &&
+        status.position === 'fixed';
+      record(
+        'viewer/js-failure-error-ui',
+        errorUiOk && aborted && jsFailures.length >= 1,
+        JSON.stringify({ outcome, status, aborted, jsFailures })
+      );
+      if (!errorUiOk) {
+        record('viewer/js-recovery-outcome', false, 'error UI absent (no deferred JS boundary)');
+        return;
+      }
+      await recordDocumentMarker(page);
+      await page.evaluate(() => {
+        window.__viewerPhases = [];
+        window.__viewerLastPhase =
+          document
+            .querySelector('[data-photo-viewer-status]')
+            ?.getAttribute('data-photo-viewer-status') ?? null;
+        window.__viewerPhaseObserver = new MutationObserver(() => {
+          const phase =
+            document
+              .querySelector('[data-photo-viewer-status]')
+              ?.getAttribute('data-photo-viewer-status') ?? null;
+          if (phase !== window.__viewerLastPhase) {
+            window.__viewerLastPhase = phase;
+            window.__viewerPhases.push(phase);
+          }
+        });
+        window.__viewerPhaseObserver.observe(document.body, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          attributeFilter: ['data-photo-viewer-status'],
+        });
+      });
+      await page
+        .locator(VIEWER_STATUS_SELECTOR)
+        .getByRole('button', { name: 'Retry', exact: true })
+        .click();
+      const settled = await waitForErrorWithReload(page, 10_000);
+      if (settled.portal) {
+        await waitForViewerReady(page);
+      }
+      const jsRequests = tracker.requests().filter((row) => jsPaths.has(row.path));
+      const jsSuccess = tracker
+        .responses()
+        .filter((row) => jsPaths.has(row.path) && row.status >= 200 && row.status < 300);
+      const marker = await readDocumentMarker(page);
+      const phases = await page.evaluate(() => window.__viewerPhases ?? []);
+      if (settled.portal) {
+        const state = await viewerReadyState(page);
+        const ok =
+          jsRequests.length >= 2 &&
+          jsSuccess.length >= 1 &&
+          (state.src ?? '').endsWith(VIEWER_SLIDE_SRC) &&
+          state.counter === VIEWER_SLIDE_COUNTER &&
+          viewerStyledOk(state) &&
+          marker === 'unchanged' &&
+          info.navCount === 1;
+        report.viewer.jsRefetch = {
+          status: 'refetched',
+          browser: report.browser?.version ?? null,
+          jsRequests: jsRequests.length,
+          jsSuccessResponses: jsSuccess.length,
+          phases,
+          navigations: info.navCount,
+          successfulRefetch: { status: 'verified' },
+        };
+        record(
+          'viewer/js-recovery-outcome',
+          ok,
+          JSON.stringify({
+            branch: 'refetch',
+            jsRequests: jsRequests.length,
+            jsSuccess: jsSuccess.length,
+            state,
+            marker,
+            navCount: info.navCount,
+            phases,
+          })
+        );
+      } else {
+        const status2 = await viewerStatusState(page);
+        const reloadAvailable =
+          status2?.phase === 'error' &&
+          hasStatusButton(status2, 'Retry') &&
+          hasStatusButton(status2, 'Cancel') &&
+          hasStatusButton(status2, 'Reload page');
+        const stayedClosed =
+          settled.portal === false && (await page.locator('.yarl__portal').count()) === 0;
+        const cachedRejection = jsRequests.length === 1 && jsSuccess.length === 0;
+        const retryAttemptObserved = phases.some(
+          (phase) => phase === 'loading' || phase === 'error'
+        );
+        const ok =
+          reloadAvailable &&
+          stayedClosed &&
+          cachedRejection &&
+          retryAttemptObserved &&
+          marker === 'unchanged' &&
+          info.navCount === 1;
+        report.viewer.jsRefetch = {
+          status: 'cached-rejection',
+          browser: report.browser?.version ?? null,
+          jsRequests: jsRequests.length,
+          jsSuccessResponses: jsSuccess.length,
+          phases,
+          navigations: info.navCount,
+          cachedRejectionProven: cachedRejection,
+          retryAttemptObserved,
+          reloadOffered: reloadAvailable,
+          successfulRefetch: {
+            status: 'pending',
+            reason:
+              'browser cached the rejected module (no second network transfer); retriable module loading needs a capable browser',
+          },
+        };
+        record(
+          'viewer/js-recovery-outcome',
+          ok,
+          JSON.stringify({
+            branch: 'cached-rejection',
+            status: status2,
+            jsRequests: jsRequests.length,
+            jsSuccess: jsSuccess.length,
+            phases,
+            marker,
+            navCount: info.navCount,
+            cachedRejection,
+          })
+        );
+      }
+      await page.evaluate(() => window.__viewerPhaseObserver?.disconnect());
+    } finally {
+      await context.close();
+    }
+  });
+
+  await runCase('viewer/selection-race-during-load', async () => {
+    const { context, page, info } = await newViewerContext(browser, origin);
+    const gate = Promise.withResolvers();
+    try {
+      await gotoHomeForViewer(page, origin, info);
+      let held = 0;
+      await installViewerRoute(page, info, async (route, url) => {
+        const path = url?.pathname ?? '';
+        if (jsPaths.has(path) && held === 0) {
+          held += 1;
+          await gate.promise;
+          await route.continue().catch(() => {});
+          return;
+        }
+        await route.continue().catch(() => {});
+      });
+      const trigger = viewerTrigger(page);
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.click();
+      await waitForViewerOutcome(page, 5000);
+      const loading = await viewerStatusState(page);
+      const pendingOk =
+        loading?.phase === 'loading' &&
+        held === 1 &&
+        (await page.locator('.yarl__portal').count()) === 0;
+      if (!pendingOk) {
+        record(
+          'viewer/selection-race-during-load',
+          false,
+          `pending state absent: ${JSON.stringify({ loading, held })}`
+        );
+        return;
+      }
+      await page.evaluate(() => {
+        const buttons = [...document.querySelectorAll('[data-strip="gallery"] button')];
+        const target = buttons.find(
+          (button) => button.getAttribute('aria-label') === 'Graduation 5'
+        );
+        target?.click();
+      });
+      gate.resolve();
+      await waitForViewerReady(page, { srcSuffix: 'frame45.png', counter: '5 / 6' });
+      const state = await viewerReadyState(page);
+      const ok =
+        (state.src ?? '').endsWith('frame45.png') &&
+        state.counter === '5 / 6' &&
+        viewerStyledOk(state) &&
+        info.navCount === 1;
+      record(
+        'viewer/selection-race-during-load',
+        ok,
+        JSON.stringify({ state, navCount: info.navCount })
+      );
+    } finally {
+      gate.resolve();
+      await context.close();
+    }
+  });
+
+  await runCase('viewer/warmup-failure-silent', async () => {
+    const { context, page, info } = await newViewerContext(browser, origin);
+    try {
+      await gotoHomeForViewer(page, origin, info);
+      let abortedCount = 0;
+      await installViewerRoute(page, info, async (route, url) => {
+        const path = url?.pathname ?? '';
+        if (jsPaths.has(path)) {
+          abortedCount += 1;
+          await route.abort('failed').catch(() => {});
+          return;
+        }
+        await route.continue().catch(() => {});
+      });
+      const trigger = viewerTrigger(page);
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.hover();
+      await trigger.focus();
+      await page.waitForTimeout(700);
+      const ui = await page.evaluate(() => ({
+        portal: Boolean(document.querySelector('.yarl__portal')),
+        status: Boolean(document.querySelector('[data-photo-viewer-status]')),
+        reload: [...document.querySelectorAll('button')].some(
+          (button) => (button.textContent ?? '').trim() === 'Reload page'
+        ),
+      }));
+      const ok =
+        abortedCount >= 1 &&
+        !ui.portal &&
+        !ui.status &&
+        !ui.reload &&
+        info.navCount === 1 &&
+        info.pageErrors.length === 0;
+      record(
+        'viewer/warmup-failure-silent',
+        ok,
+        JSON.stringify({
+          abortedCount,
+          ...ui,
+          navCount: info.navCount,
+          pageErrors: info.pageErrors,
+        })
+      );
+    } finally {
+      await context.close();
+    }
+  });
+
+  await runCase('viewer/last-resort-cancel', async () => {
+    const { context, page, info } = await newViewerContext(browser, origin);
+    try {
+      await gotoHomeForViewer(page, origin, info);
+      let abortedCount = 0;
+      await installViewerRoute(page, info, async (route, url) => {
+        const path = url?.pathname ?? '';
+        if (jsPaths.has(path)) {
+          abortedCount += 1;
+          await route.abort('failed').catch(() => {});
+          return;
+        }
+        await route.continue().catch(() => {});
+      });
+      const trigger = viewerTrigger(page);
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.click();
+      const first = await waitForViewerErrorOrPortal(page, 8000);
+      const status1 = await viewerStatusState(page);
+      const initialOk =
+        !first.portal &&
+        first.error &&
+        hasStatusButton(status1, 'Retry') &&
+        hasStatusButton(status1, 'Cancel') &&
+        !hasStatusButton(status1, 'Reload page');
+      if (!initialOk) {
+        record(
+          'viewer/last-resort-cancel',
+          false,
+          `initial error UI absent: ${JSON.stringify({ first, status1 })}`
+        );
+        return;
+      }
+      await page
+        .locator(VIEWER_STATUS_SELECTOR)
+        .getByRole('button', { name: 'Retry', exact: true })
+        .click();
+      await waitForErrorWithReload(page, 10_000);
+      const ready = await waitUntil(async () => {
+        const status = await viewerStatusState(page);
+        return (
+          status?.phase === 'error' &&
+          hasStatusButton(status, 'Retry') &&
+          hasStatusButton(status, 'Cancel') &&
+          hasStatusButton(status, 'Reload page')
+        );
+      }, 10_000);
+      const status2 = await viewerStatusState(page);
+      const noNavBefore = info.navCount === 1;
+      await recordDocumentMarker(page);
+      await page
+        .locator(VIEWER_STATUS_SELECTOR)
+        .getByRole('button', { name: 'Cancel', exact: true })
+        .click();
+      await page.waitForFunction(
+        () =>
+          !document.querySelector('[data-photo-viewer-status]') &&
+          !document.querySelector('.yarl__portal'),
+        null,
+        { timeout: 5000 }
+      );
+      const marker = await readDocumentMarker(page);
+      const focused = await focusIsTrigger(page);
+      // Dismissal resets retry state for the next opening: the reopened
+      // failure shows Retry/Cancel again and never a stale Reload page.
+      await trigger.click();
+      const reopened = await waitForViewerErrorOrPortal(page, 8000);
+      const status3 = await viewerStatusState(page);
+      const resetOk =
+        !reopened.portal &&
+        reopened.error &&
+        hasStatusButton(status3, 'Retry') &&
+        hasStatusButton(status3, 'Cancel') &&
+        !hasStatusButton(status3, 'Reload page');
+      if (resetOk) {
+        await page
+          .locator(VIEWER_STATUS_SELECTOR)
+          .getByRole('button', { name: 'Cancel', exact: true })
+          .click();
+        await page.waitForFunction(
+          () =>
+            !document.querySelector('[data-photo-viewer-status]') &&
+            !document.querySelector('.yarl__portal'),
+          null,
+          { timeout: 5000 }
+        );
+      }
+      const focusedAgain = resetOk ? await focusIsTrigger(page) : false;
+      const ok =
+        ready &&
+        noNavBefore &&
+        abortedCount >= 1 &&
+        marker === 'unchanged' &&
+        focused &&
+        resetOk &&
+        focusedAgain &&
+        info.navCount === 1;
+      record(
+        'viewer/last-resort-cancel',
+        ok,
+        JSON.stringify({
+          ready,
+          noNavBefore,
+          abortedCount,
+          marker,
+          focused,
+          resetOk,
+          focusedAgain,
+          navCount: info.navCount,
+          status2,
+          status3,
+        })
+      );
+    } finally {
+      await context.close();
+    }
+  });
+
+  await runCase('viewer/last-resort-reload', async () => {
+    const { context, page, info } = await newViewerContext(browser, origin);
+    try {
+      await gotoHomeForViewer(page, origin, info);
+      let abortedCount = 0;
+      await installViewerRoute(page, info, async (route, url) => {
+        const path = url?.pathname ?? '';
+        if (jsPaths.has(path)) {
+          abortedCount += 1;
+          await route.abort('failed').catch(() => {});
+          return;
+        }
+        await route.continue().catch(() => {});
+      });
+      const trigger = viewerTrigger(page);
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.click();
+      const first = await waitForViewerErrorOrPortal(page, 8000);
+      const status1 = await viewerStatusState(page);
+      const initialOk =
+        !first.portal &&
+        first.error &&
+        hasStatusButton(status1, 'Retry') &&
+        hasStatusButton(status1, 'Cancel') &&
+        !hasStatusButton(status1, 'Reload page');
+      if (!initialOk) {
+        record(
+          'viewer/last-resort-reload',
+          false,
+          `initial error UI absent: ${JSON.stringify({ first, status1 })}`
+        );
+        return;
+      }
+      await page
+        .locator(VIEWER_STATUS_SELECTOR)
+        .getByRole('button', { name: 'Retry', exact: true })
+        .click();
+      await waitForErrorWithReload(page, 10_000);
+      const ready = await waitUntil(async () => {
+        const status = await viewerStatusState(page);
+        return (
+          status?.phase === 'error' &&
+          hasStatusButton(status, 'Retry') &&
+          hasStatusButton(status, 'Cancel') &&
+          hasStatusButton(status, 'Reload page')
+        );
+      }, 10_000);
+      const noNavBefore = info.navCount === 1;
+      if (!ready) {
+        record('viewer/last-resort-reload', false, 'Reload page action never became available');
+        return;
+      }
+      await recordDocumentMarker(page);
+      const reloadButton = page
+        .locator(VIEWER_STATUS_SELECTOR)
+        .getByRole('button', { name: 'Reload page', exact: true });
+      const navPromise = page.waitForEvent('framenavigated', {
+        predicate: (frame) => frame === page.mainFrame(),
+        timeout: 10_000,
+      });
+      await reloadButton.click();
+      await navPromise;
+      await page.waitForLoadState('domcontentloaded', { timeout: 15_000 }).catch(() => {});
+      await page.waitForTimeout(1200);
+      const marker = await readDocumentMarker(page);
+      const portalAfter = await page.locator('.yarl__portal').count();
+      const statusAfter = await page.locator(VIEWER_STATUS_SELECTOR).count();
+      const ok =
+        noNavBefore &&
+        abortedCount >= 1 &&
+        info.navCount === 2 &&
+        marker === null &&
+        portalAfter === 0 &&
+        statusAfter === 0;
+      record(
+        'viewer/last-resort-reload',
+        ok,
+        JSON.stringify({
+          ready,
+          noNavBefore,
+          abortedCount,
+          navCount: info.navCount,
+          marker,
+          portalAfter,
+          statusAfter,
+        })
+      );
+    } finally {
+      await context.close();
+    }
+  });
+
+  await runCase('viewer/hold-escape-no-late-portal', async () => {
+    const { context, page, info } = await newViewerContext(browser, origin);
+    const gate = Promise.withResolvers();
+    try {
+      await gotoHomeForViewer(page, origin, info);
+      const tracker = createAssetTracker(page, allViewerPaths);
+      let held = 0;
+      await installViewerRoute(page, info, async (route, url) => {
+        const path = url?.pathname ?? '';
+        if (jsPaths.has(path) && held === 0) {
+          held += 1;
+          await gate.promise;
+          await route.continue().catch(() => {});
+          return;
+        }
+        await route.continue().catch(() => {});
+      });
+      const trigger = viewerTrigger(page);
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.click();
+      await waitForViewerOutcome(page, 5000);
+      const loading = await viewerStatusState(page);
+      const loadingShown =
+        loading?.phase === 'loading' &&
+        hasStatusButton(loading, 'Cancel') &&
+        (await page.locator('.yarl__portal').count()) === 0;
+      if (!loadingShown) {
+        record(
+          'viewer/hold-escape-no-late-portal',
+          false,
+          `loading state not shown: ${JSON.stringify(loading)}`
+        );
+        return;
+      }
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(
+        () =>
+          !document.querySelector('[data-photo-viewer-status]') &&
+          !document.querySelector('.yarl__portal'),
+        null,
+        { timeout: 5000 }
+      );
+      const focusRestored = await focusIsTrigger(page);
+      gate.resolve();
+      await page.waitForTimeout(900);
+      const after = await page.evaluate(() => ({
+        portal: Boolean(document.querySelector('.yarl__portal')),
+        status: Boolean(document.querySelector('[data-photo-viewer-status]')),
+        activeLabel: document.activeElement?.getAttribute('aria-label') ?? null,
+      }));
+      const ok =
+        loadingShown &&
+        focusRestored &&
+        !after.portal &&
+        !after.status &&
+        after.activeLabel === VIEWER_TRIGGER_LABEL &&
+        info.navCount === 1 &&
+        held === 1;
+      record(
+        'viewer/hold-escape-no-late-portal',
+        ok,
+        JSON.stringify({
+          loadingShown,
+          focusRestored,
+          after,
+          navCount: info.navCount,
+          held,
+          jsRequests: tracker.requests().filter((row) => jsPaths.has(row.path)).length,
+        })
+      );
+    } finally {
+      gate.resolve();
+      await context.close();
+    }
+  });
+
+  await runCase('viewer/hold-cancel-no-late-portal', async () => {
+    const { context, page, info } = await newViewerContext(browser, origin);
+    const gate = Promise.withResolvers();
+    try {
+      await gotoHomeForViewer(page, origin, info);
+      let held = 0;
+      await installViewerRoute(page, info, async (route, url) => {
+        const path = url?.pathname ?? '';
+        if (jsPaths.has(path) && held === 0) {
+          held += 1;
+          await gate.promise;
+          await route.continue().catch(() => {});
+          return;
+        }
+        await route.continue().catch(() => {});
+      });
+      const trigger = viewerTrigger(page);
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.click();
+      await waitForViewerOutcome(page, 5000);
+      const loading = await viewerStatusState(page);
+      const loadingShown =
+        loading?.phase === 'loading' &&
+        hasStatusButton(loading, 'Cancel') &&
+        (await page.locator('.yarl__portal').count()) === 0;
+      if (!loadingShown) {
+        record(
+          'viewer/hold-cancel-no-late-portal',
+          false,
+          `loading state not shown: ${JSON.stringify(loading)}`
+        );
+        return;
+      }
+      await page
+        .locator(VIEWER_STATUS_SELECTOR)
+        .getByRole('button', { name: 'Cancel', exact: true })
+        .click();
+      await page.waitForFunction(
+        () =>
+          !document.querySelector('[data-photo-viewer-status]') &&
+          !document.querySelector('.yarl__portal'),
+        null,
+        { timeout: 5000 }
+      );
+      const focusRestored = await focusIsTrigger(page);
+      gate.resolve();
+      await page.waitForTimeout(900);
+      const after = await page.evaluate(() => ({
+        portal: Boolean(document.querySelector('.yarl__portal')),
+        status: Boolean(document.querySelector('[data-photo-viewer-status]')),
+        activeLabel: document.activeElement?.getAttribute('aria-label') ?? null,
+      }));
+      const ok =
+        loadingShown &&
+        focusRestored &&
+        !after.portal &&
+        !after.status &&
+        after.activeLabel === VIEWER_TRIGGER_LABEL &&
+        info.navCount === 1 &&
+        held === 1;
+      record(
+        'viewer/hold-cancel-no-late-portal',
+        ok,
+        JSON.stringify({ loadingShown, focusRestored, after, navCount: info.navCount, held })
+      );
+    } finally {
+      gate.resolve();
+      await context.close();
+    }
+  });
+
+  await runCase('viewer/hold-navigation-no-late-portal', async () => {
+    const { context, page, info } = await newViewerContext(browser, origin);
+    const gate = Promise.withResolvers();
+    try {
+      await gotoHomeForViewer(page, origin, info);
+      let held = 0;
+      await installViewerRoute(page, info, async (route, url) => {
+        const path = url?.pathname ?? '';
+        if (jsPaths.has(path) && held === 0) {
+          held += 1;
+          await gate.promise;
+          await route.continue().catch(() => {});
+          return;
+        }
+        await route.continue().catch(() => {});
+      });
+      const trigger = viewerTrigger(page);
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.click();
+      await waitForViewerOutcome(page, 5000);
+      const loading = await viewerStatusState(page);
+      const loadingShown =
+        loading?.phase === 'loading' &&
+        hasStatusButton(loading, 'Cancel') &&
+        (await page.locator('.yarl__portal').count()) === 0;
+      if (!loadingShown) {
+        record(
+          'viewer/hold-navigation-no-late-portal',
+          false,
+          `loading state not shown: ${JSON.stringify(loading)}`
+        );
+        return;
+      }
+      await page.evaluate(() => {
+        window.__viewerAwayMarker = 'same-document';
+      });
+      await page.locator('header a[href="/about"]:visible').first().click();
+      await page.waitForFunction(
+        () =>
+          location.pathname === '/about' &&
+          !document.querySelector('[data-photo-viewer-status]') &&
+          !document.querySelector('.yarl__portal'),
+        null,
+        { timeout: 10_000 }
+      );
+      await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => {});
+      const statusGone =
+        (await page.locator(VIEWER_STATUS_SELECTOR).count()) === 0 &&
+        (await page.locator('.yarl__portal').count()) === 0;
+      gate.resolve();
+      await page.waitForTimeout(900);
+      const after = await page.evaluate(() => ({
+        portal: Boolean(document.querySelector('.yarl__portal')),
+        status: Boolean(document.querySelector('[data-photo-viewer-status]')),
+        path: location.pathname,
+        activeLabel: document.activeElement?.getAttribute('aria-label') ?? null,
+        homeGalleryConnected: Boolean(document.querySelector('[data-strip="gallery"]')),
+        sameDocument: window.__viewerAwayMarker === 'same-document',
+      }));
+      const ok =
+        loadingShown &&
+        statusGone &&
+        !after.portal &&
+        !after.status &&
+        after.path === '/about' &&
+        after.homeGalleryConnected === false &&
+        after.sameDocument === true &&
+        held === 1;
+      record(
+        'viewer/hold-navigation-no-late-portal',
+        ok,
+        JSON.stringify({ loadingShown, statusGone, after, navCount: info.navCount, held })
+      );
+    } finally {
+      gate.resolve();
+      await context.close();
+    }
+  });
 }
 
 async function runProbe(options) {
@@ -1976,15 +3838,24 @@ async function runProbe(options) {
       playwright: report.buildProfile.playwright,
     };
 
-    for (let index = 1; index <= SAMPLE_COUNT; index += 1) {
-      const run = await measureColdRun({
+    if (options.viewer) {
+      await runViewerWalk({
         browser,
+        report,
         origin: report.origin,
-        stubOrigin,
-        fixture,
-        index,
+        checkout: options.checkout,
       });
-      report.runs.push(run);
+    } else {
+      for (let index = 1; index <= SAMPLE_COUNT; index += 1) {
+        const run = await measureColdRun({
+          browser,
+          origin: report.origin,
+          stubOrigin,
+          fixture,
+          index,
+        });
+        report.runs.push(run);
+      }
     }
     if (owned.wrangler && owned.wrangler.exitCode !== null) {
       throw new Error(
@@ -1992,7 +3863,7 @@ async function runProbe(options) {
       );
     }
 
-    report.stability = summarizeStability(report.runs);
+    if (!options.viewer) report.stability = summarizeStability(report.runs);
   } catch (error) {
     report.failures.push(errorMessage(error));
   } finally {
@@ -2003,7 +3874,8 @@ async function runProbe(options) {
     report.cleanup = await teardown();
   }
 
-  finalizeReport(report);
+  if (options.viewer) finalizeViewerReport(report);
+  else finalizeReport(report);
   return { report, exitCode: report.complete ? 0 : EXIT_INCOMPLETE };
 }
 
@@ -2030,9 +3902,16 @@ async function main(argv = process.argv.slice(2)) {
   }
   const summary = report.summary;
   if (report.complete) {
-    console.log(
-      `landing entry baseline: ${summary.completeSamples} complete cold samples, JS ${summary.jsBytes} decoded bytes, CSS ${summary.cssBytes} decoded bytes, stable, zero writes`
-    );
+    if (options.viewer) {
+      const firstOpen = summary.firstOpenBytes;
+      console.log(
+        `landing viewer walk: ${summary.cases} cases passed, first open pays JS ${firstOpen?.jsBytes ?? 0} decoded bytes and CSS ${firstOpen?.cssBytes ?? 0} decoded bytes, zero writes`
+      );
+    } else {
+      console.log(
+        `landing entry baseline: ${summary.completeSamples} complete cold samples, JS ${summary.jsBytes} decoded bytes, CSS ${summary.cssBytes} decoded bytes, stable, zero writes`
+      );
+    }
     console.log(`report: ${options.out}`);
   } else {
     console.error(
