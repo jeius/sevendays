@@ -63,13 +63,13 @@ Paths beginning `components/` or `lib/` below are relative to `apps/landing/src/
     src: '/a.webp', sizes: '(max-width: 600px) 100vw, 50vw',
     candidates: [{ src: '/a.webp', width: 400, height: 300 }, { src: '/b.webp', width: 800, height: 600 }],
   } as const
-  // "plain CMS image is lazy and honest" — image = {src: '/cms.jpg'}, alt = ''
+  // "plain CMS image is lazy and honest": image = {src: '/cms.jpg'}, alt = ''
   expect(img).toMatchObject({ src: '/cms.jpg', alt: '', loading: 'lazy' })
   for (const key of ['width', 'height', 'srcset', 'sizes', 'fetchpriority']) expect(img).not.toHaveProperty(key)
   expect(html).not.toContain('rel="preload"')
-  // "priority is explicit" — same image, priority = true
+  // "priority is explicit": same image, priority = true
   expect(hero).toMatchObject({ loading: 'eager', fetchpriority: 'high' })
-  // "responsive default belongs to the set" — 400×300 and 800×600 fixtures
+  // "responsive default belongs to the set": 400×300 and 800×600 fixtures
   expect(responsive).toMatchObject({ src: '/a.webp', width: '400', height: '300',
     srcset: '/a.webp 400w, /b.webp 800w', sizes: '(max-width: 600px) 100vw, 50vw' })
   expect(responsiveHtml).not.toContain('/original.jpg')
@@ -82,7 +82,7 @@ Paths beginning `components/` or `lib/` below are relative to `apps/landing/src/
 - [✅] **Run red:** `pnpm --filter @sevendays/landing exec vitest run src/components/landing-image.test.ts`. Expect missing new module(s), not zero discovered tests.
 - [✅] **Implement** the policy and component at the paths above. Reuse existing React and Vitest dependencies; do not add a second HTML element for format selection.
 - [✅] **Run green:** repeat the red command, then `pnpm --filter @sevendays/landing typecheck`. Require all named cases collected and passing, both commands exit 0.
-- [✅] **Checkpoint:** `feat(landing): define the responsive image and priority contract` — keep policy, component and markup tests together.
+- [✅] **Checkpoint:** `feat(landing): define the responsive image and priority contract`; keep policy, component and markup tests together.
 
 ## Task 2: Ship six WebPs and migrate all app-owned images
 
@@ -104,13 +104,13 @@ Recorded 2026-12-23 at the settled post-fix tree; `service-id.webp` was re-encod
 - [✅] **Write red pins.** In `service-image.test.ts` switch each expected local URL to the table's `.webp` path and keep the CMS precedence case. In `landing-image.test.ts` parameterize the six rows plus unchanged `sd.png` (751×492). Update the loading probe's built-in hero expectation to `/photos/cover_photo.webp`, not a wildcard.
 
   ```ts
-  // "known local assets reserve their real size" — one assertion per table row and sd.png
+  // "known local assets reserve their real size": one assertion per table row and sd.png
   expect(imageForUrl(src)).toEqual({ src, width, height })
   expect(HERO_PHOTO).toBe('/photos/cover_photo.webp')
-  // "no basename guessing" — CMS and local file can share a name
+  // "no basename guessing": CMS and local file can share a name
   const remote = 'https://example.test/photos/service-id.webp'
   expect(imageForUrl(remote)).toEqual({ src: remote })
-  // "decorative logo" — render with alt="" aria-hidden="true"
+  // "decorative logo": render with alt="" aria-hidden="true"
   expect(logo).toMatchObject({ alt: '', 'aria-hidden': 'true', loading: 'lazy', width: '751', height: '492' })
   ```
 
@@ -142,7 +142,7 @@ Recorded 2026-12-23 at the settled post-fix tree; `service-id.webp` was re-encod
   | `home-composition.tsx:416-421,466-472`, `service-card.tsx:71-77`, `home-cards.tsx:28-34` | Keep photo button/index and service selection. All four lazy. |
 
 - [✅] **Run green:** repeat both red commands and `pnpm --filter @sevendays/landing typecheck` (exit 0). `rg -n '<img\b' apps/landing/src -g '*.tsx'` must show only the new renderer.
-- [✅] **Checkpoint:** `feat(landing): prioritize the active hero and serve local WebP fallbacks` — include all six assets with their consumers and changed expectations.
+- [✅] **Checkpoint:** `feat(landing): prioritize the active hero and serve local WebP fallbacks`; include all six assets with their consumers and changed expectations.
 
 ## Task 3: Share the policy without replacing the viewer renderer
 
@@ -178,7 +178,7 @@ Recorded 2026-12-23 at the settled post-fix tree; `service-id.webp` was re-encod
 - [✅] **Write the delayed-image case first.** Exercise 390×844 and 1440×900 in light and dark with a static hero, real service/cover slots and at least six alternating portrait/landscape photos. Hold image responses, not route data. Install a buffered `layout-shift` observer before navigation. Wait for the route and fonts, not all images. Measure the top of the page and scroll through the lazy gallery while its responses are held; release by group, await successful decode and compare document-relative rectangles. Require actual delayed requests and painted images so a missing gallery cannot pass.
 
   ```js
-  // "image loads do not move home content" — compare the same landmarks at each stage
+  // "image loads do not move home content": compare the same landmarks at each stage
   check('home/gallery-populated', after.tiles.length >= 6, `tiles=${after.tiles.length}`)
   check('home/slots-reserved', before.tiles.length === after.tiles.length &&
     before.tiles.every(tile => tile.height > 0), JSON.stringify(before.tiles))

@@ -887,8 +887,8 @@ async function checkMovingFocus(page) {
 }
 
 // #410 task 2: the image-policy walk, independent of the timer-dependent
-// default walk. The active hero frame is eager/high — initially, after a
-// controlled-clock frame change, and on the built-in fallback — while
+// default walk. The active hero frame is eager/high (initially, after a
+// controlled-clock frame change, and on the built-in fallback), while
 // logos stay lazy, remote covers carry no invented dimensions, and the
 // built-in hero is exactly /photos/cover_photo.webp. A curated 404 (before
 // hydration or on a later frame) falls back once; a built-in 404 never
@@ -1751,7 +1751,7 @@ async function runImageCases() {
 
         // Option A ratio pin: geometric (expected height from the actual
         // button width) per tile, mapped by original index parsed from its
-        // own src — never from photo metadata. Portrait 4:5 ⇒ h = w·5/4;
+        // own src, never from photo metadata. Portrait 4:5 ⇒ h = w·5/4;
         // landscape 5:4 ⇒ h = w·4/5. Measured on the button slot itself.
         const ratioDeltas = (tiles) =>
           tiles

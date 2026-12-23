@@ -27,7 +27,7 @@ export type ResponsiveImageInput = PlainImageInput | ResponsiveImageSetInput;
 
 // The shipped local fallbacks (#410 task 2): exact-path intrinsic sizes for
 // the six WebP stand-ins and the unchanged logo, so a local render reserves
-// its real box instead of shifting. Exact paths only — a remote or CMS URL
+// its real box instead of shifting. Exact paths only: a remote or CMS URL
 // that merely shares a basename gets no invented dimensions.
 const KNOWN_LOCAL_IMAGE_SIZES: Readonly<Record<string, { width: number; height: number }>> = {
   '/photos/cover_photo.webp': { width: 2000, height: 1333 },
