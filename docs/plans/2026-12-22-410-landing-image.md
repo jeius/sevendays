@@ -99,7 +99,7 @@ Paths beginning `components/` or `lib/` below are relative to `apps/landing/src/
 | `service-printing.webp` | 1600×1067 | 254989 | 100344 |
 | `cover-portrait.webp` | 1600×2000 | 275071 | 102126 |
 
-Recorded 2026-12-23 at the settled post-fix tree; `service-id.webp` was re-encoded through an Adobe RGB (1998)→sRGB pixel conversion because its source JPEG embeds an Adobe RGB profile (the other five sources carry sRGB profiles).
+Recorded 2026-12-23 at the settled post-fix tree; `service-id.webp` was re-encoded through an Adobe RGB (1998)→sRGB pixel conversion because its source JPEG embeds an Adobe RGB profile (the other five sources carry sRGB profiles). Do not rerun the plain loop above on `service-id.jpg`: decode raw RGB24 without colour management, linearise with Adobe gamma 563/256, multiply linear RGB by `[[1.3983557440, -0.3983557440, 0], [0, 1, 0], [0, -0.0429289893, 1.0429289893]]`, apply sRGB companding/clipping, then `ffmpeg -f rawvideo -pix_fmt rgb24 -s 1600x2400 -i - -c:v libwebp -quality 80 -compression_level 6`. #417 must apply the same colour handling when deriving AVIF copies.
 
 - [✅] **Write red pins.** In `service-image.test.ts` switch each expected local URL to the table's `.webp` path and keep the CMS precedence case. In `landing-image.test.ts` parameterize the six rows plus unchanged `sd.png` (751×492). Update the loading probe's built-in hero expectation to `/photos/cover_photo.webp`, not a wildcard.
 
@@ -167,7 +167,7 @@ Recorded 2026-12-23 at the settled post-fix tree; `service-id.webp` was re-encod
 - [✅] **Run green:** repeat both red commands and `pnpm --filter @sevendays/landing typecheck`. Require exit 0 with viewer assertions reported for all three entry points.
 - [✅] **Checkpoint:** `feat(landing): share image selection and lazy loading with both viewers`.
 
-  **Final-review amendment (2026-12-23):** both viewer carousels omit `imageProps`/`loading`; preloaded neighbours stay eager (YARL mounts `[index−preload, index+preload]`), because lazy `imageProps` could defer those neighbours on fast swipes and spec D10's lazy policy is scoped to the shared landing image component. The strict carousel pins use `toStrictEqual` without `imageProps`; the three viewer `*-lazy-slides` image-walk checks became non-lazy `*-slides-not-lazy` / `cover-slide-not-lazy` pins.
+  **Final-review amendment (2026-12-23):** both viewer carousels omit `imageProps`/`loading`; preloaded neighbours stay eager (YARL mounts `[index−preload, index+preload]`), because lazy `imageProps` could defer those neighbours on fast swipes and spec D10's lazy policy is scoped to the shared landing image component. The strict carousel pins use `toStrictEqual` without `imageProps`; the three viewer `*-lazy-slides` image-walk checks became non-lazy `*-slides-not-lazy` / `cover-slide-not-lazy` pins. The #411 handoff comment was corrected accordingly on 2026-12-23 (https://github.com/jeius/sevendays/issues/411#issuecomment-7980977132).
 
 ## Task 4: Reserve home gallery space and prove stability
 
