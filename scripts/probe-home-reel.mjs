@@ -1276,9 +1276,9 @@ async function runImageCases() {
       const loadings = await allSlideLoadings(page);
       const first = await currentSlide(page);
       check(
-        'viewer/home-lazy-slides',
-        loadings.length > 0 && loadings.every((value) => value === 'lazy'),
-        `slideLoadings=${JSON.stringify(loadings)} current=${first.loading}`
+        'viewer/home-slides-not-lazy',
+        loadings.length > 0 && loadings.every((value) => value !== 'lazy') && first.complete,
+        `slideLoadings=${JSON.stringify(loadings)} current=${first.loading} complete=${first.complete}`
       );
       check(
         'viewer/home-uncropped-contain',
@@ -1348,9 +1348,12 @@ async function runImageCases() {
       const loadings = await allSlideLoadings(page);
       const first = await currentSlide(page);
       check(
-        'viewer/about-lazy-slides',
-        pressed === 'true' && loadings.length > 0 && loadings.every((v) => v === 'lazy'),
-        `tabPressed=${pressed} slideLoadings=${JSON.stringify(loadings)}`
+        'viewer/about-slides-not-lazy',
+        pressed === 'true' &&
+          loadings.length > 0 &&
+          loadings.every((v) => v !== 'lazy') &&
+          first.complete,
+        `tabPressed=${pressed} slideLoadings=${JSON.stringify(loadings)} current=${first.loading} complete=${first.complete}`
       );
       check(
         'viewer/about-uncropped-contain',
@@ -1401,9 +1404,9 @@ async function runImageCases() {
       const loadings = await allSlideLoadings(page);
       const first = await currentSlide(page);
       check(
-        'viewer/cover-lazy-slide',
-        loadings.length > 0 && loadings.every((v) => v === 'lazy'),
-        `slideLoadings=${JSON.stringify(loadings)} current=${first.loading}`
+        'viewer/cover-slide-not-lazy',
+        loadings.length > 0 && loadings.every((v) => v !== 'lazy') && first.complete,
+        `slideLoadings=${JSON.stringify(loadings)} current=${first.loading} complete=${first.complete}`
       );
       check(
         'viewer/cover-uncropped-contain',

@@ -71,13 +71,12 @@ describe('the pinned option vocabulary (#336 D5/D6)', () => {
   });
 
   it('MOSAIC_CAROUSEL: the wall loops (finite false) on the library defaults, preload 2, 16px padding, 30% spacing, contain', () => {
-    expect(MOSAIC_CAROUSEL).toEqual({
+    expect(MOSAIC_CAROUSEL).toStrictEqual({
       finite: false,
       preload: 2,
       padding: '16px',
       spacing: '30%',
       imageFit: 'contain',
-      imageProps: { loading: 'lazy' },
     });
   });
 
@@ -117,13 +116,12 @@ describe('coverSlides (the lone-image law, #336 D4/D5)', () => {
 
 describe('the cover variant constants (#336 D4)', () => {
   it('COVER_CAROUSEL: the lone image cannot loop (finite true) on the shared defaults', () => {
-    expect(COVER_CAROUSEL).toEqual({
+    expect(COVER_CAROUSEL).toStrictEqual({
       finite: true,
       preload: 2,
       padding: '16px',
       spacing: '30%',
       imageFit: 'contain',
-      imageProps: { loading: 'lazy' },
     });
   });
 

@@ -57,10 +57,6 @@ export function slideAttrs(
   };
 }
 
-// The viewer's loading is the shared NON-hero policy (Task 1's attrs with
-// no priority): only `.loading` is read here, the probe src never renders.
-const VIEWER_LOADING = responsiveImageAttrs({ src: 'viewer' }).loading;
-
 export function photoSlides(
   photos: PublicGalleryPhoto[],
   { captions = false }: { captions?: boolean } = {}
@@ -86,14 +82,16 @@ export const MOSAIC_CONTROLLER: DeepPartialValue<ControllerSettings, 'ref'> = {
   closeOnPullDown: false,
 };
 
+// No imageProps loading on either carousel: the library mounts slides in
+// [index - preload, index + preload], and loading="lazy" can defer those
+// preload neighbours in some browsers/viewports, so a fast swipe could
+// land on a blank slide. Eagerness is the library default (absent key).
 export const MOSAIC_CAROUSEL: DeepPartialValue<CarouselSettings, 'imageProps'> = {
   finite: false, // the wall loops
   preload: 2,
   padding: '16px',
   spacing: '30%',
   imageFit: 'contain',
-  // Loading ONLY (the library owns src/srcSet/sizes): the shared lazy policy.
-  imageProps: { loading: VIEWER_LOADING },
 };
 
 export const VIEWER_LABELS: Labels = {
@@ -127,7 +125,6 @@ export const COVER_CAROUSEL: DeepPartialValue<CarouselSettings, 'imageProps'> = 
   padding: '16px',
   spacing: '30%',
   imageFit: 'contain',
-  imageProps: { loading: VIEWER_LOADING },
 };
 
 export const COVER_RENDER: Render = {
