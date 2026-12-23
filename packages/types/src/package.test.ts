@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  coverImageReadSchema,
   createServicePackageSchema,
   packageSaveInclusionSchema,
   servicePackageReadSchema,
@@ -302,6 +303,61 @@ describe('the atomic package save payload (M5 § Mutation shapes)', () => {
       frames: [],
     });
     expect(result.success).toBe(true);
+  });
+
+  it('accepts old reads and rejects malformed sets', () => {
+    const originalUrl = 'https://pub-0000.r2.dev/covers/00000000-0000-4000-8000-000000000000.jpg';
+    const legacy = {
+      ...fullRow,
+      coverImageUrl: originalUrl,
+      inclusions: [],
+      frames: [],
+    };
+    expect(servicePackageReadSchema.parse(legacy).coverImageUrl).toBe(originalUrl);
+    expect(servicePackageReadSchema.parse(legacy).coverImage).toBeUndefined();
+
+    const u800 = 'https://pub-0000.r2.dev/renditions/package-cover/800.webp';
+    const u1600 = 'https://pub-0000.r2.dev/renditions/package-cover/1600.webp';
+    const valid = {
+      src: u1600,
+      width: 1600,
+      height: 1200,
+      srcset: [
+        { src: u800, width: 800, height: 600 },
+        { src: u1600, width: 1600, height: 1200 },
+      ],
+    };
+    expect(coverImageReadSchema.safeParse(valid).success).toBe(true);
+    expect(servicePackageReadSchema.safeParse({ ...legacy, coverImage: valid }).success).toBe(true);
+
+    const duplicateWidths = {
+      ...valid,
+      srcset: [
+        { src: u800, width: 800, height: 600 },
+        { src: `${u800}?duplicate`, width: 800, height: 600 },
+      ],
+    };
+    expect(coverImageReadSchema.safeParse(duplicateWidths).success).toBe(false);
+
+    expect(coverImageReadSchema.safeParse({ ...valid, height: 0 }).success).toBe(false);
+
+    const relativeKey = { ...valid, src: '/renditions/package-cover/1600.webp' };
+    expect(coverImageReadSchema.safeParse(relativeKey).success).toBe(false);
+
+    const relativeCandidate = {
+      ...valid,
+      srcset: [
+        { src: u800, width: 800, height: 600 },
+        { src: 'renditions/package-cover/1600.webp', width: 1600, height: 1200 },
+      ],
+    };
+    expect(coverImageReadSchema.safeParse(relativeCandidate).success).toBe(false);
+
+    const srcNotInCandidates = {
+      ...valid,
+      src: 'https://pub-0000.r2.dev/renditions/package-cover/2400.webp',
+    };
+    expect(coverImageReadSchema.safeParse(srcNotInCandidates).success).toBe(false);
   });
 });
 

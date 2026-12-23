@@ -10,6 +10,7 @@ export * from './frames.js';
 export * from './gallery-categories.js';
 export * from './gallery-photos.js';
 export * from './home-reel.js';
+export * from './images.js';
 export * from './package-inclusion-attires.js';
 export * from './package-inclusions.js';
 export * from './print-sizes.js';

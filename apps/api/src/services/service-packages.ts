@@ -2,6 +2,7 @@ import type { Database } from '@sevendays/db';
 import {
   attires,
   frames,
+  images,
   packageInclusionAttires,
   packageInclusions,
   printSizes,
@@ -12,10 +13,10 @@ import type {
   ServicePackageRead,
   ServicePackageWithInclusions,
 } from '@sevendays/types';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, inArray } from 'drizzle-orm';
 import type { Env } from '../env.js';
 import { groupChildren } from './group-children.js';
-import { resolveMediaUrl } from './media.js';
+import { packageCoverRead } from './package-cover.js';
 
 // The junction-row projection both reads select (attire id + name keyed by
 // inclusionId), a projected shape, not a table row type.
@@ -78,14 +79,19 @@ export function assemblePackageRead(
 
 /**
  * The wire rename (ADR-0019, #138's swap): the public read strips the raw
- * object key and resolves the absolute URL, a null key stays null (the
- * placeholder posture on the landing). Same projection as #137's admin
- * `toRead`, kept module-local here so the public service never imports from
- * the admin module (self-contained for the v1 split's transformed surface).
+ * object key and resolves the absolute URL (or the converted cover's WebP
+ * projection, #411), a null key stays null (the placeholder posture on the
+ * landing). Same projection as #137's admin `toRead`, kept module-local here
+ * so the public service never imports from the admin module (self-contained
+ * for the v1 split's transformed surface).
  */
-function toPublicRead(row: ServicePackageWithInclusions, env: MediaEnv): ServicePackageRead {
+function toPublicRead(
+  row: ServicePackageWithInclusions,
+  env: MediaEnv,
+  image: typeof images.$inferSelect | null
+): ServicePackageRead {
   const { coverImageKey, ...rest } = row;
-  return { ...rest, coverImageUrl: resolveMediaUrl(env, coverImageKey) };
+  return { ...rest, ...packageCoverRead(env, coverImageKey, image) };
 }
 
 /**
@@ -181,16 +187,23 @@ export async function listActivePackagesWithInclusions(
   db: Database,
   env: MediaEnv
 ): Promise<ServicePackageRead[]> {
-  const packageRows = await db
-    .select()
+  const rows = await db
+    .select({ package: getTableColumns(servicePackages), image: getTableColumns(images) })
     .from(servicePackages)
+    .leftJoin(images, eq(images.imageKey, servicePackages.coverImageKey))
     .where(eq(servicePackages.isActive, true))
     .orderBy(asc(servicePackages.name));
 
-  if (packageRows.length === 0) return [];
+  if (rows.length === 0) return [];
 
-  const assembled = await fetchPublicComposition(db, packageRows);
-  return assembled.map((row) => toPublicRead(row, env));
+  const imageByPackageId = new Map(
+    rows.map((row) => [row.package.id, row.image?.imageKey ? row.image : null])
+  );
+  const assembled = await fetchPublicComposition(
+    db,
+    rows.map((row) => row.package)
+  );
+  return assembled.map((row) => toPublicRead(row, env, imageByPackageId.get(row.id) ?? null));
 }
 
 /**
@@ -207,13 +220,14 @@ export async function getActivePackageWithInclusionsBySlug(
   env: MediaEnv,
   slug: string
 ): Promise<ServicePackageRead | null> {
-  const [packageRow] = await db
-    .select()
+  const [row] = await db
+    .select({ package: getTableColumns(servicePackages), image: getTableColumns(images) })
     .from(servicePackages)
+    .leftJoin(images, eq(images.imageKey, servicePackages.coverImageKey))
     .where(and(eq(servicePackages.slug, slug), eq(servicePackages.isActive, true)))
     .limit(1);
-  if (!packageRow) return null;
+  if (!row) return null;
 
-  const [assembled] = await fetchPublicComposition(db, [packageRow]);
-  return assembled ? toPublicRead(assembled, env) : null;
+  const [assembled] = await fetchPublicComposition(db, [row.package]);
+  return assembled ? toPublicRead(assembled, env, row.image?.imageKey ? row.image : null) : null;
 }

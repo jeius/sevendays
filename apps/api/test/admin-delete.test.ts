@@ -8,6 +8,7 @@ import {
   frames as framesTable,
   galleryCategories as galleryCategoriesTable,
   galleryPhotos as galleryPhotosTable,
+  images as imagesTable,
   packageInclusions as inclusionsTable,
   packageInclusionAttires as junctionsTable,
   servicePackages as servicePackagesTable,
@@ -16,7 +17,7 @@ import {
   testimonials as testimonialsTable,
 } from '@sevendays/db';
 import { and, eq } from 'drizzle-orm';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import app from '../src/index.js';
 import { signUpSession } from './helpers/auth.js';
 import { createTestDb } from './helpers/db.js';
@@ -60,6 +61,10 @@ beforeEach(async () => {
   await truncateAll(db);
   ids = await loadFixtures(db);
   gids = await loadGalleryFixtures(db);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('guarded DELETE, testimonials + gallery photos (blocked by nothing)', () => {
@@ -681,5 +686,141 @@ describe('guarded DELETE, the 401 gate precedes validation (this half)', () => {
     );
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ error: 'Authentication required.' });
+  });
+});
+
+describe('guarded DELETE, Service Package cover Image ownership (#411)', () => {
+  const HANDLE = 'covers/22222222-0000-4000-8000-000000000001.jpg';
+  const R800 = 'renditions/package-cover/22222222-0000-4000-8000-000000000101.webp';
+  const R1600 = 'renditions/package-cover/22222222-0000-4000-8000-000000000102.webp';
+  const R2048 = 'renditions/package-cover/22222222-0000-4000-8000-000000000103.webp';
+  const renditions = [
+    { key: R800, format: 'webp' as const, width: 800, height: 600 },
+    { key: R1600, format: 'webp' as const, width: 1600, height: 1200 },
+    { key: R2048, format: 'webp' as const, width: 2048, height: 1536 },
+  ];
+  const setImageCover = async (values: {
+    packageId?: string;
+    status: 'derived' | 'underived';
+    originalKey: string | null;
+    renditions: typeof renditions | [];
+  }) => {
+    const packageId = values.packageId ?? ids.packageSimple;
+    await db
+      .update(servicePackagesTable)
+      .set({ coverImageKey: HANDLE })
+      .where(eq(servicePackagesTable.id, packageId));
+    await db.insert(imagesTable).values({
+      imageKey: HANDLE,
+      purpose: 'package-cover',
+      status: values.status,
+      originalKey: values.originalKey,
+      width: 2048,
+      height: 1536,
+      renditions: values.renditions,
+    });
+  };
+
+  it('deletes an underived Image JPEG and its row once after commit', async () => {
+    await setImageCover({ status: 'underived', originalKey: HANDLE, renditions: [] });
+    const stub = stubCommitBucket();
+    const res = await authed(
+      'DELETE',
+      `/api/v1/admin/service-packages/${ids.packageSimple}`,
+      'delete-package-underived@sevendays.test',
+      undefined,
+      { MEDIA_BUCKET: stub.bucket }
+    );
+    expect(res.status).toBe(204);
+    expect(stub.deleteCalls).toEqual([HANDLE]);
+    expect(await db.select().from(imagesTable)).toEqual([]);
+    expect(
+      await db
+        .select()
+        .from(servicePackagesTable)
+        .where(eq(servicePackagesTable.id, ids.packageSimple))
+    ).toEqual([]);
+    const [auditRow] = await db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.entity, 'service-package'), eq(auditLog.entityId, ids.packageSimple)));
+    expect(auditRow).toMatchObject({ action: 'delete', summary: 'Simple Package' });
+  });
+
+  it('deletes a pruned derived Image by its distinct rendition keys, never the handle', async () => {
+    await setImageCover({
+      packageId: ids.packageCombined,
+      status: 'derived',
+      originalKey: null,
+      renditions,
+    });
+    const stub = stubCommitBucket();
+    const res = await authed(
+      'DELETE',
+      `/api/v1/admin/service-packages/${ids.packageCombined}`,
+      'delete-package-derived-pruned@sevendays.test',
+      undefined,
+      { MEDIA_BUCKET: stub.bucket }
+    );
+    expect(res.status).toBe(204);
+    expect([...stub.deleteCalls].sort()).toEqual([R800, R1600, R2048]);
+    expect(stub.deleteCalls).not.toContain(HANDLE);
+    expect(new Set(stub.deleteCalls).size).toBe(stub.deleteCalls.length);
+    expect(await db.select().from(imagesTable)).toEqual([]);
+    expect(
+      await db
+        .select()
+        .from(servicePackagesTable)
+        .where(eq(servicePackagesTable.id, ids.packageCombined))
+    ).toEqual([]);
+  });
+
+  it('deletes a pending derived Image JPEG and its rendition keys once each', async () => {
+    await setImageCover({ status: 'derived', originalKey: HANDLE, renditions });
+    const stub = stubCommitBucket();
+    const res = await authed(
+      'DELETE',
+      `/api/v1/admin/service-packages/${ids.packageSimple}`,
+      'delete-package-derived-pending@sevendays.test',
+      undefined,
+      { MEDIA_BUCKET: stub.bucket }
+    );
+    expect(res.status).toBe(204);
+    expect([...stub.deleteCalls].sort()).toEqual([...renditions.map((r) => r.key), HANDLE].sort());
+    expect(stub.deleteCalls.filter((key) => key === HANDLE)).toHaveLength(1);
+    expect(new Set(stub.deleteCalls).size).toBe(stub.deleteCalls.length);
+    expect(await db.select().from(imagesTable)).toEqual([]);
+  });
+
+  it('an appointment-blocked package DELETE never calls bucket delete and keeps Image/cover rows', async () => {
+    await setImageCover({ status: 'derived', originalKey: HANDLE, renditions });
+    await insertAppointment({ servicePackageId: ids.packageSimple });
+    const stub = stubCommitBucket();
+    const deleteSpy = vi.fn(async () => undefined);
+    const bucket = { ...stub.bucket, delete: deleteSpy } as unknown as R2Bucket;
+    const res = await authed(
+      'DELETE',
+      `/api/v1/admin/service-packages/${ids.packageSimple}`,
+      'delete-package-blocked-image@sevendays.test',
+      undefined,
+      { MEDIA_BUCKET: bucket, COVER_RENDITIONS_ENABLED: 'on' }
+    );
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: 'Blocked by existing references.',
+      details: [{ path: ['appointments'], message: 'referenced by 1 appointment(s)' }],
+    });
+    expect(deleteSpy).not.toHaveBeenCalled();
+    const [pkg] = await db
+      .select()
+      .from(servicePackagesTable)
+      .where(eq(servicePackagesTable.id, ids.packageSimple));
+    expect(pkg?.coverImageKey).toBe(HANDLE);
+    expect(await db.select().from(imagesTable)).toHaveLength(1);
+    const deleteAudits = await db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.entity, 'service-package'), eq(auditLog.entityId, ids.packageSimple)));
+    expect(deleteAudits).toEqual([]);
   });
 });
