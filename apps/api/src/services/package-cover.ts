@@ -3,25 +3,12 @@ import type { CoverImageRead, ServicePackageRead, StoredRendition } from '@seven
 import { coverImageReadSchema, storedRenditionSchema } from '@sevendays/types';
 import type { Env } from '../env.js';
 import { resolveMediaUrl } from './media.js';
+import { coverWidths } from './package-cover-renditions.js';
 
 type MediaEnv = Pick<Env, 'MEDIA_PUBLIC_BASE_URL'>;
 type ImageRow = typeof images.$inferSelect;
 type CoverProjection = Pick<ServicePackageRead, 'coverImageUrl' | 'coverImage'>;
 type Candidate = CoverImageRead['srcset'][number];
-
-// The working ladder (#411 plan): each rung capped at the source width,
-// deduplicated in ascending order. A derived stored set must match this
-// ladder for the row's known geometry.
-const COVER_WIDTH_LADDER = [800, 1600, 2400, 3200] as const;
-
-function expectedCoverWidths(sourceWidth: number): number[] {
-  const widths: number[] = [];
-  for (const rung of COVER_WIDTH_LADDER) {
-    const capped = Math.min(rung, sourceWidth);
-    if (!widths.includes(capped)) widths.push(capped);
-  }
-  return widths;
-}
 
 function isPositiveInteger(value: number | null): value is number {
   return value !== null && Number.isInteger(value) && value > 0;
@@ -65,7 +52,7 @@ function pickDefaultCandidate(candidates: Candidate[]): Candidate | null {
  */
 function validStoredRenditions(value: unknown, sourceWidth: number): StoredRendition[] | null {
   if (!Array.isArray(value) || value.length < 1 || value.length > 4) return null;
-  const expectedWidths = expectedCoverWidths(sourceWidth);
+  const expectedWidths = coverWidths(sourceWidth);
   if (value.length !== expectedWidths.length) return null;
   const renditions: StoredRendition[] = [];
   let previousWidth = 0;
