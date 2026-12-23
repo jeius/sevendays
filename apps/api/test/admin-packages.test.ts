@@ -1,10 +1,12 @@
 import {
   auditLog,
   frames,
+  images,
   packageInclusionAttires,
   packageInclusions,
   servicePackages,
 } from '@sevendays/db';
+import type { ServicePackageRead } from '@sevendays/types';
 import { eq, inArray } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import app from '../src/index.js';
@@ -679,5 +681,237 @@ describe('unpriced saves (ADR-0020)', () => {
     );
     expect(res.status).toBe(200);
     expect(((await res.json()) as { priceCents: number | null }).priceCents).toBeNull();
+  });
+});
+
+describe('admin cover projections across both generations (#411)', () => {
+  const BASE = 'https://pub-test.r2.dev';
+  type RawCandidate = { src: string; width: number; height: number };
+  type RawCover = RawCandidate & { srcset: RawCandidate[] };
+  type RawRow = ServicePackageRead & {
+    coverImage?: RawCover | null;
+    [key: string]: unknown;
+  };
+
+  async function attachImage(
+    packageId: string,
+    values: Omit<typeof images.$inferInsert, 'imageKey' | 'purpose'> & {
+      imageKey: string;
+      purpose?: 'package-cover';
+    }
+  ) {
+    await db.insert(images).values({ purpose: 'package-cover', ...values });
+    await db
+      .update(servicePackages)
+      .set({ coverImageKey: values.imageKey })
+      .where(eq(servicePackages.id, packageId));
+  }
+
+  async function insertPackage(name: string, slug: string): Promise<string> {
+    const [row] = await db
+      .insert(servicePackages)
+      .values({
+        name,
+        description: `${name} fixture.`,
+        priceCents: 1000,
+        slug,
+        isActive: true,
+      })
+      .returning({ id: servicePackages.id });
+    if (!row) throw new Error('insert package returned no row');
+    return row.id;
+  }
+
+  function mustFind(rows: RawRow[], slug: string): RawRow {
+    const row = rows.find((p) => p.slug === slug);
+    if (!row) throw new Error(`missing package ${slug}`);
+    return row;
+  }
+
+  function assertNoLeakedFields(row: RawRow) {
+    for (const field of [
+      'coverImageKey',
+      'imageKey',
+      'originalKey',
+      'purpose',
+      'status',
+      'renditions',
+    ]) {
+      expect(row).not.toHaveProperty(field);
+    }
+    if (row.coverImage) {
+      expect(Object.keys(row.coverImage).sort()).toEqual(['height', 'src', 'srcset', 'width']);
+      for (const candidate of row.coverImage.srcset) {
+        expect(Object.keys(candidate).sort()).toEqual(['height', 'src', 'width']);
+      }
+    }
+  }
+
+  it('projects a complete cover without leaking storage state', async () => {
+    const completeHandle = 'covers/bbbbbbbb-0000-4000-8000-000000000001.jpg';
+    const k800 = 'renditions/package-cover/bbbbbbbb-0000-4000-8000-000000000101.webp';
+    const k1600 = 'renditions/package-cover/bbbbbbbb-0000-4000-8000-000000000102.webp';
+    const k2048 = 'renditions/package-cover/bbbbbbbb-0000-4000-8000-000000000103.webp';
+    const u599 = `${BASE}/renditions/package-cover/admin-599.webp`;
+    const u800 = `${BASE}/${k800}`;
+    const u1600 = `${BASE}/${k1600}`;
+    const u2048 = `${BASE}/${k2048}`;
+
+    await attachImage(ids.packageCombined, {
+      imageKey: completeHandle,
+      status: 'derived',
+      originalKey: completeHandle,
+      width: 2048,
+      height: 1536,
+      renditions: [
+        { key: k800, format: 'webp', width: 800, height: 600 },
+        { key: k1600, format: 'webp', width: 1600, height: 1200 },
+        { key: k2048, format: 'webp', width: 2048, height: 1536 },
+      ],
+    });
+
+    // Inactive package carries a legacy JPEG key (no Image row).
+    const legacyKey = 'covers/retired-legacy.jpg';
+    await db
+      .update(servicePackages)
+      .set({ coverImageKey: legacyKey })
+      .where(eq(servicePackages.id, ids.packageRetired));
+
+    const admin599Id = await insertPackage('Admin 599 Package', 'admin-599-package');
+    const admin599Handle = 'covers/admin-599.jpg';
+    await attachImage(admin599Id, {
+      imageKey: admin599Handle,
+      status: 'derived',
+      originalKey: admin599Handle,
+      width: 599,
+      height: 450,
+      renditions: [
+        { key: 'renditions/package-cover/admin-599.webp', format: 'webp', width: 599, height: 450 },
+      ],
+    });
+
+    const adminUnderivedId = await insertPackage(
+      'Admin Underived Package',
+      'admin-underived-package'
+    );
+    const adminUnderivedHandle = 'covers/admin-underived.jpg';
+    await attachImage(adminUnderivedId, {
+      imageKey: adminUnderivedHandle,
+      status: 'underived',
+      originalKey: adminUnderivedHandle,
+      width: 2048,
+      height: 1536,
+      renditions: [],
+    });
+
+    const adminMalformedId = await insertPackage(
+      'Admin Malformed Package',
+      'admin-malformed-package'
+    );
+    const adminMalformedHandle = 'covers/admin-malformed.jpg';
+    const adminMalformedCandidate = 'renditions/package-cover/admin-malformed-a.webp';
+    await attachImage(adminMalformedId, {
+      imageKey: adminMalformedHandle,
+      status: 'derived',
+      originalKey: adminMalformedHandle,
+      width: 2048,
+      height: 1536,
+      renditions: [
+        { key: adminMalformedCandidate, format: 'webp', width: 800, height: 600 },
+        {
+          key: 'renditions/package-cover/admin-malformed-b.webp',
+          format: 'webp',
+          width: 800,
+          height: 600,
+        },
+      ],
+    });
+
+    const assertCompleteCover = (row: RawRow) => {
+      expect(row.coverImageUrl).toBe(u1600);
+      expect(row.coverImage).toMatchObject({ src: u1600, width: 1600, height: 1200 });
+      expect(row.coverImage?.srcset.map((c) => c.width)).toEqual([800, 1600, 2048]);
+      expect(row.coverImage).toEqual({
+        src: u1600,
+        width: 1600,
+        height: 1200,
+        srcset: [
+          { src: u800, width: 800, height: 600 },
+          { src: u1600, width: 1600, height: 1200 },
+          { src: u2048, width: 2048, height: 1536 },
+        ],
+      });
+      assertNoLeakedFields(row);
+      expect(JSON.stringify(row)).not.toContain(completeHandle);
+    };
+
+    const listRes = await authed(
+      'GET',
+      '/api/v1/admin/service-packages',
+      'admin-cover-project-list@sevendays.test'
+    );
+    expect(listRes.status).toBe(200);
+    const body = (await listRes.json()) as RawRow[];
+    expect(body.map((p) => p.name)).toEqual([
+      'Admin 599 Package',
+      'Admin Malformed Package',
+      'Admin Underived Package',
+      'Combined Package',
+      'Retired Package',
+      'Simple Package',
+    ]);
+
+    assertCompleteCover(mustFind(body, 'combined-package'));
+
+    const admin599 = mustFind(body, 'admin-599-package');
+    expect(admin599.coverImageUrl).toBe(u599);
+    expect(admin599.coverImage).toEqual({
+      src: u599,
+      width: 599,
+      height: 450,
+      srcset: [{ src: u599, width: 599, height: 450 }],
+    });
+    assertNoLeakedFields(admin599);
+
+    const adminUnderived = mustFind(body, 'admin-underived-package');
+    expect(adminUnderived.coverImageUrl).toBe(`${BASE}/${adminUnderivedHandle}`);
+    expect(adminUnderived.coverImage).toBeNull();
+    assertNoLeakedFields(adminUnderived);
+
+    const adminMalformed = mustFind(body, 'admin-malformed-package');
+    expect(adminMalformed.coverImage).toBeNull();
+    expect(adminMalformed.coverImageUrl).toBe(`${BASE}/${adminMalformedCandidate}`);
+    assertNoLeakedFields(adminMalformed);
+    expect(JSON.stringify(adminMalformed)).not.toContain(adminMalformedHandle);
+
+    const retired = mustFind(body, 'retired-package');
+    expect(retired.isActive).toBe(false);
+    expect(retired.coverImageUrl).toBe(`${BASE}/${legacyKey}`);
+    expect(retired.coverImage).toBeNull();
+    assertNoLeakedFields(retired);
+
+    const simple = mustFind(body, 'simple-package');
+    expect(simple.coverImageUrl).toBeNull();
+    expect(simple.coverImage).toBeNull();
+    assertNoLeakedFields(simple);
+
+    // Admin detail shares the projection.
+    const detailRes = await authed(
+      'GET',
+      `/api/v1/admin/service-packages/${ids.packageCombined}`,
+      'admin-cover-project-detail@sevendays.test'
+    );
+    expect(detailRes.status).toBe(200);
+    assertCompleteCover((await detailRes.json()) as RawRow);
+
+    // Save response (PUT with the cover field absent = unchanged) projects too.
+    const saveRes = await authed(
+      'PUT',
+      `/api/v1/admin/service-packages/${ids.packageCombined}`,
+      'admin-cover-project-save@sevendays.test',
+      put()
+    );
+    expect(saveRes.status).toBe(200);
+    assertCompleteCover((await saveRes.json()) as RawRow);
   });
 });

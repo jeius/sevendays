@@ -2,6 +2,7 @@ import type { Database } from '@sevendays/db';
 import {
   attires,
   frames,
+  images,
   packageInclusionAttires,
   packageInclusions,
   printSizes,
@@ -16,7 +17,7 @@ import type {
   ServicePackageWithInclusions,
   UpdateServicePackageInput,
 } from '@sevendays/types';
-import { and, asc, eq, inArray, ne, or } from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, inArray, ne, or } from 'drizzle-orm';
 import type { Env } from '../env.js';
 import { logMediaFailure } from '../observability/events.js';
 import type { RequestLogger } from '../observability/logger.js';
@@ -29,7 +30,8 @@ import {
   guardUnique,
 } from './admin-shared.js';
 import { type AuditActor, writeAuditRow } from './audit.js';
-import { commitUpload, resolveMediaUrl } from './media.js';
+import { commitUpload } from './media.js';
+import { packageCoverRead } from './package-cover.js';
 import { assemblePackageRead } from './service-packages.js';
 
 // The package write model (M5 #137, spec § Mutation shapes): one atomic
@@ -64,10 +66,15 @@ const PACKAGE_UNIQUE: Record<string, string> = {
 // warning precedes this in the UI.
 const SLUG_FORMAT = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
-function toRead(row: ServicePackageWithInclusions, env: SaveEnv): ServicePackageRead {
-  // The wire rename (ADR-0019): strip the raw key, resolve the absolute URL.
+function toRead(
+  row: ServicePackageWithInclusions,
+  env: SaveEnv,
+  image: typeof images.$inferSelect | null
+): ServicePackageRead {
+  // The wire rename (ADR-0019): strip the raw key, project both cover
+  // generations (#411).
   const { coverImageKey, ...rest } = row;
-  return { ...rest, coverImageUrl: resolveMediaUrl(env, coverImageKey) };
+  return { ...rest, ...packageCoverRead(env, coverImageKey, image) };
 }
 
 /**
@@ -119,10 +126,20 @@ async function fetchComposition(
 }
 
 export async function listAdminPackages(db: Database, env: SaveEnv): Promise<ServicePackageRead[]> {
-  const packageRows = await db.select().from(servicePackages).orderBy(asc(servicePackages.name));
-  if (packageRows.length === 0) return [];
-  const assembled = await fetchComposition(db, packageRows);
-  return assembled.map((row) => toRead(row, env));
+  const rows = await db
+    .select({ package: getTableColumns(servicePackages), image: getTableColumns(images) })
+    .from(servicePackages)
+    .leftJoin(images, eq(images.imageKey, servicePackages.coverImageKey))
+    .orderBy(asc(servicePackages.name));
+  if (rows.length === 0) return [];
+  const imageByPackageId = new Map(
+    rows.map((row) => [row.package.id, row.image?.imageKey ? row.image : null])
+  );
+  const assembled = await fetchComposition(
+    db,
+    rows.map((row) => row.package)
+  );
+  return assembled.map((row) => toRead(row, env, imageByPackageId.get(row.id) ?? null));
 }
 
 export async function getAdminPackage(
@@ -130,10 +147,15 @@ export async function getAdminPackage(
   env: SaveEnv,
   id: string
 ): Promise<ServicePackageRead | null> {
-  const [row] = await db.select().from(servicePackages).where(eq(servicePackages.id, id)).limit(1);
+  const [row] = await db
+    .select({ package: getTableColumns(servicePackages), image: getTableColumns(images) })
+    .from(servicePackages)
+    .leftJoin(images, eq(images.imageKey, servicePackages.coverImageKey))
+    .where(eq(servicePackages.id, id))
+    .limit(1);
   if (!row) return null;
-  const [assembled] = await fetchComposition(db, [row]);
-  return assembled ? toRead(assembled, env) : null;
+  const [assembled] = await fetchComposition(db, [row.package]);
+  return assembled ? toRead(assembled, env, row.image?.imageKey ? row.image : null) : null;
 }
 
 type CoverResolution = { ok: true; finalKey: string | null | undefined } | AdminWriteFailure;
