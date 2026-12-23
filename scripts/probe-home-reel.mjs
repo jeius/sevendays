@@ -15,12 +15,14 @@
 //   pnpm exec playwright install chromium   (once)
 //   node scripts/probe-home-reel.mjs --checkout <path> --port <port>
 //   Add --loading [home,services] for loading only (omit IDs for all routes).
+//   Add --images for the #410 image cases only (hero priority/fallback,
+//   lazy logos, remote covers, built-in WebP, no-retry on built-in 404).
 // The stub API port is derived (10000 + landing port) so it can never
 // collide with the real API on 8787.
 
 import { spawn } from 'node:child_process';
 import { rmSync } from 'node:fs';
-import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -31,8 +33,9 @@ const args = process.argv.slice(2);
 const checkoutArg = args[args.indexOf('--checkout') + 1];
 const portArg = args[args.indexOf('--port') + 1];
 const usage =
-  'Usage: node scripts/probe-home-reel.mjs --checkout <path> --port <port> [--loading [ids]]';
+  'Usage: node scripts/probe-home-reel.mjs --checkout <path> --port <port> [--loading [ids]] [--images]';
 const loading = args.includes('--loading');
+const images = args.includes('--images');
 const list = args[args.indexOf('--loading') + 1];
 const cases = loading && list != null && !list.startsWith('--') ? list.split(',') : loadingCaseIds;
 if (
@@ -124,6 +127,26 @@ const framedFrame = (n, title, framing, image = 'asymmetric.svg') => ({
   ...(framing ? { framing } : {}),
 });
 
+// #410 task 3: large, distinguishable viewer photos (1x1 stand-ins cannot
+// zoom past 1x in the library). Served by the stub like ASYMMETRIC_SVG.
+const viewerSvg = (
+  label,
+  fill,
+  accent
+) => `<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1200" viewBox="0 0 1600 1200">
+  <rect width="1600" height="1200" fill="${fill}"/>
+  <circle cx="400" cy="300" r="180" fill="${accent}"/>
+  <rect x="1000" y="700" width="400" height="300" fill="${accent}"/>
+  <text x="800" y="640" font-family="sans-serif" font-size="120" fill="#ffffff" text-anchor="middle">${label}</text>
+</svg>`;
+const VIEWER_SVGS = {
+  '/images/viewer-1.svg': viewerSvg('Viewer one', '#1f6feb', '#ff00ff'),
+  '/images/viewer-2.svg': viewerSvg('Viewer two', '#8250df', '#00ffff'),
+  '/images/viewer-3.svg': viewerSvg('Viewer three', '#2ea043', '#ffff00'),
+  '/images/viewer-4.svg': viewerSvg('Viewer four', '#d29922', '#ff7b72'),
+  '/images/viewer-cover.svg': viewerSvg('Viewer cover', '#8957e5', '#79c0ff'),
+};
+
 // Mutable fixture scenario: each case varies ONLY the reel response.
 const scenario = { status: 200, body: { rotationEnabled: false, frames: [] } };
 let writeAttempts = 0;
@@ -132,6 +155,9 @@ let writeAttempts = 0;
 // including any retries. A cache hit instead of a real GET is a test failure.
 const gates = new Map();
 let responses;
+// #410 task 3: populated gallery/package fixtures for the viewer walk,
+// scoped to that section (undefined = the reel stub's empty gallery).
+let viewerResponses;
 const fixtures = {
   select(id, outcome) {
     responses = loadingResponses(id, outcome, EMPTY_SITE_SETTINGS, frame);
@@ -167,13 +193,17 @@ const stub = createServer(async (req, res) => {
     json(405, { error: 'probe stub rejects writes' });
     return;
   }
-  if (loading && responses?.has(url.pathname)) {
+  if (loading && !images && responses?.has(url.pathname)) {
     const { status = 200, body } = responses.get(url.pathname);
     const gate = gates.get(url.pathname);
     if (gate) {
       gate.read.resolve();
       await gate.released.promise;
     }
+    return json(status, body);
+  }
+  if (images && viewerResponses?.has(url.pathname)) {
+    const { status = 200, body } = viewerResponses.get(url.pathname);
     return json(status, body);
   }
   switch (url.pathname) {
@@ -194,6 +224,11 @@ const stub = createServer(async (req, res) => {
       if (url.pathname === '/images/asymmetric.svg') {
         res.writeHead(200, { 'content-type': 'image/svg+xml' });
         res.end(ASYMMETRIC_SVG);
+        return;
+      }
+      if (VIEWER_SVGS[url.pathname]) {
+        res.writeHead(200, { 'content-type': 'image/svg+xml' });
+        res.end(VIEWER_SVGS[url.pathname]);
         return;
       }
       if (url.pathname.startsWith('/images/') && url.pathname !== '/images/broken.png') {
@@ -851,6 +886,1022 @@ async function checkMovingFocus(page) {
   );
 }
 
+// #410 task 2: the image-policy walk, independent of the timer-dependent
+// default walk. The active hero frame is eager/high (initially, after a
+// controlled-clock frame change, and on the built-in fallback), while
+// logos stay lazy, remote covers carry no invented dimensions, and the
+// built-in hero is exactly /photos/cover_photo.webp. A curated 404 (before
+// hydration or on a later frame) falls back once; a built-in 404 never
+// retries. The framed case proves natural-size measurement still lands
+// through LandingImage's forwarded ref/onLoad.
+async function heroImgAttrs(page) {
+  return heroImg(page).evaluate((img) => ({
+    src: img.getAttribute('src'),
+    alt: img.getAttribute('alt'),
+    loading: img.getAttribute('loading'),
+    fetchPriority: img.getAttribute('fetchpriority') ?? img.fetchPriority ?? null,
+    width: img.getAttribute('width'),
+    height: img.getAttribute('height'),
+  }));
+}
+
+const isEagerHigh = (attrs) => attrs.loading === 'eager' && attrs.fetchPriority === 'high';
+
+async function waitForHeroAlt(page, alt, timeout = 8000) {
+  await page.waitForFunction(
+    (expected) => {
+      const img = document.querySelector('[data-home-composition="darkroom-atelier"] section img');
+      return img?.getAttribute('alt') === expected;
+    },
+    alt,
+    { timeout }
+  );
+}
+
+async function runImageCases() {
+  const threeFrames = {
+    rotationEnabled: true,
+    frames: [frame(1, 'Frame One'), frame(2, 'Frame Two'), frame(3, 'Frame Three')],
+  };
+
+  // Controlled clock (runMotionCases' pattern): initial frame, then a
+  // 5,000 ms tick advances to frame two. Attributes are read synchronously
+  // (entrance animations stay frozen under the paused clock, so no settle).
+  {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const now = Date.now();
+    await page.clock.install({ time: new Date(now - 60_000) });
+    await page.clock.pauseAt(new Date(now));
+    scenario.status = 200;
+    scenario.body = threeFrames;
+    await gotoHome(page);
+    const initial = await heroImgAttrs(page);
+    check(
+      'images/hero-initial-priority',
+      isEagerHigh(initial) && initial.src === threeFrames.frames[0].photoUrl,
+      `loading=${initial.loading} fetchPriority=${initial.fetchPriority} src=${initial.src}`
+    );
+    check(
+      'images/remote-cover-no-dimensions',
+      initial.width === null && initial.height === null,
+      `width=${initial.width} height=${initial.height} src=${initial.src}`
+    );
+    await page.clock.runFor(5000);
+    const advanced = await sampleHold(page);
+    const after = await heroImgAttrs(page);
+    check(
+      'images/hero-after-frame-change',
+      advanced.counter === '02 / 03' &&
+        isEagerHigh(after) &&
+        after.src === threeFrames.frames[1].photoUrl,
+      `${advanced.counter} loading=${after.loading} fetchPriority=${after.fetchPriority} src=${after.src}`
+    );
+    await context.close();
+  }
+
+  // Built-in hero (empty reel): exact WebP URL with real dimensions,
+  // eager/high; header/footer logos lazy decorative with the logo's size.
+  {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    scenario.status = 200;
+    scenario.body = { rotationEnabled: true, frames: [] };
+    await gotoHome(page);
+    await settleHero(page);
+    const builtin = await heroImgAttrs(page);
+    check(
+      'images/builtin-hero-webp',
+      builtin.src === '/photos/cover_photo.webp' &&
+        builtin.width === '2000' &&
+        builtin.height === '1333',
+      `src=${builtin.src} width=${builtin.width} height=${builtin.height}`
+    );
+    check(
+      'images/builtin-hero-priority',
+      isEagerHigh(builtin),
+      `loading=${builtin.loading} fetchPriority=${builtin.fetchPriority}`
+    );
+    const logoAttrs = (locator) =>
+      locator.evaluate((img) => ({
+        src: img.getAttribute('src'),
+        alt: img.getAttribute('alt'),
+        ariaHidden: img.getAttribute('aria-hidden'),
+        loading: img.getAttribute('loading'),
+        fetchPriority: img.getAttribute('fetchpriority') ?? img.fetchPriority ?? null,
+        width: img.getAttribute('width'),
+        height: img.getAttribute('height'),
+      }));
+    const headerLogo = await logoAttrs(page.locator('header img').first());
+    const footerLogo = await logoAttrs(page.locator('footer img').first());
+    const logoOk = (logo) =>
+      logo.alt === '' &&
+      logo.ariaHidden === 'true' &&
+      logo.loading === 'lazy' &&
+      logo.fetchPriority !== 'high' &&
+      logo.width === '751' &&
+      logo.height === '492' &&
+      (logo.src ?? '').endsWith('/photos/sd.png');
+    check(
+      'images/lazy-logos',
+      logoOk(headerLogo) && logoOk(footerLogo),
+      `header=${JSON.stringify(headerLogo)} footer=${JSON.stringify(footerLogo)}`
+    );
+    await context.close();
+  }
+
+  // Curated 404 on a later frame: one fallback to the built-in, eager/high.
+  {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    scenario.status = 200;
+    scenario.body = {
+      rotationEnabled: true,
+      frames: [
+        frame(1, 'Frame One'),
+        frame(9, 'Broken Frame', 'broken.png'),
+        frame(3, 'Frame Three'),
+      ],
+    };
+    await gotoHome(page);
+    await waitForCounter(page, '01 / 03');
+    await page.getByLabel('Show studio frame 2').click();
+    await waitForHeroAlt(page, BUILTIN_ALT);
+    await settleHero(page);
+    const fallback = await heroImgAttrs(page);
+    const controls = await page.getByLabel('Pause studio reel').count();
+    check(
+      'images/curated-404-later-frame-fallback',
+      controls === 0 && fallback.src === '/photos/cover_photo.webp',
+      `src=${fallback.src} alt="${fallback.alt}" controls=${controls}`
+    );
+    check(
+      'images/fallback-priority',
+      isEagerHigh(fallback),
+      `loading=${fallback.loading} fetchPriority=${fallback.fetchPriority}`
+    );
+    await context.close();
+  }
+
+  // Framed hero: natural-size measurement (ref + onLoad) through
+  // LandingImage still places the image exactly (checkFramed settles).
+  {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    scenario.status = 200;
+    scenario.body = {
+      rotationEnabled: false,
+      frames: [framedFrame(31, 'Framed static', FRAMING_A)],
+    };
+    await gotoHome(page);
+    await checkFramed(page, 'images/framed-natural-framing', FRAMING_A, { x: 1, y: 0.5 });
+    const framed = await heroImgAttrs(page);
+    check(
+      'images/framed-hero-priority',
+      isEagerHigh(framed),
+      `loading=${framed.loading} fetchPriority=${framed.fetchPriority} src=${framed.src}`
+    );
+    await context.close();
+  }
+
+  // Curated 404 before hydration: delayed first script, SSR 404 completes
+  // first; the post-hydration guard latches the built-in (eager/high).
+  {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    scenario.status = 200;
+    scenario.body = {
+      rotationEnabled: true,
+      frames: [
+        frame(9, 'Broken Frame', 'broken.png'),
+        frame(2, 'Frame Two'),
+        frame(3, 'Frame Three'),
+      ],
+    };
+    let entryDelayed = false;
+    await page.route('**/*', async (route) => {
+      if (route.request().resourceType() === 'script' && !entryDelayed) {
+        entryDelayed = true;
+        await new Promise((r) => setTimeout(r, 5000));
+      }
+      await route.continue();
+    });
+    await gotoHome(page);
+    await waitForHeroAlt(page, BUILTIN_ALT, 15_000);
+    const controls = await page.getByLabel('Pause studio reel').count();
+    const fallback = await heroImgAttrs(page);
+    check(
+      'images/curated-404-before-hydration',
+      controls === 0 && fallback.src === '/photos/cover_photo.webp' && isEagerHigh(fallback),
+      `src=${fallback.src} loading=${fallback.loading} fetchPriority=${fallback.fetchPriority} controls=${controls}`
+    );
+    await context.close();
+  }
+
+  // Built-in 404: stays on the built-in, no retry loop (request count
+  // must be flat across a real-time dwell).
+  {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    scenario.status = 200;
+    scenario.body = { rotationEnabled: true, frames: [] };
+    let builtinRequests = 0;
+    await page.route('**/*cover_photo.webp*', async (route) => {
+      builtinRequests += 1;
+      await route.fulfill({ status: 404, contentType: 'image/webp', body: '' });
+    });
+    await gotoHome(page);
+    await page.waitForTimeout(1500);
+    const first = builtinRequests;
+    await page.waitForTimeout(2500);
+    const attrs = await heroImgAttrs(page);
+    const controls = await page.getByLabel('Pause studio reel').count();
+    check(
+      'images/builtin-404-no-retry',
+      first >= 1 &&
+        builtinRequests === first &&
+        attrs.src === '/photos/cover_photo.webp' &&
+        attrs.alt === BUILTIN_ALT &&
+        controls === 0,
+      `requests ${first}→${builtinRequests} src=${attrs.src} alt="${attrs.alt}" controls=${controls}`
+    );
+    await context.close();
+  }
+
+  // #410 task 3: the shared image policy in BOTH viewers, through all three
+  // entry points. Populated fixtures from loadingResponses (package-detail
+  // seeded, so detailFixture + its slug ride along) with the reel key
+  // removed (scenario still drives the reel) and the 1x1 stand-ins swapped
+  // for large distinguishable SVGs. No request-count inference from
+  // preload: 2; the assertions are on the rendered slides only.
+  {
+    const words = ['one', 'two', 'three', 'four'];
+    scenario.status = 200;
+    scenario.body = { rotationEnabled: false, frames: [] };
+    viewerResponses = loadingResponses('package-detail', 'long', EMPTY_SITE_SETTINGS, frame);
+    viewerResponses.delete('/api/v1/home-reel');
+    const galleryBody = viewerResponses.get('/api/v1/gallery').body;
+    const categoryId = galleryBody.categories[0].id;
+    galleryBody.photos = words.map((word, i) => ({
+      id: frame(41 + i).id,
+      photoUrl: `${stubOrigin}/images/viewer-${i + 1}.svg`,
+      title: `Viewer photo ${word}`,
+      caption: `Viewer caption ${word}`,
+      categoryId,
+    }));
+    const detailBody = viewerResponses.get('/api/v1/service-packages/portrait-package-1').body;
+    detailBody.coverImageUrl = `${stubOrigin}/images/viewer-cover.svg`;
+    viewerResponses.get('/api/v1/service-packages').body[0].coverImageUrl =
+      detailBody.coverImageUrl;
+
+    const currentSlide = (page) =>
+      page.evaluate(() => {
+        const current = document.querySelector('.yarl__slide_current');
+        const img = current?.querySelector('img.yarl__slide_image');
+        const wrapper = current?.querySelector('.yarl__slide_wrapper');
+        const transform = wrapper ? getComputedStyle(wrapper).transform : '';
+        let scale = null;
+        if (transform && transform !== 'none') {
+          try {
+            scale = new DOMMatrixReadOnly(transform).a;
+          } catch {}
+        }
+        const rect = img?.getBoundingClientRect();
+        return {
+          label: current?.getAttribute('aria-label') ?? null,
+          src: img?.getAttribute('src') ?? null,
+          alt: img?.getAttribute('alt') ?? null,
+          loading: img?.getAttribute('loading') ?? null,
+          complete: Boolean(img?.complete),
+          naturalWidth: img?.naturalWidth ?? 0,
+          naturalHeight: img?.naturalHeight ?? 0,
+          objectFit: img ? getComputedStyle(img).objectFit : null,
+          ratio: rect?.height ? rect.width / rect.height : null,
+          hasError: Boolean(current?.querySelector('.yarl__slide_error')),
+          isLoading: img ? img.classList.contains('yarl__slide_image_loading') : null,
+          scale,
+          counter:
+            document.querySelector('.yarl__portal .yarl__counter')?.textContent?.trim() ?? null,
+          caption: current?.querySelector('.yarl__slide_description')?.textContent?.trim() ?? null,
+        };
+      });
+
+    const waitForCurrentSlide = (page, suffix) =>
+      page.waitForFunction(
+        (expected) => {
+          const current = document.querySelector('.yarl__slide_current');
+          const img = current?.querySelector('img.yarl__slide_image');
+          return Boolean(
+            img?.getAttribute('src')?.endsWith(expected) &&
+              img.complete &&
+              img.naturalWidth > 0 &&
+              !img.classList.contains('yarl__slide_image_loading')
+          );
+        },
+        suffix,
+        { timeout: 10_000 }
+      );
+
+    const allSlideLoadings = (page) =>
+      page.evaluate(() =>
+        [...document.querySelectorAll('.yarl__portal img.yarl__slide_image')].map((img) =>
+          img.getAttribute('loading')
+        )
+      );
+
+    const uncroppedOk = (info) =>
+      info.objectFit === 'contain' &&
+      info.naturalWidth === 1600 &&
+      info.naturalHeight === 1200 &&
+      info.ratio !== null &&
+      Math.abs(info.ratio - 1600 / 1200) < 0.05;
+
+    const checkZoom = async (page, caseName) => {
+      const portal = page.locator('.yarl__portal');
+      await portal.getByLabel('Zoom in').click();
+      await page.waitForFunction(
+        () => {
+          const wrapper = document.querySelector('.yarl__slide_current .yarl__slide_wrapper');
+          return Boolean(wrapper?.style.transform?.startsWith('scale('));
+        },
+        null,
+        { timeout: 10_000 }
+      );
+      await page.waitForTimeout(700);
+      const info = await currentSlide(page);
+      check(
+        caseName,
+        info.scale !== null && info.scale > 1.01 && !info.hasError,
+        `zoomScale=${info.scale} src=${info.src}`
+      );
+      const zoomOut = portal.getByLabel('Zoom out');
+      if ((await zoomOut.count()) > 0) {
+        await zoomOut.click().catch(() => {});
+        await page.waitForTimeout(300);
+      }
+    };
+
+    const checkEscapeRestoresFocus = async (page, caseName, expected) => {
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('.yarl__portal'), null, {
+        timeout: 10_000,
+      });
+      const focused = await page.evaluate((exp) => {
+        const el = document.activeElement;
+        const imgAlt = el?.querySelector?.('img')?.getAttribute('alt') ?? null;
+        const ariaLabel = el?.getAttribute?.('aria-label') ?? null;
+        return {
+          ariaLabel,
+          imgAlt,
+          ok: Boolean(
+            (exp.ariaLabel && ariaLabel === exp.ariaLabel) || (exp.imgAlt && imgAlt === exp.imgAlt)
+          ),
+        };
+      }, expected);
+      check(caseName, focused.ok, JSON.stringify(focused));
+    };
+
+    // Home wall (/): captions law OFF, rapid + keyboard navigation, zoom.
+    {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      page.setDefaultTimeout(15_000);
+      await gotoHome(page);
+      const trigger = page
+        .locator('[data-strip="gallery"]')
+        .getByLabel('Viewer photo one', { exact: true });
+      await trigger.click();
+      await waitForCounter(page, '1 / 4');
+      await waitForCurrentSlide(page, 'viewer-1.svg');
+      const loadings = await allSlideLoadings(page);
+      const first = await currentSlide(page);
+      check(
+        'viewer/home-slides-not-lazy',
+        loadings.length > 0 && loadings.every((value) => value !== 'lazy') && first.complete,
+        `slideLoadings=${JSON.stringify(loadings)} current=${first.loading} complete=${first.complete}`
+      );
+      check(
+        'viewer/home-uncropped-contain',
+        uncroppedOk(first),
+        `objectFit=${first.objectFit} ratio=${first.ratio} natural=${first.naturalWidth}x${first.naturalHeight}`
+      );
+      const captionCount = await page.locator('.yarl__portal .yarl__slide_description').count();
+      check(
+        'viewer/home-captions-gated-off',
+        captionCount === 0,
+        `portalCaptions=${captionCount} currentCaption=${first.caption}`
+      );
+      const portal = page.locator('.yarl__portal');
+      const next = portal.getByLabel('Next photo');
+      const prev = portal.getByLabel('Previous photo');
+      for (let i = 0; i < 3; i += 1) await next.click();
+      await waitForCounter(page, '4 / 4');
+      await waitForCurrentSlide(page, 'viewer-4.svg');
+      for (let i = 0; i < 2; i += 1) await prev.click();
+      await waitForCounter(page, '2 / 4');
+      await waitForCurrentSlide(page, 'viewer-2.svg');
+      const rapid = await currentSlide(page);
+      check(
+        'viewer/home-rapid-next-prev',
+        rapid.counter === '2 / 4' &&
+          (rapid.src ?? '').endsWith('viewer-2.svg') &&
+          rapid.complete &&
+          !rapid.hasError &&
+          !rapid.isLoading,
+        `counter=${rapid.counter} src=${rapid.src} complete=${rapid.complete} error=${rapid.hasError}`
+      );
+      await page.keyboard.press('ArrowRight');
+      await waitForCounter(page, '3 / 4');
+      await waitForCurrentSlide(page, 'viewer-3.svg');
+      await page.keyboard.press('ArrowLeft');
+      await waitForCounter(page, '2 / 4');
+      await waitForCurrentSlide(page, 'viewer-2.svg');
+      const keys = await currentSlide(page);
+      check(
+        'viewer/home-keyboard-navigation',
+        keys.counter === '2 / 4' && (keys.src ?? '').endsWith('viewer-2.svg') && keys.complete,
+        `counter=${keys.counter} src=${keys.src}`
+      );
+      await checkZoom(page, 'viewer/home-zoom-above-1');
+      await checkEscapeRestoresFocus(page, 'viewer/home-escape-restores-focus', {
+        ariaLabel: 'Viewer photo one',
+        imgAlt: 'Viewer photo one',
+      });
+      await context.close();
+    }
+
+    // About portfolio (/about): captions law ON behind the filtered tab.
+    {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      page.setDefaultTimeout(15_000);
+      await page.goto(`${base}/about`, { waitUntil: 'networkidle', timeout: 60_000 });
+      await page.waitForSelector('[data-portfolio-grid]', { timeout: 30_000 });
+      const tab = page.locator('[data-gallery-tabs] button').first();
+      await tab.click();
+      const pressed = await tab.getAttribute('aria-pressed');
+      const trigger = page.locator('[data-portfolio-grid] button').first();
+      await trigger.waitFor({ state: 'visible', timeout: 10_000 });
+      await trigger.click();
+      await waitForCounter(page, '1 / 4');
+      await waitForCurrentSlide(page, 'viewer-1.svg');
+      const loadings = await allSlideLoadings(page);
+      const first = await currentSlide(page);
+      check(
+        'viewer/about-slides-not-lazy',
+        pressed === 'true' &&
+          loadings.length > 0 &&
+          loadings.every((v) => v !== 'lazy') &&
+          first.complete,
+        `tabPressed=${pressed} slideLoadings=${JSON.stringify(loadings)} current=${first.loading} complete=${first.complete}`
+      );
+      check(
+        'viewer/about-uncropped-contain',
+        uncroppedOk(first),
+        `objectFit=${first.objectFit} ratio=${first.ratio} natural=${first.naturalWidth}x${first.naturalHeight}`
+      );
+      check(
+        'viewer/about-captions-gated-on',
+        first.caption === 'Viewer caption one',
+        `caption=${JSON.stringify(first.caption)}`
+      );
+      await page.keyboard.press('ArrowRight');
+      await waitForCounter(page, '2 / 4');
+      await waitForCurrentSlide(page, 'viewer-2.svg');
+      const keys = await currentSlide(page);
+      check(
+        'viewer/about-keyboard-navigation',
+        keys.counter === '2 / 4' &&
+          (keys.src ?? '').endsWith('viewer-2.svg') &&
+          keys.caption === 'Viewer caption two',
+        `counter=${keys.counter} src=${keys.src} caption=${JSON.stringify(keys.caption)}`
+      );
+      await checkZoom(page, 'viewer/about-zoom-above-1');
+      await checkEscapeRestoresFocus(page, 'viewer/about-escape-restores-focus', {
+        ariaLabel: null,
+        imgAlt: 'Viewer photo one',
+      });
+      await context.close();
+    }
+
+    // Package cover (/packages/<slug>): lone image, no arrows, zoom only.
+    {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      page.setDefaultTimeout(15_000);
+      await page.goto(`${base}/packages/portrait-package-1`, {
+        waitUntil: 'networkidle',
+        timeout: 60_000,
+      });
+      const trigger = page
+        .locator('button')
+        .filter({ has: page.locator('img[alt="Portrait package 1"]') })
+        .first();
+      await trigger.waitFor({ state: 'visible', timeout: 15_000 });
+      await trigger.click();
+      await page.waitForSelector('.yarl__slide_current', { timeout: 10_000 });
+      await waitForCurrentSlide(page, 'viewer-cover.svg');
+      const loadings = await allSlideLoadings(page);
+      const first = await currentSlide(page);
+      check(
+        'viewer/cover-slide-not-lazy',
+        loadings.length > 0 && loadings.every((v) => v !== 'lazy') && first.complete,
+        `slideLoadings=${JSON.stringify(loadings)} current=${first.loading} complete=${first.complete}`
+      );
+      check(
+        'viewer/cover-uncropped-contain',
+        uncroppedOk(first),
+        `objectFit=${first.objectFit} ratio=${first.ratio} natural=${first.naturalWidth}x${first.naturalHeight}`
+      );
+      const portal = page.locator('.yarl__portal');
+      const arrows =
+        (await portal.getByLabel('Previous photo').count()) +
+        (await portal.getByLabel('Next photo').count());
+      check('viewer/cover-no-arrows', arrows === 0, `arrowButtons=${arrows}`);
+      await checkZoom(page, 'viewer/cover-zoom-above-1');
+      await checkEscapeRestoresFocus(page, 'viewer/cover-escape-restores-focus', {
+        ariaLabel: null,
+        imgAlt: 'Portrait package 1',
+      });
+      await context.close();
+    }
+
+    // Missing slide: the built-in error UI shows, then a valid neighbor
+    // recovers clean (no stuck blank, no wrong photo).
+    {
+      galleryBody.photos[1] = {
+        ...galleryBody.photos[1],
+        photoUrl: `${stubOrigin}/images/broken.png`,
+        title: 'Viewer photo broken',
+      };
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      page.setDefaultTimeout(15_000);
+      await gotoHome(page);
+      await page
+        .locator('[data-strip="gallery"]')
+        .getByLabel('Viewer photo one', { exact: true })
+        .click();
+      await waitForCounter(page, '1 / 4');
+      await waitForCurrentSlide(page, 'viewer-1.svg');
+      await page.locator('.yarl__portal').getByLabel('Next photo').click();
+      await page.waitForFunction(
+        () => Boolean(document.querySelector('.yarl__slide_current .yarl__slide_error')),
+        null,
+        { timeout: 10_000 }
+      );
+      const broken = await currentSlide(page);
+      check(
+        'viewer/missing-slide-error-ui',
+        broken.hasError && broken.counter === '2 / 4',
+        `counter=${broken.counter} src=${broken.src} error=${broken.hasError}`
+      );
+      await page.locator('.yarl__portal').getByLabel('Next photo').click();
+      await waitForCounter(page, '3 / 4');
+      await waitForCurrentSlide(page, 'viewer-3.svg');
+      const recovered = await currentSlide(page);
+      check(
+        'viewer/missing-slide-recovers',
+        !recovered.hasError && recovered.complete && (recovered.src ?? '').endsWith('viewer-3.svg'),
+        `counter=${recovered.counter} src=${recovered.src} error=${recovered.hasError}`
+      );
+      await context.close();
+    }
+    viewerResponses = undefined;
+  }
+
+  // #410 task 4: delayed gallery images must not move home content, and the
+  // owner-selected Option A slots (portrait 4:5 / landscape 5:4 by original
+  // index parity, button-owned) must hold their ratio before and after decode.
+  // Static builtin hero, real featured-cover/service slots (aspect-boxed in
+  // the app already) and six held gallery responses alternating portrait /
+  // landscape by original index (0 portrait). Only image responses are
+  // held (page.route fulfil after release); route data loads normally.
+  // A buffered layout-shift observer is installed before navigation,
+  // fonts are awaited but images are not, then the page is measured,
+  // scrolled through the held lazy gallery, measured again, and the held
+  // images are released in groups of two with decode awaited per group.
+  // Rectangles are document-relative (scroll-independent; reduced motion
+  // disables the center-column drift). Shift attribution covers the
+  // gallery itself plus displaced siblings at/below it (following strips,
+  // footer, service/cover boxes) via serialized source descriptions and
+  // raw previous/current rects, preserved in the check details.
+  {
+    const delaySvg = (i) => {
+      const portrait = i % 2 === 0;
+      const width = portrait ? 900 : 1200;
+      const height = portrait ? 1200 : 900;
+      const fills = ['#1f6feb', '#d29922', '#2ea043', '#8250df', '#f85149', '#0891b2'];
+      return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="${width}" height="${height}" fill="${fills[i]}"/><circle cx="${width / 2}" cy="${height / 2}" r="${Math.min(width, height) / 4}" fill="#ffffff" opacity="0.85"/><text x="${width / 2}" y="${height / 2}" font-family="sans-serif" font-size="72" fill="#111111" text-anchor="middle">Delay ${i + 1} ${portrait ? 'portrait' : 'landscape'}</text></svg>`;
+    };
+    const delayUrl = (i) => `${stubOrigin}/images/gallery-delay-${i + 1}.svg`;
+    const evidenceDir = join(
+      checkout,
+      '.superpowers/sdd/2026-12-22-410-landing-image/task-4-green-delayed'
+    );
+    await mkdir(evidenceDir, { recursive: true });
+
+    const measureLandmarks = (page) =>
+      page.evaluate(() => {
+        const rectOf = (el, key) => {
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return {
+            key,
+            x: r.x + scrollX,
+            y: r.y + scrollY,
+            width: r.width,
+            height: r.height,
+            label: el.getAttribute('aria-label'),
+          };
+        };
+        const all = (selector, prefix) =>
+          [...document.querySelectorAll(selector)].map((el, i) => rectOf(el, `${prefix}-${i}`));
+        const landmarks = [
+          rectOf(
+            document.querySelector('[data-home-composition="darkroom-atelier"] > section'),
+            'hero'
+          ),
+          rectOf(document.querySelector('header'), 'header'),
+          rectOf(document.querySelector('header img'), 'header-logo'),
+          rectOf(document.querySelector('[data-strip="featured"]'), 'featured-strip'),
+          ...all('[data-strip="featured"] a[href^="/packages/"]', 'cover'),
+          rectOf(document.querySelector('[data-strip="gallery"]'), 'gallery-strip'),
+          rectOf(document.querySelector('[data-strip="services"]'), 'following-strip'),
+          ...all('[data-strip="services"] a[href^="/book"]', 'service'),
+          rectOf(document.querySelector('[data-strip="testimonials"]'), 'testimonials-strip'),
+          rectOf(document.querySelector('footer'), 'footer'),
+          rectOf(document.querySelector('footer img'), 'footer-logo'),
+        ].filter(Boolean);
+        const tiles = [...document.querySelectorAll('[data-strip="gallery"] button')].map(
+          (btn, i) => {
+            const img = btn.querySelector('img');
+            return {
+              ...rectOf(btn, `tile-${i}`),
+              src: img?.getAttribute('src') ?? null,
+              painted: Boolean(img?.complete && img.naturalWidth > 0),
+              naturalWidth: img?.naturalWidth ?? 0,
+              naturalHeight: img?.naturalHeight ?? 0,
+            };
+          }
+        );
+        return { landmarks, tiles };
+      });
+
+    for (const viewport of [
+      { width: 390, height: 844 },
+      { width: 1440, height: 900 },
+    ]) {
+      for (const theme of ['light', 'dark']) {
+        const label = `${viewport.width}x${viewport.height}-${theme}`;
+        const context = await browser.newContext({
+          viewport,
+          colorScheme: theme,
+          reducedMotion: 'reduce',
+        });
+        const page = await context.newPage();
+        page.setDefaultTimeout(15_000);
+        scenario.status = 200;
+        scenario.body = { rotationEnabled: false, frames: [] };
+        viewerResponses = loadingResponses('package-detail', 'long', EMPTY_SITE_SETTINGS, frame);
+        viewerResponses.delete('/api/v1/home-reel');
+        const galleryBody = viewerResponses.get('/api/v1/gallery').body;
+        galleryBody.photos = Array.from({ length: 6 }, (_, i) => ({
+          id: frame(61 + i).id,
+          photoUrl: delayUrl(i),
+          title: `Delay gallery ${i + 1}`,
+          caption: null,
+          categoryId: galleryBody.categories[0].id,
+        }));
+
+        const heldRequests = [];
+        const gatesByUrl = new Map();
+        const gateFor = (url) => {
+          if (!gatesByUrl.has(url)) gatesByUrl.set(url, Promise.withResolvers());
+          return gatesByUrl.get(url);
+        };
+        await page.route('**/images/gallery-delay-*.svg', async (route) => {
+          const url = route.request().url();
+          heldRequests.push(url);
+          await gateFor(url).promise;
+          const index = Number(/gallery-delay-(\d+)\.svg/.exec(url)[1]) - 1;
+          await route.fulfill({
+            status: 200,
+            contentType: 'image/svg+xml',
+            body: delaySvg(index),
+          });
+        });
+        await page.addInitScript(() => {
+          window.__410Shifts = [];
+          try {
+            new PerformanceObserver((list) => {
+              for (const entry of list.getEntries()) {
+                window.__410Shifts.push({
+                  value: entry.value,
+                  hadRecentInput: entry.hadRecentInput,
+                  startTime: entry.startTime,
+                  sources: (entry.sources ?? []).map((source) => {
+                    const node = source.node;
+                    let desc = null;
+                    try {
+                      if (node && node.nodeType === 1) {
+                        desc = {
+                          tag: node.tagName,
+                          ariaLabel: node.getAttribute('aria-label'),
+                          alt: node.getAttribute('alt'),
+                          strip: node.closest('[data-strip]')?.getAttribute('data-strip') ?? null,
+                          inGallery: Boolean(node.closest('[data-strip="gallery"]')),
+                          text: (node.innerText ?? node.textContent ?? '').trim().slice(0, 60),
+                        };
+                      }
+                    } catch {}
+                    const conv = (r) =>
+                      r
+                        ? { x: r.x + scrollX, y: r.y + scrollY, width: r.width, height: r.height }
+                        : null;
+                    return {
+                      node: desc,
+                      previousRect: conv(source.previousRect),
+                      currentRect: conv(source.currentRect),
+                    };
+                  }),
+                });
+              }
+            }).observe({ type: 'layout-shift', buffered: true });
+          } catch {}
+        });
+
+        await page.goto(`${base}/`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+        await page.waitForSelector('[data-strip="gallery"] button', { timeout: 30_000 });
+        await page.evaluate(() => document.fonts.ready);
+        await page.waitForTimeout(500);
+
+        // Scroll through the whole held lazy gallery (top to bottom in
+        // half-viewport steps, repeated) so every lazy image is requested.
+        for (let pass = 0; pass < 3 && heldRequests.length < 6; pass += 1) {
+          await page.evaluate(
+            async (step) => {
+              for (let y = 0; y < document.body.scrollHeight; y += step) {
+                scrollTo(0, y);
+                await new Promise((r) => setTimeout(r, 200));
+              }
+              scrollTo(0, document.body.scrollHeight);
+              await new Promise((r) => setTimeout(r, 300));
+            },
+            Math.round(viewport.height / 2)
+          );
+        }
+        const deadline = Date.now() + 10_000;
+        while (heldRequests.length < 6 && Date.now() < deadline) {
+          await page.waitForTimeout(250);
+        }
+        await page.evaluate(() => scrollTo(0, 0));
+        await page.waitForTimeout(500);
+        const before = await measureLandmarks(page);
+        const galleryTopBefore = before.landmarks.find((l) => l.key === 'gallery-strip')?.y ?? 0;
+        const beforeShiftCount = await page.evaluate(() => window.__410Shifts.length);
+        await page
+          .locator('[data-strip="gallery"]')
+          .scrollIntoViewIfNeeded()
+          .catch(() => {});
+        await page.screenshot({ path: join(evidenceDir, `${label}-before.png`) });
+
+        // Release by group of two, awaiting successful decode per group.
+        for (const group of [
+          [0, 1],
+          [2, 3],
+          [4, 5],
+        ]) {
+          for (const i of group) gateFor(delayUrl(i)).resolve();
+          await page.waitForFunction(
+            (idxs) => {
+              const imgs = [...document.querySelectorAll('[data-strip="gallery"] button img')];
+              return idxs.every((n) =>
+                imgs.some(
+                  (img) =>
+                    img.getAttribute('src')?.includes(`gallery-delay-${n + 1}.svg`) &&
+                    img.complete &&
+                    img.naturalWidth > 0
+                )
+              );
+            },
+            group,
+            { timeout: 10_000 }
+          );
+          await page.evaluate(async (idxs) => {
+            const imgs = [...document.querySelectorAll('[data-strip="gallery"] button img')];
+            await Promise.all(
+              imgs
+                .filter((img) =>
+                  idxs.some((n) => img.getAttribute('src')?.includes(`gallery-delay-${n + 1}.svg`))
+                )
+                .map((img) => img.decode().catch(() => {}))
+            );
+          }, group);
+        }
+        await page.waitForTimeout(500);
+        await page.evaluate(() => scrollTo(0, 0));
+        await page.waitForTimeout(300);
+        const after = await measureLandmarks(page);
+        await page
+          .locator('[data-strip="gallery"]')
+          .scrollIntoViewIfNeeded()
+          .catch(() => {});
+        await page.screenshot({ path: join(evidenceDir, `${label}-after.png`) });
+
+        const allShifts = await page.evaluate(() => window.__410Shifts);
+        const rawShifts = allShifts.slice(beforeShiftCount).filter((s) => !s.hadRecentInput);
+        const imageShifts = rawShifts.filter(
+          (entry) =>
+            entry.sources.length === 0 ||
+            entry.sources.some(
+              (source) =>
+                source.node?.inGallery ||
+                source.node?.strip != null ||
+                (source.node?.ariaLabel ?? '').startsWith('Delay gallery') ||
+                (source.currentRect?.y ?? -1) >= galleryTopBefore - 1 ||
+                (source.previousRect?.y ?? -1) >= galleryTopBefore - 1
+            )
+        );
+        console.log(
+          `DELAYED ${label} heldRequests=${heldRequests.length} rawShifts=${rawShifts.length} imageShifts=${imageShifts.length} before=${JSON.stringify(before)} after=${JSON.stringify(after)}`
+        );
+
+        const named = (m) => [
+          ...m.landmarks.map((l) => ({ key: l.key, ...l })),
+          ...m.tiles.map((t) => ({ key: t.key, ...t })),
+        ];
+        const afterByKey = new Map(named(after).map((r) => [r.key, r]));
+        let maxDeltaPx = 0;
+        const offenders = [];
+        for (const b of named(before)) {
+          const a = afterByKey.get(b.key);
+          if (!a) continue;
+          const d = {
+            key: b.key,
+            dx: Math.abs(a.x - b.x),
+            dy: Math.abs(a.y - b.y),
+            dw: Math.abs(a.width - b.width),
+            dh: Math.abs(a.height - b.height),
+          };
+          const md = Math.max(d.dx, d.dy, d.dw, d.dh);
+          maxDeltaPx = Math.max(maxDeltaPx, md);
+          if (md > 1) offenders.push(d);
+        }
+
+        // Option A ratio pin: geometric (expected height from the actual
+        // button width) per tile, mapped by original index parsed from its
+        // own src, never from photo metadata. Portrait 4:5 ⇒ h = w·5/4;
+        // landscape 5:4 ⇒ h = w·4/5. Measured on the button slot itself.
+        const ratioDeltas = (tiles) =>
+          tiles
+            .map((tile) => {
+              const match = /gallery-delay-(\d+)\.svg/.exec(tile.src ?? '');
+              if (!match) return null;
+              const orig = Number(match[1]) - 1;
+              const expectedHeight = orig % 2 === 0 ? (tile.width * 5) / 4 : (tile.width * 4) / 5;
+              return {
+                orig,
+                ratio: orig % 2 === 0 ? '4:5' : '5:4',
+                width: tile.width,
+                height: tile.height,
+                expectedHeight,
+                deltaPx: Math.abs(tile.height - expectedHeight),
+              };
+            })
+            .filter(Boolean)
+            .sort((a, b) => a.orig - b.orig);
+        const beforeRatios = ratioDeltas(before.tiles);
+        const afterRatios = ratioDeltas(after.tiles);
+        console.log(
+          `RATIOS ${label} before=${JSON.stringify(beforeRatios)} after=${JSON.stringify(afterRatios)}`
+        );
+
+        check(
+          `home/gallery-populated@${label}`,
+          after.tiles.length >= 6,
+          `tiles=${after.tiles.length}`
+        );
+        check(
+          `home/delayed-requests-painted@${label}`,
+          heldRequests.length >= 6 && after.tiles.filter((t) => t.painted).length >= 6,
+          `heldRequests=${heldRequests.length} painted=${after.tiles.filter((t) => t.painted).length}`
+        );
+        check(
+          `home/slots-reserved@${label}`,
+          before.tiles.length === after.tiles.length &&
+            before.tiles.every((tile) => tile.height > 0),
+          JSON.stringify(before.tiles)
+        );
+        check(
+          `home/gallery-slot-ratios-before-decode@${label}`,
+          beforeRatios.length >= 6 && beforeRatios.every((r) => r.deltaPx <= 1),
+          JSON.stringify(beforeRatios)
+        );
+        check(
+          `home/gallery-slot-ratios-after-decode@${label}`,
+          afterRatios.length >= 6 && afterRatios.every((r) => r.deltaPx <= 1),
+          JSON.stringify(afterRatios)
+        );
+        check(
+          `home/hero-tiles-following-strip-footer-stable@${label}`,
+          maxDeltaPx <= 1,
+          `delta=${maxDeltaPx}px offenders=${JSON.stringify(offenders)} rawShifts=${rawShifts.length} before=${JSON.stringify(before)} after=${JSON.stringify(after)}`
+        );
+        check(
+          `home/no-image-shifts@${label}`,
+          imageShifts.length === 0,
+          JSON.stringify(imageShifts)
+        );
+
+        // Thumbnail → viewer mapping over the unfiltered sequence: the
+        // slide must be the clicked photo at its ORIGINAL index (counter
+        // n/6), uncropped (contain, fixture natural size), however the
+        // columns happen to order the thumbnails in the DOM. Escape must
+        // close the viewer and restore focus to that exact button.
+        const openThumbnail = async (orig, kind) => {
+          const title = `Delay gallery ${orig + 1}`;
+          const trigger = page.locator('[data-strip="gallery"]').getByLabel(title, { exact: true });
+          await trigger.scrollIntoViewIfNeeded();
+          const placement = await trigger.evaluate((btn) => {
+            const column = btn.parentElement;
+            const grid = column?.parentElement;
+            return {
+              columnIndex: grid ? [...grid.children].indexOf(column) : -1,
+              domOrder: [...document.querySelectorAll('[data-strip="gallery"] button')].indexOf(
+                btn
+              ),
+            };
+          });
+          await trigger.click();
+          await waitForCounter(page, `${orig + 1} / 6`);
+          await page.waitForFunction(
+            (expected) => {
+              const img = document.querySelector('.yarl__slide_current img.yarl__slide_image');
+              return Boolean(
+                img?.getAttribute('src')?.endsWith(expected) &&
+                  img.complete &&
+                  img.naturalWidth > 0 &&
+                  !img.classList.contains('yarl__slide_image_loading')
+              );
+            },
+            `gallery-delay-${orig + 1}.svg`,
+            { timeout: 10_000 }
+          );
+          const slide = await page.evaluate(() => {
+            const img = document.querySelector('.yarl__slide_current img.yarl__slide_image');
+            return {
+              src: img?.getAttribute('src') ?? null,
+              alt: img?.getAttribute('alt') ?? null,
+              objectFit: img ? getComputedStyle(img).objectFit : null,
+              naturalWidth: img?.naturalWidth ?? 0,
+              naturalHeight: img?.naturalHeight ?? 0,
+              counter:
+                document.querySelector('.yarl__portal .yarl__counter')?.textContent?.trim() ?? null,
+            };
+          });
+          const expectedNatural =
+            orig % 2 === 0 ? { width: 900, height: 1200 } : { width: 1200, height: 900 };
+          check(
+            `home/thumbnail-${kind}@${label}`,
+            slide.counter === `${orig + 1} / 6` &&
+              (slide.src ?? '').endsWith(`gallery-delay-${orig + 1}.svg`) &&
+              slide.alt === title &&
+              slide.objectFit === 'contain' &&
+              slide.naturalWidth === expectedNatural.width &&
+              slide.naturalHeight === expectedNatural.height &&
+              (kind !== 'second-column' || placement.columnIndex === 1) &&
+              (kind !== 'last-row' || placement.domOrder >= 0),
+            `clicked=${title} orig=${orig} placement=${JSON.stringify(placement)} slide=${JSON.stringify(slide)}`
+          );
+          await page.keyboard.press('Escape');
+          await page.waitForFunction(() => !document.querySelector('.yarl__portal'), null, {
+            timeout: 10_000,
+          });
+          const focused = await page.evaluate(
+            (expected) => ({
+              tag: document.activeElement?.tagName ?? null,
+              ariaLabel: document.activeElement?.getAttribute('aria-label') ?? null,
+              expected,
+              viewerClosed: !document.querySelector('.yarl__portal'),
+            }),
+            title
+          );
+          check(
+            `home/thumbnail-${kind}-focus@${label}`,
+            focused.tag === 'BUTTON' && focused.ariaLabel === title && focused.viewerClosed,
+            JSON.stringify(focused)
+          );
+        };
+        if (viewport.width > 768) await openThumbnail(1, 'second-column');
+        await openThumbnail(5, 'last-row');
+        await context.close();
+      }
+    }
+    viewerResponses = undefined;
+  }
+}
+
 async function runMotionCases(threeFrames, staticCases) {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -899,7 +1950,7 @@ async function runMotionCases(threeFrames, staticCases) {
 }
 
 try {
-  if (loading) fixtures.select(cases[0], 'long');
+  if (loading && !images) fixtures.select(cases[0], 'long');
   await new Promise((resolveListen) => stub.listen(stubPort, '127.0.0.1', resolveListen));
   tmp = await mkdtemp(join(tmpdir(), 'probe-home-reel-'));
   const envFile = join(tmp, 'fixture.env');
@@ -951,7 +2002,7 @@ try {
   while (Date.now() < deadline) {
     if (landing.exitCode !== null) break;
     try {
-      const res = await fetch(loading ? `${base}/share-your-story` : `${base}/`, {
+      const res = await fetch(loading && !images ? `${base}/share-your-story` : `${base}/`, {
         signal: AbortSignal.timeout(3000),
       });
       if (res.status < 500) {
@@ -966,6 +2017,9 @@ try {
   if (!up) {
     console.error(`landing dev server did not come up on ${base}\n${landingLog.slice(-3000)}`);
     process.exitCode = 1;
+  } else if (images) {
+    browser = await chromium.launch();
+    await runImageCases();
   } else if (loading) {
     browser = await chromium.launch();
     await runLoadingChecks({ browser, base, cases, fixtures });
@@ -1276,7 +2330,7 @@ try {
     await context.close();
   }
 } catch (err) {
-  if (loading) check('loading', false, err.message);
+  if (loading && !images) check('loading', false, err.message);
   console.error('probe error:', err);
   exitCode = 1;
 } finally {
@@ -1290,7 +2344,7 @@ console.log(
       checkout,
       port,
       stubPort,
-      ...(loading ? { loading: cases } : { cases: results.length }),
+      ...(loading && !images ? { loading: cases } : { cases: results.length }),
       failures: failures.map((f) => f.caseName),
       writeAttempts,
     },

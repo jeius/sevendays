@@ -13,6 +13,8 @@ import {
   resume,
   scaleFor,
 } from '../lib/home-reel-motion';
+import { imageForUrl } from '../lib/landing-image';
+import { LandingImage } from './landing-image';
 
 const usePlaybackEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
@@ -230,9 +232,10 @@ export function HomeReelPlayback({
           ref={framed ? measureBox : undefined}
           className={cn('absolute inset-0 overflow-hidden opacity-65', motionClass)}
         >
-          <img
+          <LandingImage
             ref={imgRef}
-            src={active.src}
+            priority
+            image={imageForUrl(active.src)}
             alt={active.alt}
             onLoad={framed ? onHeroLoad : undefined}
             onError={() => {
