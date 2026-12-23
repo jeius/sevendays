@@ -1,7 +1,7 @@
 # Graph Report - 410-landing-image  (2026-12-23)
 
 ## Corpus Check
-- 1132 files · ~1,943,784 words
+- 1132 files · ~1,943,938 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 72 file(s) not represented in the graph (top: .csv 53, (none) 9, .example 5)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `54b694b6`
+- Built from commit: `faff41e8`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -640,22 +640,22 @@
 4. `requireSession()` - 70 edges
 5. `StudioServicesScreen()` - 70 edges
 6. `BranchesScreen()` - 65 edges
-7. `AddonsScreen()` - 62 edges
-8. `UsersTab()` - 62 edges
+7. `UsersTab()` - 62 edges
+8. `AddonsScreen()` - 62 edges
 9. `testEnv()` - 61 edges
 10. `getSessionScopedApiClient()` - 61 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `Task 5: Verification sweep (the ticket's ACs, made runnable)` --references--> `CoverPanel()`  [INFERRED]
-  docs/plans/2026-09-15-97-m3-landing-chrome-atmosphere.md → apps/landing/src/components/cover-panel.tsx
-- `Scope fences` --references--> `CoverPanel()`  [INFERRED]
-  docs/plans/2026-11-21-340-image-viewer-cover-zoom.md → apps/landing/src/components/cover-panel.tsx
-- `Task 9: Post-merge, pick THIS ticket's merge to v1 (the loop's tail)` --references--> `ServiceImageCard()`  [INFERRED]
-  docs/plans/2026-09-20-101-m3-verification-closeout.md → apps/landing/src/components/home-cards.tsx
-- `Task 2: /services, neutral add-on copy + the closing call-or-visit strip` --references--> `ServiceCard()`  [INFERRED]
-  docs/plans/2026-09-15-98-landing-surfaces-both-variants.md → apps/landing/src/components/service-card.tsx
-- `Global Constraints` --references--> `SiteHeader()`  [INFERRED]
-  docs/plans/2026-09-14-96-m3-token-swap.md → apps/landing/src/components/site-header.tsx
+- `Task 3: Compose db + global setup + first live integration test (branches)` --references--> `Env`  [INFERRED]
+  docs/plans/2026-09-01-m1.4-real-routes-integration-tests.md → apps/api/src/env.ts
+- `Task 2: Define one framing value and a shared placement rule` --references--> `HomeReelSaveFrame`  [INFERRED]
+  docs/plans/2026-12-14-383-adjust-per-photo-framing.md → packages/types/src/home-reel.ts
+- `Task 1, The library install + the slide-mapping seam (TDD)` --references--> `PublicGalleryPhoto`  [INFERRED]
+  docs/plans/2026-11-21-339-image-viewer-spine.md → packages/types/src/gallery.ts
+- `Self-review checklist (do after writing, before handoff)` --references--> `MediaPresignRequest`  [INFERRED]
+  docs/plans/2026-11-13-246-site-logo-png.md → packages/types/src/media.ts
+- `Task 1: Add a dedicated Home Reel media purpose` --references--> `MediaPurpose`  [INFERRED]
+  docs/plans/2026-12-13-382-upload-a-reel-only-photo.md → packages/types/src/media.ts
 
 ## Import Cycles
 - None detected.
@@ -2951,15 +2951,15 @@ Nodes (6): project, qwik, solid, linter, domains, enabled
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Ledger` connect `Ledger` to `users-tab.tsx`, `admin/src/routeTree.gen.ts`, `api-client/src/routes/admin.ts`, `requireSession`, `types/src/index.ts`, `site-header.tsx`, `Plan: #248, Post-flight T8: branch Maps button (nullable coordinates, manual admin input, new-tab pin)`, `gallery-screen.tsx`, `confirmation-email.ts`, `unwrap`, `about.tsx`, `ref_tanstack_react_router`, `admin/src/lib/api.server.ts`, `posthog.ts`, `admin/src/lib/nav.ts`, `light-entity-state.ts`, `AppType`, `r2.ts`, `ServicePackageRead`, `Ledger`, `StudioServiceWithBranches`, `unwrap`, `admin.functions.ts`, `book.tsx`, `v1 picks runbook`, `redesign.spec.ts`, `landing/src/lib/api.functions.ts`, `package-editor.tsx`, `global-search.ts`, `services/media.ts`, `studio-services-screen.tsx`, `types/src/index.ts`?**
-  _High betweenness centrality (0.058) - this node is a cross-community bridge._
+  _High betweenness centrality (0.063) - this node is a cross-community bridge._
 - **Are the 2 inferred relationships involving `GalleryScreen()` (e.g. with `Task 7: The gallery screen, category rail + upload tray + sortable card grid + photo editor` and `Task 2: The screen wiring, drop zone, cancel, the leave guard (UI-bearing)`) actually correct?**
   _`GalleryScreen()` has 2 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `ADR-0023`, `ADR-0006`, `ADR-0016` to the rest of the system?**
   _250 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `Sevendays Service Catalog` be split into smaller, more focused modules?**
   _Cohesion score 0.14035087719298245 - nodes in this community are weakly interconnected._
-- **Why does `requiredEnv()` connect `redesign.spec.ts` to `Global Constraints`, `Global Constraints`, `Ledger`?**
-  _High betweenness centrality (0.021) - this node is a cross-community bridge._
+- **Why does `v1 picks: the per-PR discipline (main-only runbook)` connect `v1 picks runbook` to `Ledger`?**
+  _High betweenness centrality (0.027) - this node is a cross-community bridge._
 
 ### Low-confidence Hints
 _AMBIGUOUS edges — the extractor was unsure. Verify before acting on these._
