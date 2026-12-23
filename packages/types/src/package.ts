@@ -185,6 +185,63 @@ export const servicePackageWithInclusionsSchema = servicePackageSchema.extend({
 
 export type ServicePackageWithInclusions = z.infer<typeof servicePackageWithInclusionsSchema>;
 
+// Private persisted shape of one verified Rendition in images.renditions
+// (ADR-0030, #411): an R2 object key, not a public URL. Separate from the
+// wire shape below so storage details never leak into a response.
+export const storedRenditionSchema = z.object({
+  key: z.string().min(1),
+  format: z.literal('webp'),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+});
+
+export type StoredRendition = z.infer<typeof storedRenditionSchema>;
+
+const coverImageCandidateSchema = z.object({
+  src: z.url(),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+});
+
+// Wire shape for a converted cover (#411): structured responsive candidates
+// with absolute media URLs and the chosen default URL/dimensions duplicated
+// on src/width/height. 1-4 strictly increasing unique widths, and the default
+// must match one of the candidates.
+export const coverImageReadSchema = z
+  .object({
+    src: z.url(),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+    srcset: z.array(coverImageCandidateSchema).min(1).max(4),
+  })
+  .superRefine((value, ctx) => {
+    for (const [index, candidate] of value.srcset.entries()) {
+      const previous = value.srcset[index - 1];
+      if (previous && candidate.width <= previous.width) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['srcset', index, 'width'],
+          message: 'srcset widths must be strictly increasing and unique',
+        });
+      }
+    }
+    const matchesDefault = value.srcset.some(
+      (candidate) =>
+        candidate.src === value.src &&
+        candidate.width === value.width &&
+        candidate.height === value.height
+    );
+    if (!matchesDefault) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['src'],
+        message: 'src and its dimensions must match one srcset candidate',
+      });
+    }
+  });
+
+export type CoverImageRead = z.infer<typeof coverImageReadSchema>;
+
 // The canonical read shape (M5, ADR-0019): the wire never carries the raw R2
 // object key, every read resolves coverImageUrl against MEDIA_PUBLIC_BASE_URL
 // at read time (#136/#137's wiring, #138's swap). Admin reads (deactivated
@@ -192,6 +249,9 @@ export type ServicePackageWithInclusions = z.infer<typeof servicePackageWithIncl
 // content-level (#138), not shape-level.
 export const servicePackageReadSchema = servicePackageSchema.omit({ coverImageKey: true }).extend({
   coverImageUrl: z.url().nullable(),
+  // Optional for older responses; null when no complete responsive set is
+  // available (#411).
+  coverImage: coverImageReadSchema.nullable().optional(),
   inclusions: z.array(resolvedInclusionSchema),
   frames: z.array(resolvedFrameSchema),
 });

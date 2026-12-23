@@ -27,6 +27,7 @@ import { Route as ShellPackagesNewRouteImport } from './routes/_shell.packages.n
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 import { Route as ShellPackagesPackageIdEditRouteImport } from './routes/_shell.packages.$packageId.edit'
 import { Route as ApiAdminGalleryPhotosIdThumbRouteImport } from './routes/api/admin/gallery-photos/$id.thumb'
+import { Route as ApiAdminServicePackagesIdThumbRouteImport } from './routes/api/admin/service-packages/$id.thumb'
 
 const ShellRoute = ShellRouteImport.update({
   id: '/_shell',
@@ -119,6 +120,12 @@ const ApiAdminGalleryPhotosIdThumbRoute =
     path: '/api/admin/gallery-photos/$id/thumb',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiAdminServicePackagesIdThumbRoute =
+  ApiAdminServicePackagesIdThumbRouteImport.update({
+    id: '/api/admin/service-packages/$id/thumb',
+    path: '/api/admin/service-packages/$id/thumb',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof ShellIndexRoute
@@ -138,6 +145,7 @@ export interface FileRoutesByFullPath {
   '/packages/': typeof ShellPackagesIndexRoute
   '/packages/$packageId/edit': typeof ShellPackagesPackageIdEditRoute
   '/api/admin/gallery-photos/$id/thumb': typeof ApiAdminGalleryPhotosIdThumbRoute
+  '/api/admin/service-packages/$id/thumb': typeof ApiAdminServicePackagesIdThumbRoute
 }
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
@@ -156,6 +164,7 @@ export interface FileRoutesByTo {
   '/packages': typeof ShellPackagesIndexRoute
   '/packages/$packageId/edit': typeof ShellPackagesPackageIdEditRoute
   '/api/admin/gallery-photos/$id/thumb': typeof ApiAdminGalleryPhotosIdThumbRoute
+  '/api/admin/service-packages/$id/thumb': typeof ApiAdminServicePackagesIdThumbRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -177,6 +186,7 @@ export interface FileRoutesById {
   '/_shell/packages/': typeof ShellPackagesIndexRoute
   '/_shell/packages/$packageId/edit': typeof ShellPackagesPackageIdEditRoute
   '/api/admin/gallery-photos/$id/thumb': typeof ApiAdminGalleryPhotosIdThumbRoute
+  '/api/admin/service-packages/$id/thumb': typeof ApiAdminServicePackagesIdThumbRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -198,6 +208,7 @@ export interface FileRouteTypes {
     | '/packages/'
     | '/packages/$packageId/edit'
     | '/api/admin/gallery-photos/$id/thumb'
+    | '/api/admin/service-packages/$id/thumb'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/login'
@@ -216,6 +227,7 @@ export interface FileRouteTypes {
     | '/packages'
     | '/packages/$packageId/edit'
     | '/api/admin/gallery-photos/$id/thumb'
+    | '/api/admin/service-packages/$id/thumb'
   id:
     | '__root__'
     | '/_shell'
@@ -236,6 +248,7 @@ export interface FileRouteTypes {
     | '/_shell/packages/'
     | '/_shell/packages/$packageId/edit'
     | '/api/admin/gallery-photos/$id/thumb'
+    | '/api/admin/service-packages/$id/thumb'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -244,6 +257,7 @@ export interface RootRouteChildren {
   LoginResetRoute: typeof LoginResetRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiAdminGalleryPhotosIdThumbRoute: typeof ApiAdminGalleryPhotosIdThumbRoute
+  ApiAdminServicePackagesIdThumbRoute: typeof ApiAdminServicePackagesIdThumbRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -374,6 +388,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAdminGalleryPhotosIdThumbRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/admin/service-packages/$id/thumb': {
+      id: '/api/admin/service-packages/$id/thumb'
+      path: '/api/admin/service-packages/$id/thumb'
+      fullPath: '/api/admin/service-packages/$id/thumb'
+      preLoaderRoute: typeof ApiAdminServicePackagesIdThumbRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -427,6 +448,7 @@ const rootRouteChildren: RootRouteChildren = {
   LoginResetRoute: LoginResetRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiAdminGalleryPhotosIdThumbRoute: ApiAdminGalleryPhotosIdThumbRoute,
+  ApiAdminServicePackagesIdThumbRoute: ApiAdminServicePackagesIdThumbRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

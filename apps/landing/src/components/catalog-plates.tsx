@@ -9,6 +9,7 @@ import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { useState } from 'react';
 import { peso } from '../lib/format';
+import { packageCoverImage } from '../lib/package-cover';
 import { useTruncated } from '../lib/use-truncated';
 import { CoverPanel } from './cover-panel';
 import { Reveal } from './reveal';
@@ -119,6 +120,7 @@ function CatalogPlate({ pkg }: { pkg: ServicePackageRead }) {
           <CoverPanel
             name={pkg.name}
             coverImageUrl={pkg.coverImageUrl}
+            image={packageCoverImage(pkg, 'catalog')}
             className='absolute inset-0 size-full rounded-none object-cover transition-transform duration-700 group-hover:scale-[1.02] motion-reduce:transition-none motion-reduce:group-hover:scale-100'
           />
         }

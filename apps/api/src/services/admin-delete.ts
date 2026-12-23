@@ -9,6 +9,7 @@ import {
   frames,
   galleryCategories,
   galleryPhotos,
+  images,
   packageInclusionAttires,
   packageInclusions,
   printSizes,
@@ -17,12 +18,13 @@ import {
   studioServices,
   testimonials,
 } from '@sevendays/db';
-import { count, eq } from 'drizzle-orm';
+import { and, count, eq } from 'drizzle-orm';
 import type { Env } from '../env.js';
+import { createRequestLogger } from '../observability/logger.js';
 import type { PhotoEnv } from './admin-gallery.js';
-import type { SaveEnv } from './admin-packages.js';
 import type { AdminDetail } from './admin-shared.js';
 import { type AuditActor, writeAuditRow } from './audit.js';
+import { deleteCoverOwnedObjects, packageCoverOwnedKeys } from './package-cover.js';
 
 // The guarded-DELETE service (M7 #213, reversing M5's delete-nowhere per the
 // M7 spec § Guarded DELETE everywhere): ONE contract across the nine CMS
@@ -322,44 +324,72 @@ export async function deleteAdminStudioService(
 
 export async function deleteAdminPackage(
   db: Database,
-  env: SaveEnv,
+  env: Pick<Env, 'MEDIA_BUCKET'>,
   audit: AuditActor,
   id: string
 ): Promise<AdminDeleteResult> {
-  const [current] = await db
-    .select()
-    .from(servicePackages)
-    .where(eq(servicePackages.id, id))
-    .limit(1);
-  if (!current) return { ok: false, reason: 'not_found' };
-  const [apptCount] = await db
-    .select({ value: count() })
-    .from(appointments)
-    .where(eq(appointments.servicePackageId, id));
-  const blocking = apptCount?.value ?? 0;
-  if (blocking > 0) {
-    return blocked([
-      { path: ['appointments'], message: `referenced by ${blocking} appointment(s)` },
-    ]);
-  }
-  await db.transaction(async (tx) => {
-    // Inclusions before frames (inclusions hold the frame FK, the atomic
-    // save's own order); the inclusion-attire junctions ride the DB-level
-    // ON DELETE CASCADE on inclusion_id.
-    await tx.delete(packageInclusions).where(eq(packageInclusions.servicePackageId, id));
-    await tx.delete(frames).where(eq(frames.servicePackageId, id));
-    await tx.delete(servicePackages).where(eq(servicePackages.id, id));
-    await writeAuditRow(tx, audit, {
-      entity: 'service-package',
-      entityId: id,
-      action: 'delete',
-      summary: current.name,
-    });
-  });
-  // ADR-0019 §5 + the #137 precedent: the cover object goes only after the
-  // row's commit, a blocked or rolled-back delete never touches the bucket.
-  if (current.coverImageKey) {
-    await env.MEDIA_BUCKET.delete(current.coverImageKey);
-  }
+  const correlationId = crypto.randomUUID();
+  const outcome = await db.transaction(
+    async (
+      tx
+    ): Promise<
+      { ok: true; retiredKeys: string[] } | { ok: false; reason: 'not_found' } | AdminDeleteFailure
+    > => {
+      const [current] = await tx
+        .select()
+        .from(servicePackages)
+        .where(eq(servicePackages.id, id))
+        .for('update');
+      if (!current) return { ok: false, reason: 'not_found' };
+      const [apptCount] = await tx
+        .select({ value: count() })
+        .from(appointments)
+        .where(eq(appointments.servicePackageId, id));
+      const blocking = apptCount?.value ?? 0;
+      if (blocking > 0) {
+        return blocked([
+          { path: ['appointments'], message: `referenced by ${blocking} appointment(s)` },
+        ]);
+      }
+      let outgoingImage: typeof images.$inferSelect | null = null;
+      if (current.coverImageKey) {
+        const [outgoing] = await tx
+          .select()
+          .from(images)
+          .where(
+            and(eq(images.imageKey, current.coverImageKey), eq(images.purpose, 'package-cover'))
+          )
+          .for('update');
+        outgoingImage = outgoing ?? null;
+      }
+      const retiredKeys = packageCoverOwnedKeys(current.coverImageKey, outgoingImage);
+      // Inclusions before frames (inclusions hold the frame FK, the atomic
+      // save's own order); the inclusion-attire junctions ride the DB-level
+      // ON DELETE CASCADE on inclusion_id.
+      await tx.delete(packageInclusions).where(eq(packageInclusions.servicePackageId, id));
+      await tx.delete(frames).where(eq(frames.servicePackageId, id));
+      await tx.delete(servicePackages).where(eq(servicePackages.id, id));
+      if (outgoingImage) {
+        await tx.delete(images).where(eq(images.imageKey, outgoingImage.imageKey));
+      }
+      await writeAuditRow(tx, audit, {
+        entity: 'service-package',
+        entityId: id,
+        action: 'delete',
+        summary: current.name,
+      });
+      return { ok: true, retiredKeys };
+    }
+  );
+  if (!outcome.ok) return outcome;
+  // ADR-0019 §5 + the #137 precedent: the cover's owned objects go only after
+  // the row's commit, a blocked or rolled-back delete never touches the
+  // bucket. Cleanup faults are logged per key and never undo the commit.
+  await deleteCoverOwnedObjects(
+    env,
+    outcome.retiredKeys,
+    outcome.retiredKeys.length > 0 ? createRequestLogger(audit.requestId) : undefined,
+    correlationId
+  );
   return { ok: true };
 }

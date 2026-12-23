@@ -24,6 +24,8 @@ import {
   mockApiBrokenTestimonials,
   mockGalleryPageCapture,
   mockHomeReelCapture,
+  mockPackageThumbBytes,
+  mockPackageThumbCapture,
 } from './mock-api.js';
 
 const BASE = 'http://localhost:4949/';
@@ -623,4 +625,28 @@ it('homeReel wrappers reject malformed framing and unexpected framing keys', asy
   await expect(
     clientFor(mockApiBrokenHomeReelUnexpectedFraming).admin.homeReel.get()
   ).rejects.toBeInstanceOf(ZodError);
+});
+
+it('admin.servicePackages.thumbResponse returns the unwrapped binary response on the exact RPC path', async () => {
+  const client = clientFor(mockApi);
+  const id = '44444444-4444-4444-8444-444444444444';
+  mockPackageThumbCapture.lastMethod = null;
+  mockPackageThumbCapture.lastPath = null;
+  const response = await client.admin.servicePackages.thumbResponse({ param: { id } });
+  expect(mockPackageThumbCapture.lastMethod).toBe('GET');
+  expect(mockPackageThumbCapture.lastPath).toBe(`/api/v1/admin/service-packages/${id}/thumb`);
+  expect(response).toBeInstanceOf(Response);
+  expect(response.status).toBe(200);
+  expect(response.headers.get('content-type')).toBe('image/webp');
+  expect(new Uint8Array(await response.arrayBuffer())).toEqual(mockPackageThumbBytes);
+});
+
+it('admin.servicePackages.thumbResponse surfaces a non-2xx envelope as ApiClientError', async () => {
+  const client = clientFor(mockApi);
+  const err = await client.admin.servicePackages
+    .thumbResponse({ param: { id: 'f0000000-0000-4000-8000-000000000000' } })
+    .catch((e) => e);
+  expect(err).toBeInstanceOf(ApiClientError);
+  expect((err as ApiClientError).status).toBe(404);
+  expect((err as ApiClientError).details).toEqual({ error: 'Package not found.' });
 });

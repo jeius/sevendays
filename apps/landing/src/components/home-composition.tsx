@@ -15,6 +15,7 @@ import { selectFeaturedPackages } from '../lib/featured';
 import { peso } from '../lib/format';
 import { resolveHomeReel } from '../lib/home-reel';
 import { imageForUrl } from '../lib/landing-image';
+import { packageCoverImage } from '../lib/package-cover';
 import { serviceImage } from '../lib/service-image';
 import { GALLERY_ALT_FALLBACK, photoSlides } from '../lib/viewer';
 import { CoverPanel } from './cover-panel';
@@ -337,6 +338,7 @@ export function HomeComposition({
                         <CoverPanel
                           name={pkg.name}
                           coverImageUrl={pkg.coverImageUrl}
+                          image={packageCoverImage(pkg, 'home')}
                           className='size-full rounded-none transition-transform duration-700 ease-out group-hover:scale-[1.03] motion-reduce:transition-none'
                         />
                       </div>

@@ -73,6 +73,10 @@ export type UpdateServicePackageArgs = InferRequestType<UpdateAdminPackageEndpoi
 /** One admin package read's args: `{ param: { id } }`. */
 export type GetAdminPackageArgs = InferRequestType<GetAdminPackageEndpoint>;
 
+type GetServicePackageThumbEndpoint = AdminRpc['service-packages'][':id']['thumb']['$get'];
+/** The package table thumb GET args: `{ param: { id } }`. */
+export type GetServicePackageThumbArgs = InferRequestType<GetServicePackageThumbEndpoint>;
+
 // branches.
 type GetAdminBranchEndpoint = AdminRpc['branches'][':id']['$get'];
 type CreateAdminBranchEndpoint = AdminRpc['branches']['$post'];
@@ -220,6 +224,14 @@ export function adminServicePackages(raw: RpcClient) {
     async byId(args: GetAdminPackageArgs): Promise<ServicePackageRead> {
       const res = await raw.api.v1.admin['service-packages'][':id'].$get(args);
       return unwrap(res, servicePackageReadSchema);
+    },
+    /** GET /api/v1/admin/service-packages/:id/thumb, BINARY seam: a 2xx returns the raw Response untouched (never unwrapped); non-2xx throws the envelope error via unwrapError. */
+    async thumbResponse(args: GetServicePackageThumbArgs): Promise<Response> {
+      const res = await raw.api.v1.admin['service-packages'][':id'].thumb.$get(args);
+      if (!res.ok) {
+        await unwrapError(res);
+      }
+      return res;
     },
     /** POST /api/v1/admin/service-packages, the atomic save; 201 with the created read (slug server-generated). */
     async create(json: CreateServicePackageArgs): Promise<ServicePackageRead> {

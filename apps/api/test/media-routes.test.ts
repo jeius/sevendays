@@ -1,4 +1,4 @@
-import { galleryPhotos } from '@sevendays/db';
+import { galleryPhotos, images, servicePackages } from '@sevendays/db';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import app from '../src/index.js';
 import { resetErrorCapture, setErrorCapture } from '../src/observability/capture.js';
@@ -496,5 +496,226 @@ describe('GET /api/v1/admin/gallery-photos/:id/thumb', () => {
     expect(media).toHaveLength(1);
     expect(media[0]).toMatchObject({ op: 'thumbnail', reason: 'not_found' });
     expect(media[0]?.requestId).toBe(res.headers.get('x-request-id'));
+  });
+});
+
+describe('GET /api/v1/admin/service-packages/:id/thumb (#411)', () => {
+  function spyImages(marker = 'PACKAGE-THUMB-WEBP') {
+    const output = vi.fn(async (_options: unknown) => ({
+      response: () =>
+        new Response(marker, {
+          status: 200,
+          headers: { 'content-type': 'image/webp' },
+        }),
+    }));
+    const transform = vi.fn((_options: unknown) => ({ output }));
+    const input = vi.fn((_stream: unknown) => ({ transform }));
+    return {
+      binding: { input } as unknown as ImagesBinding,
+      input,
+      transform,
+      output,
+    };
+  }
+
+  function trackingBucket() {
+    const get = vi.fn(async (key: string) => ({
+      key,
+      size: 128,
+      httpMetadata: { contentType: 'image/webp' },
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1, 2, 3]));
+          controller.close();
+        },
+      }),
+    }));
+    return { bucket: { get } as unknown as R2Bucket, get };
+  }
+
+  function derivedImage(
+    handle: string,
+    renditions: {
+      key: string;
+      format: 'webp';
+      width: number;
+      height: number;
+    }[],
+    width: number,
+    height: number
+  ): typeof images.$inferInsert {
+    return {
+      imageKey: handle,
+      purpose: 'package-cover',
+      status: 'derived',
+      originalKey: handle,
+      width,
+      height,
+      renditions,
+    };
+  }
+
+  async function insertCoverPackage(input: {
+    name: string;
+    slug: string;
+    handle: string | null;
+    image?: typeof images.$inferInsert;
+  }) {
+    const [row] = await db
+      .insert(servicePackages)
+      .values({
+        name: input.name,
+        description: `${input.name} fixture.`,
+        priceCents: 1000,
+        slug: input.slug,
+        coverImageKey: input.handle,
+      })
+      .returning({ id: servicePackages.id });
+    if (!row) throw new Error('package insert returned no row');
+    if (input.image) {
+      await db.insert(images).values({ purpose: 'package-cover', ...input.image });
+    }
+    return row;
+  }
+
+  it('table thumb reads smallest WebP, not default or Original', async () => {
+    const { token } = await signUpSession(url, 'pkg-thumb-smallest@sevendays.test');
+
+    const handle2048 = 'covers/11111111-1111-4111-8111-111111111101.jpg';
+    const k800 = 'renditions/package-cover/11111111-1111-4111-8111-111111111102.webp';
+    const k1600 = 'renditions/package-cover/11111111-1111-4111-8111-111111111103.webp';
+    const k2048 = 'renditions/package-cover/11111111-1111-4111-8111-111111111104.webp';
+    const pkg2048 = await insertCoverPackage({
+      name: 'Thumb 2048 Package',
+      slug: 'thumb-2048-package',
+      handle: handle2048,
+      image: derivedImage(
+        handle2048,
+        [
+          { key: k800, format: 'webp', width: 800, height: 600 },
+          { key: k1600, format: 'webp', width: 1600, height: 1200 },
+          { key: k2048, format: 'webp', width: 2048, height: 1536 },
+        ],
+        2048,
+        1536
+      ),
+    });
+    const bucket2048 = trackingBucket();
+    const images2048 = spyImages('FIRST-WEBP');
+    const res2048 = await app.request(
+      `/api/v1/admin/service-packages/${pkg2048.id}/thumb`,
+      { headers: bearer(token) },
+      withCreds({ MEDIA_BUCKET: bucket2048.bucket, IMAGES: images2048.binding })
+    );
+    expect(res2048.status).toBe(200);
+    expect(res2048.headers.get('content-type')).toBe('image/webp');
+    expect(await res2048.text()).toBe('FIRST-WEBP');
+    expect(bucket2048.get.mock.calls.map(([key]) => key)).toEqual([k800]);
+    expect(images2048.transform).toHaveBeenCalledTimes(1);
+    expect(images2048.transform).toHaveBeenCalledWith({ width: 400 });
+    expect(images2048.output).toHaveBeenCalledTimes(1);
+    expect(images2048.output).toHaveBeenCalledWith({ format: 'image/webp' });
+
+    const handle300 = 'covers/11111111-1111-4111-8111-111111111111.jpg';
+    const k300 = 'renditions/package-cover/11111111-1111-4111-8111-111111111112.webp';
+    const pkg300 = await insertCoverPackage({
+      name: 'Thumb 300 Package',
+      slug: 'thumb-300-package',
+      handle: handle300,
+      image: derivedImage(
+        handle300,
+        [{ key: k300, format: 'webp', width: 300, height: 200 }],
+        300,
+        200
+      ),
+    });
+    const bucket300 = trackingBucket();
+    const images300 = spyImages('SECOND-WEBP');
+    const res300 = await app.request(
+      `/api/v1/admin/service-packages/${pkg300.id}/thumb`,
+      { headers: bearer(token) },
+      withCreds({ MEDIA_BUCKET: bucket300.bucket, IMAGES: images300.binding })
+    );
+    expect(res300.status).toBe(200);
+    expect(await res300.text()).toBe('SECOND-WEBP');
+    expect(bucket300.get.mock.calls.map(([key]) => key)).toEqual([k300]);
+    expect(images300.transform).toHaveBeenCalledWith({ width: 300 });
+    expect(images300.output).toHaveBeenCalledWith({ format: 'image/webp' });
+  });
+
+  it('gates anonymous malformed IDs at 401 before validation and answers 400 for signed-in malformed IDs', async () => {
+    const anonymous = await app.request(
+      '/api/v1/admin/service-packages/not-a-uuid/thumb',
+      undefined,
+      testEnv(url)
+    );
+    expect(anonymous.status).toBe(401);
+    expect(await anonymous.json()).toEqual({ error: 'Authentication required.' });
+
+    const { token } = await signUpSession(url, 'pkg-thumb-param@sevendays.test');
+    const malformed = await app.request(
+      '/api/v1/admin/service-packages/not-a-uuid/thumb',
+      { headers: bearer(token) },
+      withCreds()
+    );
+    expect(malformed.status).toBe(400);
+    expect(await malformed.json()).toMatchObject({
+      error: 'Invalid request payload.',
+      details: [{ path: ['id'] }],
+    });
+  });
+
+  it('answers 404 for a missing package, a missing committed set and a missing object', async () => {
+    const { token } = await signUpSession(url, 'pkg-thumb-missing@sevendays.test');
+
+    const missingPackage = await app.request(
+      '/api/v1/admin/service-packages/ffffffff-ffff-4fff-8fff-ffffffffffff/thumb',
+      { headers: bearer(token) },
+      withCreds({
+        MEDIA_BUCKET: trackingBucket().bucket,
+        IMAGES: spyImages().binding,
+      })
+    );
+    expect(missingPackage.status).toBe(404);
+    expect(await missingPackage.json()).toEqual({ error: 'Package not found.' });
+
+    const legacy = await insertCoverPackage({
+      name: 'Thumb Legacy Package',
+      slug: 'thumb-legacy-package',
+      handle: 'covers/legacy-thumb.jpg',
+    });
+    const legacyBucket = trackingBucket();
+    const legacyImages = spyImages();
+    const missingSet = await app.request(
+      `/api/v1/admin/service-packages/${legacy.id}/thumb`,
+      { headers: bearer(token) },
+      withCreds({ MEDIA_BUCKET: legacyBucket.bucket, IMAGES: legacyImages.binding })
+    );
+    expect(missingSet.status).toBe(404);
+    expect(legacyBucket.get).not.toHaveBeenCalled();
+    expect(legacyImages.input).not.toHaveBeenCalled();
+
+    const handle = 'covers/thumb-vanished.jpg';
+    const key = 'renditions/package-cover/thumb-vanished.webp';
+    const vanishedPkg = await insertCoverPackage({
+      name: 'Thumb Vanished Package',
+      slug: 'thumb-vanished-package',
+      handle,
+      image: derivedImage(handle, [{ key, format: 'webp', width: 300, height: 200 }], 300, 200),
+    });
+    const missingObjectGet = vi.fn(async () => null);
+    const vanishedImages = spyImages();
+    const missingObject = await app.request(
+      `/api/v1/admin/service-packages/${vanishedPkg.id}/thumb`,
+      { headers: bearer(token) },
+      withCreds({
+        MEDIA_BUCKET: { get: missingObjectGet } as unknown as R2Bucket,
+        IMAGES: vanishedImages.binding,
+      })
+    );
+    expect(missingObject.status).toBe(404);
+    expect(missingObjectGet).toHaveBeenCalledTimes(1);
+    expect(missingObjectGet).toHaveBeenCalledWith(key);
+    expect(vanishedImages.input).not.toHaveBeenCalled();
   });
 });
