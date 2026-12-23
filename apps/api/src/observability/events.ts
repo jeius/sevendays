@@ -17,7 +17,7 @@ import type { RequestLogger, RootEnv } from './logger.js';
 
 export type AdminMutationEntity = AuditEntity; // #185 canonicalized the list in packages/types, the ephemeral events and the durable rows share one vocabulary.
 
-export type MediaFailureOp = 'presign' | 'commit' | 'thumbnail' | 'retire';
+export type MediaFailureOp = 'presign' | 'commit' | 'thumbnail' | 'retire' | 'publish';
 
 export type EmailPhase = 'attempt' | 'sent' | 'failed';
 
@@ -73,10 +73,15 @@ export function logAdminMutation(
  */
 export function logMediaFailure(
   log: RequestLogger,
-  fields: { op: MediaFailureOp; reason: string }
+  fields: { op: MediaFailureOp; reason: string; correlationId?: string }
 ): void {
   log
-    .withMetadata({ evt: 'media_failure', op: fields.op, reason: fields.reason })
+    .withMetadata({
+      evt: 'media_failure',
+      op: fields.op,
+      reason: fields.reason,
+      ...(fields.correlationId !== undefined ? { correlationId: fields.correlationId } : {}),
+    })
     .warn('media failure');
 }
 

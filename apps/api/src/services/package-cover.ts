@@ -1,11 +1,15 @@
-import type { images } from '@sevendays/db';
+import { type Database, images } from '@sevendays/db';
 import type { CoverImageRead, ServicePackageRead, StoredRendition } from '@sevendays/types';
 import { coverImageReadSchema, storedRenditionSchema } from '@sevendays/types';
+import { and, eq } from 'drizzle-orm';
 import type { Env } from '../env.js';
+import { logMediaFailure } from '../observability/events.js';
+import type { RequestLogger } from '../observability/logger.js';
 import { resolveMediaUrl } from './media.js';
 import { coverWidths } from './package-cover-renditions.js';
 
 type MediaEnv = Pick<Env, 'MEDIA_PUBLIC_BASE_URL'>;
+type CoverMediaEnv = Pick<Env, 'MEDIA_BUCKET'>;
 type ImageRow = typeof images.$inferSelect;
 type CoverProjection = Pick<ServicePackageRead, 'coverImageUrl' | 'coverImage'>;
 type Candidate = CoverImageRead['srcset'][number];
@@ -137,4 +141,111 @@ export function packageCoverRead(
   if (!cover.success) return malformedFallback();
 
   return { coverImageUrl: cover.data.src, coverImage: cover.data };
+}
+
+function recordedRenditionKey(value: unknown): string | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const key = (value as { key?: unknown }).key;
+  return typeof key === 'string' && key.length > 0 ? key : null;
+}
+
+/**
+ * The distinct object keys owned by an outgoing cover (#411):
+ * - With an Image row: its retained JPEG (`originalKey`, if not pruned) plus
+ *   every recorded Rendition key. The Image handle (`imageKey`) is never
+ *   treated as a readable address; it is deleted only when it is also the
+ *   retained JPEG (`originalKey`), and deduplication prevents double deletes.
+ * - Legacy cover (no Image row): its one existing `coverImageKey`.
+ * - Null cover: nothing.
+ */
+export function packageCoverOwnedKeys(coverKey: string | null, image: ImageRow | null): string[] {
+  if (image && image.purpose === 'package-cover') {
+    const keys = new Set<string>();
+    if (image.originalKey) keys.add(image.originalKey);
+    if (Array.isArray(image.renditions)) {
+      for (const item of image.renditions) {
+        const key = recordedRenditionKey(item);
+        if (key) keys.add(key);
+      }
+    }
+    return [...keys];
+  }
+  return coverKey ? [coverKey] : [];
+}
+
+/**
+ * Post-commit (or confirmed-rollback) retirement: delete each distinct key
+ * once. Failures are caught per key so a committed Save is never reported as
+ * failed and one bad delete does not stop the rest; the recoverable fault is
+ * logged without keys or error text. Already-absent R2 deletes are safe.
+ */
+export async function deleteCoverOwnedObjects(
+  env: CoverMediaEnv,
+  keys: readonly string[],
+  log?: RequestLogger,
+  correlationId?: string
+): Promise<void> {
+  for (const key of new Set(keys)) {
+    try {
+      await env.MEDIA_BUCKET.delete(key);
+    } catch {
+      if (log) {
+        logMediaFailure(log, {
+          op: 'retire',
+          reason: 'delete_failed',
+          ...(correlationId !== undefined ? { correlationId } : {}),
+        });
+      }
+    }
+  }
+}
+
+/**
+ * Prune a newly derived cover's Original JPEG after its Save committed. The
+ * pointer clear runs only when the delete succeeded and only against that
+ * same derived Image row, so a failed delete never clears the pointer and a
+ * raced replacement cannot have its row mutated. Faults are logged
+ * recoverably and never fail the committed Save.
+ */
+export async function pruneDerivedCoverOriginal(
+  db: Database,
+  env: CoverMediaEnv,
+  handle: string,
+  originalKey: string,
+  log?: RequestLogger,
+  correlationId?: string
+): Promise<void> {
+  try {
+    await env.MEDIA_BUCKET.delete(originalKey);
+  } catch {
+    if (log) {
+      logMediaFailure(log, {
+        op: 'retire',
+        reason: 'delete_failed',
+        ...(correlationId !== undefined ? { correlationId } : {}),
+      });
+    }
+    return;
+  }
+  try {
+    await db
+      .update(images)
+      .set({ originalKey: null })
+      .where(
+        and(
+          eq(images.imageKey, handle),
+          eq(images.purpose, 'package-cover'),
+          eq(images.status, 'derived'),
+          eq(images.originalKey, originalKey)
+        )
+      );
+  } catch {
+    if (log) {
+      logMediaFailure(log, {
+        op: 'retire',
+        reason: 'clear_failed',
+        ...(correlationId !== undefined ? { correlationId } : {}),
+      });
+    }
+  }
 }

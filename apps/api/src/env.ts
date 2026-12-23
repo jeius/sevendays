@@ -49,6 +49,11 @@ export const envSchema = z.object({
   RATE_LIMITER: z.custom<RateLimit>((v) => v !== null && typeof v === 'object'),
   CLOUDFLARE_ACCOUNT_ID: z.string().min(1),
   MEDIA_PUBLIC_BASE_URL: z.url(),
+  // #411: default-off switch for Service Package cover Renditions. Only the
+  // exact string 'on' enables derivation; absent, empty and unknown values
+  // stay off. A separately reviewed per-Worker secret binding may set it
+  // later; never a checked-in var, dashboard plain var or request input.
+  COVER_RENDITIONS_ENABLED: z.string().optional(),
   R2_S3_ACCESS_KEY_ID: z.string().min(1).optional(),
   R2_S3_SECRET_ACCESS_KEY: z.string().min(1).optional(),
   SENTRY_DSN: z.string().min(1).optional(),
