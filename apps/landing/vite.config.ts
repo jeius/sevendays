@@ -8,6 +8,11 @@ import { landingEntryBudget } from './entry-budget';
 
 const config = defineConfig({
   resolve: { tsconfigPaths: true },
+  environments: {
+    // The viewer probe maps source IDs to emitted client paths from this
+    // client manifest; it must not guess identities from filenames or markers.
+    client: { build: { manifest: true } },
+  },
   plugins: [
     devtools(),
     cloudflare({ viteEnvironment: { name: 'ssr' } }),

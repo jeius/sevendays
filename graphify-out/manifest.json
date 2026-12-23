@@ -318,9 +318,9 @@
     "semantic_hash": "4dc291441d5d099fab16c9a82306f4d1"
   },
   "apps/landing/vite.config.ts": {
-    "mtime": 1798018905.2117999,
-    "seen": 1798020896.1296513,
-    "ast_hash": "60199b510d5dbfa9383e36a8a72bf66c",
+    "mtime": 1798023310.4385703,
+    "seen": 1798023777.801751,
+    "ast_hash": "14a7a281bf8f095d79101d33ddd0f446",
     "semantic_hash": ""
   },
   "biome.json": {
@@ -4973,9 +4973,9 @@
     "semantic_hash": ""
   },
   "apps/landing/src/components/mosaic-photo-grid.tsx": {
-    "mtime": 1798020002.943752,
-    "seen": 1798020896.1295485,
-    "ast_hash": "296f1d221e24d48a1eea79b2cd297cb3",
+    "mtime": 1798023553.6027904,
+    "seen": 1798023777.7959747,
+    "ast_hash": "dc01c12ba54afe90f958c7b43f87978a",
     "semantic_hash": ""
   },
   "apps/landing/src/components/not-found.tsx": {
@@ -5003,9 +5003,9 @@
     "semantic_hash": ""
   },
   "apps/landing/src/components/package-detail.tsx": {
-    "mtime": 1798020002.943752,
-    "seen": 1798020896.1295512,
-    "ast_hash": "abf20067aaee821c0e35ddf828fb2b9f",
+    "mtime": 1798023406.1262083,
+    "seen": 1798023777.7960715,
+    "ast_hash": "e2a26b5ac50f92e927573bdb078c5acb",
     "semantic_hash": ""
   },
   "apps/landing/src/lib/page-head.test.ts": {
@@ -5769,9 +5769,9 @@
     "semantic_hash": ""
   },
   "apps/landing/src/components/photo-viewer.tsx": {
-    "mtime": 1798020208.7586105,
-    "seen": 1798020896.1295526,
-    "ast_hash": "04dda9fa09d239f46be3a855d3689cd9",
+    "mtime": 1798023399.2226086,
+    "seen": 1798023777.7960787,
+    "ast_hash": "cda8a6fc989c32f3abb0d8be0d2f891c",
     "semantic_hash": ""
   },
   "apps/landing/src/lib/viewer.test.ts": {
@@ -5828,9 +5828,9 @@
     "semantic_hash": ""
   },
   "apps/landing/src/components/home-composition.tsx": {
-    "mtime": 1798020002.939352,
-    "seen": 1798020896.1295383,
-    "ast_hash": "6a1e6e32374fd4acdc624c4456504daa",
+    "mtime": 1798023406.1262083,
+    "seen": 1798023777.795576,
+    "ast_hash": "a699c41b1a91eed4ec0cae20a566367f",
     "semantic_hash": ""
   },
   "apps/landing/src/lib/home-reel.test.ts": {
@@ -7064,9 +7064,9 @@
     "semantic_hash": ""
   },
   "apps/landing/entry-budget.ts": {
-    "mtime": 1798022341.7923167,
-    "seen": 1798022420.2633955,
-    "ast_hash": "9768fef33492d3778c84941ade851c72",
+    "mtime": 1798023553.6247904,
+    "seen": 1798023777.7940187,
+    "ast_hash": "f37db11ff49067561e097b8c146026da",
     "semantic_hash": ""
   },
   "apps/landing/src/components/PhotoViewerContent.tsx": {
@@ -7076,21 +7076,21 @@
     "semantic_hash": ""
   },
   "apps/landing/src/lib/entry-budget.test.ts": {
-    "mtime": 1798022263.5365767,
-    "seen": 1798022420.267586,
-    "ast_hash": "0dbbeb7b16ad324b32f2b59d4d42ce48",
+    "mtime": 1798023432.7490036,
+    "seen": 1798023777.7981966,
+    "ast_hash": "960972e8c86198d55c2b5a143795967d",
     "semantic_hash": ""
   },
   "apps/landing/src/lib/viewer-load.test.ts": {
-    "mtime": 1798021658.5017421,
-    "seen": 1798021777.236941,
-    "ast_hash": "c74254105c8d92b3a5fe768fc7b09691",
+    "mtime": 1798023390.875809,
+    "seen": 1798023777.800456,
+    "ast_hash": "b52fef55dc5a066926e194b5b9c1a2ad",
     "semantic_hash": ""
   },
   "apps/landing/src/lib/viewer-load.ts": {
-    "mtime": 1798021653.4505422,
-    "seen": 1798021777.2369473,
-    "ast_hash": "45108366fe817b06f941e12b8e34a512",
+    "mtime": 1798023390.875809,
+    "seen": 1798023777.8004613,
+    "ast_hash": "d44fba5bdf4bde24ae3bc0bddd3d9bbf",
     "semantic_hash": ""
   },
   "apps/landing/src/lib/viewer-styles-url.ts": {
@@ -7100,21 +7100,21 @@
     "semantic_hash": ""
   },
   "scripts/landing-entry.test.mjs": {
-    "mtime": 1798017580.0981143,
-    "seen": 1798020896.1299055,
-    "ast_hash": "3a72019a575b6c3220eaf0158c13fe3d",
+    "mtime": 1798023553.6335905,
+    "seen": 1798023777.815338,
+    "ast_hash": "f13548030157be329f7cc300b8396690",
     "semantic_hash": ""
   },
   "scripts/probe-landing-entry.mjs": {
-    "mtime": 1798021658.6425421,
-    "seen": 1798021777.2536707,
-    "ast_hash": "6ad83d11a5716f6ef82d7859846fe6ce",
+    "mtime": 1798023640.180154,
+    "seen": 1798023777.8155425,
+    "ast_hash": "da8c88604022281cc67bce1b5a063c55",
     "semantic_hash": ""
   },
   "docs/plans/2026-12-23-415-landing-entry-bundle.md": {
-    "mtime": 1798020871.8518288,
-    "seen": 1798020896.1304731,
-    "ast_hash": "d63d5c3a9b755f3e1a21ad65b92c69c0",
+    "mtime": 1798022435.3189878,
+    "seen": 1798023777.8429775,
+    "ast_hash": "ae221c07c0d132ca54436006924e6be3",
     "semantic_hash": ""
   },
   "pnpm-lock.yaml": {

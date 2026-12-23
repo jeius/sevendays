@@ -360,8 +360,30 @@ function collectStubImagePaths(value, stubOrigin, found = new Set()) {
   return found;
 }
 
-function createFixture(stubOrigin) {
+function createFixture(stubOrigin, fixtureOptions = {}) {
   const responses = loadingResponses('home', 'long', EMPTY_SITE_SETTINGS, fixtureFrame(stubOrigin));
+  let loadingResponsesLabel = 'home/long/EMPTY_SITE_SETTINGS/probe-frame';
+  if (fixtureOptions.aboutCategories) {
+    const gallery = responses.get('/api/v1/gallery');
+    const body = gallery?.body;
+    if (
+      !body ||
+      !Array.isArray(body.categories) ||
+      body.categories.length !== 1 ||
+      !Array.isArray(body.photos)
+    ) {
+      throw new Error('viewer fixture requires the single-category home gallery payload');
+    }
+    const frame = fixtureFrame(stubOrigin);
+    const family = { id: frame(100).id, name: 'Family' };
+    const photos = body.photos.map((photo, index) =>
+      index >= 3 ? { ...photo, categoryId: family.id } : photo
+    );
+    responses.set('/api/v1/gallery', {
+      body: { ...body, categories: [...body.categories, family], photos },
+    });
+    loadingResponsesLabel += '+about-categories';
+  }
   const apiPaths = [...responses.keys()].sort();
   const imagePaths = [...collectStubImagePaths([...responses.values()], stubOrigin)].sort();
   if (apiPaths.length === 0) throw new Error('fixture has no API responses');
@@ -424,7 +446,7 @@ function createFixture(stubOrigin) {
   };
 
   const identity = {
-    loadingResponses: 'home/long/EMPTY_SITE_SETTINGS/probe-frame',
+    loadingResponses: loadingResponsesLabel,
     marker: FIXTURE_MARKER,
     responsePayloadSha256: sha256Hex(
       JSON.stringify([...responses.entries()].sort(([left], [right]) => left.localeCompare(right)))
@@ -1726,7 +1748,7 @@ function createEmptyViewerReport(options) {
       accounting:
         'same-origin JS/CSS decoded response body bytes, deduplicated by requestId; deferred set observed after intent',
       faults:
-        'production output only: emitted viewer JS/CSS identified by content marker and source-name correlation',
+        'production output only: emitted viewer JS/CSS mapped from client build manifest source IDs',
     },
     revision: null,
     buildProfile: null,
@@ -1833,79 +1855,126 @@ function sumEntryRows(rows) {
   return { jsBytes, cssBytes };
 }
 
-const VIEWER_JS_SOURCES = [
-  {
-    prefix: 'PhotoViewerContent-',
-    moduleHint: 'src/components/PhotoViewerContent.tsx',
-    requiredMarker: 'yarl__',
-  },
-  {
-    prefix: 'viewer-styles-url-',
-    moduleHint: 'src/lib/viewer-styles-url.ts',
-    requiredMarker: null,
-  },
-];
+const VIEWER_SOURCE_IDS = {
+  content: 'src/components/PhotoViewerContent.tsx',
+  stylesUrl: 'src/lib/viewer-styles-url.ts',
+  css: 'src/photo-viewer.css',
+};
+
+function manifestSourceMatches(value, sourceId) {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  const normalized = value.replace(/\\/g, '/');
+  return normalized === sourceId || normalized.endsWith(`/${sourceId}`);
+}
+
+export function resolveViewerAssetsFromManifest(manifest) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    throw new Error('client build manifest is missing or not an object');
+  }
+  const resolveSource = (label, sourceId) => {
+    const matches = Object.entries(manifest).filter(([key, entry]) => {
+      if (!entry || typeof entry !== 'object') return false;
+      return manifestSourceMatches(key, sourceId) || manifestSourceMatches(entry.src, sourceId);
+    });
+    if (matches.length === 0) {
+      throw new Error(`client build manifest is missing ${label} source ${sourceId}`);
+    }
+    if (matches.length > 1) {
+      throw new Error(
+        `client build manifest is ambiguous for ${label} source ${sourceId}: ${matches
+          .map(([key]) => key)
+          .join(', ')}`
+      );
+    }
+    const [key, entry] = matches[0];
+    if (typeof entry.file !== 'string' || entry.file.length === 0) {
+      throw new Error(`client build manifest entry ${key} for ${sourceId} has no emitted file`);
+    }
+    return { key, entry };
+  };
+  const content = resolveSource('viewer content', VIEWER_SOURCE_IDS.content);
+  const stylesUrl = resolveSource('viewer styles URL', VIEWER_SOURCE_IDS.stylesUrl);
+  const css = resolveSource('viewer stylesheet', VIEWER_SOURCE_IDS.css);
+  const assets = Array.isArray(stylesUrl.entry.assets)
+    ? stylesUrl.entry.assets.filter((file) => typeof file === 'string')
+    : [];
+  const cssAssets = assets.filter((file) => file.toLowerCase().endsWith('.css'));
+  if (cssAssets.length !== 1 || cssAssets[0] !== css.entry.file) {
+    throw new Error(
+      `client build manifest styles URL entry ${stylesUrl.key} does not link unambiguously to ${css.entry.file}: ${JSON.stringify(assets)}`
+    );
+  }
+  const files = [content.entry.file, stylesUrl.entry.file, css.entry.file];
+  if (new Set(files).size !== files.length) {
+    throw new Error(
+      `client build manifest maps viewer sources to colliding files: ${files.join(', ')}`
+    );
+  }
+  return {
+    content: content.entry.file,
+    stylesUrl: stylesUrl.entry.file,
+    css: css.entry.file,
+  };
+}
+
+async function emittedClientFileRow(clientDir, sourceId, file) {
+  const normalizedFile = file.replace(/\\/g, '/');
+  const fullPath = resolve(clientDir, normalizedFile);
+  const relativePath = relative(clientDir, fullPath).replace(/\\/g, '/');
+  if (
+    relativePath.length === 0 ||
+    relativePath.startsWith('..') ||
+    relativePath.startsWith('/') ||
+    /^[A-Za-z]:\//.test(relativePath)
+  ) {
+    throw new Error(`client build manifest emitted path escapes dist/client: ${file}`);
+  }
+  let info;
+  try {
+    info = await stat(fullPath);
+  } catch (error) {
+    throw new Error(
+      `client build manifest emitted file is missing for ${sourceId}: ${file} (${errorMessage(error)})`
+    );
+  }
+  if (!info.isFile() || info.size <= 0) {
+    throw new Error(`client build manifest emitted file is invalid for ${sourceId}: ${file}`);
+  }
+  return {
+    sourceId,
+    file: normalizedFile,
+    urlPath: `/${normalizedFile}`,
+    bytes: info.size,
+  };
+}
 
 async function collectViewerAssets(checkout) {
-  const assetsDir = join(checkout, 'apps/landing/dist/client/assets');
-  const entries = await readdir(assetsDir, { withFileTypes: true });
-  const js = [];
-  const css = [];
-  for (const entry of entries) {
-    if (!entry.isFile()) continue;
-    const isJs = entry.name.endsWith('.js');
-    const isCss = entry.name.endsWith('.css');
-    if (!isJs && !isCss) continue;
-    const content = await readFile(join(assetsDir, entry.name), 'utf8');
-    const hasMarker = content.includes('yarl__');
-    const source = isJs
-      ? VIEWER_JS_SOURCES.find((candidate) => entry.name.startsWith(candidate.prefix))
-      : undefined;
-    if (isJs) {
-      const include =
-        source === undefined
-          ? hasMarker
-          : source.requiredMarker === null || content.includes(source.requiredMarker);
-      if (!include) continue;
-    } else if (!hasMarker) {
-      continue;
-    }
-    const row = {
-      file: entry.name,
-      urlPath: `/assets/${entry.name}`,
-      bytes: Buffer.byteLength(content),
-      marker: hasMarker ? 'yarl__' : null,
-      moduleHint: isJs
-        ? (source?.moduleHint ?? null)
-        : entry.name.startsWith('photo-viewer-')
-          ? 'src/photo-viewer.css'
-          : null,
-    };
-    (isJs ? js : css).push(row);
-  }
-  let manifestModuleIds = [];
+  const clientDir = join(checkout, 'apps/landing/dist/client');
+  const metadataPath = 'apps/landing/dist/client/.vite/manifest.json';
+  let manifest;
   try {
-    const manifest = await readJsonFile(
-      join(checkout, 'apps/landing/dist/server/.vite/manifest.json')
+    manifest = await readJsonFile(join(checkout, metadataPath));
+  } catch (error) {
+    throw new Error(
+      `client build manifest is unreadable at ${metadataPath}: ${errorMessage(error)}`
     );
-    manifestModuleIds = Object.keys(manifest).filter((key) =>
-      /photo-viewer|PhotoViewerContent|viewer-styles-url/i.test(key)
-    );
-  } catch {
-    manifestModuleIds = [];
   }
-  const jsHints = new Set(js.map((row) => row.moduleHint));
+  const resolvedAssets = resolveViewerAssetsFromManifest(manifest);
+  const js = [
+    await emittedClientFileRow(clientDir, VIEWER_SOURCE_IDS.content, resolvedAssets.content),
+    await emittedClientFileRow(clientDir, VIEWER_SOURCE_IDS.stylesUrl, resolvedAssets.stylesUrl),
+  ];
+  const css = [await emittedClientFileRow(clientDir, VIEWER_SOURCE_IDS.css, resolvedAssets.css)];
   return {
     js,
     css,
-    manifestModuleIds,
-    correlated:
-      js.length >= 2 &&
-      css.length > 0 &&
-      js.every((row) => row.moduleHint !== null) &&
-      jsHints.has('src/components/PhotoViewerContent.tsx') &&
-      jsHints.has('src/lib/viewer-styles-url.ts') &&
-      css.every((row) => row.moduleHint === 'src/photo-viewer.css'),
+    metadataPath,
+    manifestSources: {
+      [VIEWER_SOURCE_IDS.content]: resolvedAssets.content,
+      [VIEWER_SOURCE_IDS.stylesUrl]: resolvedAssets.stylesUrl,
+      [VIEWER_SOURCE_IDS.css]: resolvedAssets.css,
+    },
+    correlated: js.length === 2 && css.length === 1,
   };
 }
 
@@ -2077,22 +2146,45 @@ async function installViewerRoute(page, info, handler) {
   });
 }
 
-async function gotoHomeForViewer(page, origin, info) {
-  await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+async function gotoForViewer(page, origin, info, path, readySelector) {
+  const response = await page.goto(`${origin}${path}`, {
+    waitUntil: 'domcontentloaded',
+    timeout: 60_000,
+  });
+  if (!response) throw new Error(`missing navigation response for ${path}`);
+  const status = response.status();
+  // Capture the original HTTP response before waiting for hydration; the
+  // live DOM (page.content()) is not the SSR response.
+  const html = await response.text();
   await page.waitForLoadState('networkidle', { timeout: 60_000 });
   await page.waitForFunction(
-    () => {
-      const img = document.querySelector('[data-home-composition="darkroom-atelier"] section img');
+    (selector) => {
+      const img = document.querySelector(selector);
       const hasFiber = img && Object.keys(img).some((key) => key.startsWith('__reactFiber$'));
       const router = window.__TSR_ROUTER__;
       return Boolean(hasFiber && router && router.state?.status === 'idle');
     },
-    null,
+    readySelector,
     { timeout: 15_000 }
   );
   // Count navigations after the initial document settles as 1 (non-reload);
   // a visitor-initiated reload makes it 2.
   info.navCount = 1;
+  return { status, html };
+}
+
+async function gotoHomeForViewer(page, origin, info) {
+  return gotoForViewer(
+    page,
+    origin,
+    info,
+    '/',
+    '[data-home-composition="darkroom-atelier"] section img'
+  );
+}
+
+async function gotoAboutForViewer(page, origin, info) {
+  return gotoForViewer(page, origin, info, '/about', '[data-portfolio-grid] img');
 }
 
 function viewerTrigger(page) {
@@ -2261,13 +2353,30 @@ async function readDocumentMarker(page) {
   return page.evaluate(() => window.__viewerDocMarker ?? null);
 }
 
-function focusIsTrigger(page) {
-  return page.evaluate((label) => {
+function focusIsTrigger(page, label = VIEWER_TRIGGER_LABEL) {
+  return page.evaluate((expectedLabel) => {
     const el = document.activeElement;
     return (
-      el?.tagName === 'BUTTON' && el.getAttribute('aria-label') === label && el.isConnected === true
+      el?.tagName === 'BUTTON' &&
+      el.getAttribute('aria-label') === expectedLabel &&
+      el.isConnected === true
     );
-  }, VIEWER_TRIGGER_LABEL);
+  }, label);
+}
+
+function focusIsStatusAction(page, action) {
+  return page.evaluate((expectedAction) => {
+    const el = document.activeElement;
+    return Boolean(
+      el?.tagName === 'BUTTON' &&
+        el.getAttribute('data-photo-viewer-action') === expectedAction &&
+        el.closest('[data-photo-viewer-status]')
+    );
+  }, action);
+}
+
+async function waitForStatusFocus(page, action, timeout = 2000) {
+  return waitUntil(() => focusIsStatusAction(page, action), timeout);
 }
 
 function finalizeViewerReport(report) {
@@ -2426,10 +2535,9 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
   const cssPaths = new Set(viewerAssets.css.map((asset) => asset.urlPath));
   const allViewerPaths = new Set([...jsPaths, ...cssPaths]);
   const contentJsPath =
-    viewerAssets.js.find((asset) => asset.moduleHint === 'src/components/PhotoViewerContent.tsx')
-      ?.urlPath ?? null;
+    viewerAssets.js.find((asset) => asset.sourceId === VIEWER_SOURCE_IDS.content)?.urlPath ?? null;
   const stylesUrlJsPath =
-    viewerAssets.js.find((asset) => asset.moduleHint === 'src/lib/viewer-styles-url.ts')?.urlPath ??
+    viewerAssets.js.find((asset) => asset.sourceId === VIEWER_SOURCE_IDS.stylesUrl)?.urlPath ??
     null;
   const requestsFor = (tracker, path) => tracker.requests().filter((row) => row.path === path);
   const responsesFor = (tracker, path) => tracker.responses().filter((row) => row.path === path);
@@ -2437,7 +2545,10 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
   const onceEach = (rows, paths) => {
     if (paths.size === 0 || rows.length !== paths.size) return false;
     const counts = new Map();
-    for (const row of rows) counts.set(row.path, (counts.get(row.path) ?? 0) + 1);
+    for (const row of rows) {
+      const rowPath = row.path ?? pathnameOf(row.url);
+      counts.set(rowPath, (counts.get(rowPath) ?? 0) + 1);
+    }
     return [...paths].every((path) => counts.get(path) === 1);
   };
   const record = (name, ok, detail) => {
@@ -2461,7 +2572,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
   await runCase('viewer/initial-deferred-boundary', async () => {
     const { context, page, info, recorder } = await newViewerContext(browser, origin);
     try {
-      await gotoHomeForViewer(page, origin, info);
+      const navigation = await gotoHomeForViewer(page, origin, info);
       const initialRows = await recorder.drain(0);
       const initialTotals = sumEntryRows(initialRows);
       const initial = {
@@ -2470,7 +2581,41 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
         cssBytes: initialTotals.cssBytes,
         requests: initialRows,
       };
-      const initialHtml = await page.content();
+      const initialHtml = navigation.html;
+      const mappedPaths = new Set([...jsPaths, ...cssPaths]);
+      const pathnameFromAttr = (value) => {
+        if (typeof value !== 'string' || value.length === 0) return '';
+        try {
+          return new URL(value, origin).pathname;
+        } catch {
+          return '';
+        }
+      };
+      const attrValue = (tag, name) => {
+        const match = tag.match(
+          new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i')
+        );
+        return match?.slice(1).find((value) => value !== undefined) ?? '';
+      };
+      const linkTags = [...initialHtml.matchAll(/<link\b[^>]*>/gi)].map((match) => match[0]);
+      const scriptTags = [...initialHtml.matchAll(/<script\b[^>]*>/gi)].map((match) => match[0]);
+      const htmlViewerLinks = linkTags.filter((tag) =>
+        mappedPaths.has(pathnameFromAttr(attrValue(tag, 'href')))
+      );
+      const htmlViewerPreloads = htmlViewerLinks.filter((tag) =>
+        attrValue(tag, 'rel')
+          .split(/\s+/)
+          .some((token) => token.toLowerCase().includes('preload'))
+      );
+      const htmlViewerScripts = scriptTags.filter((tag) =>
+        mappedPaths.has(pathnameFromAttr(attrValue(tag, 'src')))
+      );
+      const inlineStyles = [...initialHtml.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map(
+        (match) => match[1]
+      );
+      const inlineViewerCssInSsrHtml =
+        /data:text\/css/i.test(initialHtml) ||
+        inlineStyles.some((style) => style.includes('yarl__'));
       const initialAssetContents = [];
       for (const row of initialRows) {
         const assetPath = pathnameOf(row.url);
@@ -2488,13 +2633,6 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
           // Unreadable local asset is reported by the boundary check below.
         }
       }
-      const viewerAssetNames = [...viewerAssets.js, ...viewerAssets.css].map((asset) => asset.file);
-      const htmlViewerLinks = [...initialHtml.matchAll(/<link\b[^>]*>/g)]
-        .map((match) => match[0])
-        .filter(
-          (tag) =>
-            tag.includes('photo-viewer') || viewerAssetNames.some((name) => tag.includes(name))
-        );
       const inlineCssInInitialJs = initialAssetContents.filter(
         (asset) =>
           asset.entryClass === 'js' &&
@@ -2503,7 +2641,12 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
             asset.content.includes('yarl__'))
       );
       report.viewer.ssr = {
+        navigationStatus: navigation.status,
+        capturedFrom: 'original navigation response before hydration',
         initialViewerLinks: htmlViewerLinks,
+        initialViewerPreloads: htmlViewerPreloads,
+        initialViewerScripts: htmlViewerScripts,
+        inlineViewerCssInSsrHtml,
         inlineViewerCssInInitialJs: inlineCssInInitialJs.map((asset) => asset.file),
       };
       const deferredStart = recorder.mark();
@@ -2539,17 +2682,15 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
           row.decodedBytes > 0
       );
       const firstOpen = sumEntryRows(deferredNew);
-      const deferredJsHints = new Set(
-        deferredViewerJs
-          .map(
-            (row) =>
-              viewerAssets.js.find((asset) => asset.urlPath === pathnameOf(row.url))?.moduleHint
-          )
-          .filter(Boolean)
-      );
+      const deferredViewerJsPaths = new Set(deferredViewerJs.map((row) => pathnameOf(row.url)));
+      const deferredViewerCssPaths = new Set(deferredViewerCss.map((row) => pathnameOf(row.url)));
       const deferredJsComplete =
-        deferredJsHints.has('src/components/PhotoViewerContent.tsx') &&
-        deferredJsHints.has('src/lib/viewer-styles-url.ts');
+        deferredViewerJsPaths.size === jsPaths.size &&
+        [...jsPaths].every((path) => deferredViewerJsPaths.has(path)) &&
+        deferredViewerCssPaths.size === cssPaths.size &&
+        [...cssPaths].every((path) => deferredViewerCssPaths.has(path)) &&
+        onceEach(deferredViewerJs, jsPaths) &&
+        onceEach(deferredViewerCss, cssPaths);
       report.viewer.emittedAssets = viewerAssets;
       report.viewer.initial = initial;
       report.viewer.deferred = deferred;
@@ -2560,8 +2701,9 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
         transfers: deferredNew.length,
       };
       const boundaryOk =
-        viewerAssets.js.length > 0 &&
-        viewerAssets.css.length > 0 &&
+        navigation.status === 200 &&
+        viewerAssets.js.length === 2 &&
+        viewerAssets.css.length === 1 &&
         viewerAssets.correlated &&
         initialViewer.length === 0 &&
         deferredNew.length > 0 &&
@@ -2571,13 +2713,22 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       record(
         'viewer/deferred-boundary',
         boundaryOk,
-        `emittedJs=${JSON.stringify(viewerAssets.js)} emittedCss=${JSON.stringify(viewerAssets.css)} manifest=${JSON.stringify(viewerAssets.manifestModuleIds)} correlated=${viewerAssets.correlated} initialViewer=${JSON.stringify(initialViewer.map((row) => row.url))} deferredJs=${JSON.stringify(deferredViewerJs.map((row) => row.url))} deferredJsModules=${JSON.stringify([...deferredJsHints])} deferredCss=${JSON.stringify(deferredViewerCss.map((row) => row.url))} initialJs=${initial.jsBytes} initialCss=${initial.cssBytes}`
+        `metadata=${viewerAssets.metadataPath} manifestSources=${JSON.stringify(viewerAssets.manifestSources)} emittedJs=${JSON.stringify(viewerAssets.js)} emittedCss=${JSON.stringify(viewerAssets.css)} correlated=${viewerAssets.correlated} navigationStatus=${navigation.status} initialViewer=${JSON.stringify(initialViewer.map((row) => row.url))} deferredJs=${JSON.stringify(deferredViewerJs.map((row) => row.url))} deferredJsSources=${JSON.stringify([...deferredViewerJsPaths])} deferredCss=${JSON.stringify(deferredViewerCss.map((row) => row.url))} initialJs=${initial.jsBytes} initialCss=${initial.cssBytes}`
       );
       record(
         'viewer/initial-no-viewer-stylesheet',
-        htmlViewerLinks.length === 0 && inlineCssInInitialJs.length === 0,
+        navigation.status === 200 &&
+          htmlViewerLinks.length === 0 &&
+          htmlViewerPreloads.length === 0 &&
+          htmlViewerScripts.length === 0 &&
+          !inlineViewerCssInSsrHtml &&
+          inlineCssInInitialJs.length === 0,
         JSON.stringify({
+          navigationStatus: navigation.status,
           initialViewerLinks: htmlViewerLinks,
+          initialViewerPreloads: htmlViewerPreloads,
+          initialViewerScripts: htmlViewerScripts,
+          inlineViewerCssInSsrHtml,
           inlineViewerCssInInitialJs: inlineCssInInitialJs.map((asset) => asset.file),
         })
       );
@@ -2642,16 +2793,18 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       await trigger.tap();
       await waitForViewerOutcome(page, 8000);
       const pending = await viewerStatusState(page);
+      const pendingFocus = await waitForStatusFocus(page, 'cancel');
       const portalWhileHeld = await page.locator('.yarl__portal').count();
       const pendingOk =
         pending?.phase === 'loading' &&
         pending.text.includes('Loading photo…') &&
         hasStatusButton(pending, 'Cancel') &&
+        pendingFocus &&
         portalWhileHeld === 0;
       record(
         'viewer/cold-tap-pending-status',
         pendingOk,
-        JSON.stringify({ status: pending, portalWhileHeld, held })
+        JSON.stringify({ status: pending, pendingFocus, portalWhileHeld, held })
       );
       gate.resolve();
       await waitForViewerReady(page);
@@ -2903,6 +3056,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       await trigger.click();
       const outcome = await waitForViewerErrorOrPortal(page, 8000);
       const status = await viewerStatusState(page);
+      const retryFocus = await waitForStatusFocus(page, 'retry');
       const cssFailures = tracker.failures().filter((row) => cssPaths.has(row.path));
       const failedLinkCount = await page.locator('link[data-photo-viewer-styles]').count();
       const errorUiOk =
@@ -2913,11 +3067,12 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
         hasStatusButton(status, 'Retry') &&
         hasStatusButton(status, 'Cancel') &&
         !hasStatusButton(status, 'Reload page') &&
+        retryFocus &&
         status.position === 'fixed';
       record(
         'viewer/css-failure-error-ui',
         errorUiOk && aborted && cssFailures.length >= 1 && failedLinkCount === 0,
-        JSON.stringify({ outcome, status, aborted, cssFailures, failedLinkCount })
+        JSON.stringify({ outcome, status, retryFocus, aborted, cssFailures, failedLinkCount })
       );
       if (!errorUiOk) {
         record(
@@ -3088,6 +3243,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       await trigger.click();
       const outcome = await waitForViewerErrorOrPortal(page, 8000);
       const status = await viewerStatusState(page);
+      const retryFocus = await waitForStatusFocus(page, 'retry');
       const jsFailures = failuresFor(tracker, contentJsPath);
       const errorUiOk =
         !outcome.portal &&
@@ -3097,11 +3253,19 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
         hasStatusButton(status, 'Retry') &&
         hasStatusButton(status, 'Cancel') &&
         !hasStatusButton(status, 'Reload page') &&
+        retryFocus &&
         status.position === 'fixed';
       record(
         'viewer/js-failure-error-ui',
         errorUiOk && aborted && jsFailures.length >= 1,
-        JSON.stringify({ targetPath: contentJsPath, outcome, status, aborted, jsFailures })
+        JSON.stringify({
+          targetPath: contentJsPath,
+          outcome,
+          status,
+          retryFocus,
+          aborted,
+          jsFailures,
+        })
       );
       if (!errorUiOk) {
         record('viewer/js-recovery-outcome', false, 'error UI absent (no deferred JS boundary)');
@@ -3625,15 +3789,123 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       gate.resolve();
       await waitForViewerReady(page, { srcSuffix: 'frame45.png', counter: '5 / 6' });
       const state = await viewerReadyState(page);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(
+        () =>
+          !document.querySelector('.yarl__portal') &&
+          !document.querySelector('[data-photo-viewer-status]'),
+        null,
+        { timeout: 5000 }
+      );
+      const secondFocusRestored = await waitUntil(() => focusIsTrigger(page, 'Graduation 5'), 2000);
       const ok =
         (state.src ?? '').endsWith('frame45.png') &&
         state.counter === '5 / 6' &&
         viewerStyledOk(state) &&
+        secondFocusRestored &&
         info.navCount === 1;
       record(
         'viewer/selection-race-during-load',
         ok,
-        JSON.stringify({ state, navCount: info.navCount })
+        JSON.stringify({ state, secondFocusRestored, navCount: info.navCount })
+      );
+    } finally {
+      gate.resolve();
+      await context.close();
+    }
+  });
+
+  await runCase('viewer/about-filter-change-during-load', async () => {
+    const { context, page, info } = await newViewerContext(browser, origin);
+    const gate = Promise.withResolvers();
+    try {
+      await gotoAboutForViewer(page, origin, info);
+      let held = 0;
+      await installViewerRoute(page, info, async (route, url) => {
+        const path = url?.pathname ?? '';
+        if (path === contentJsPath && held === 0) {
+          held += 1;
+          await gate.promise;
+          await route.continue().catch(() => {});
+          return;
+        }
+        await route.continue().catch(() => {});
+      });
+      const allTabPressed = await page
+        .locator('[data-gallery-tabs] button')
+        .first()
+        .getAttribute('aria-pressed');
+      const trigger = page
+        .locator('[data-portfolio-grid]')
+        .getByRole('button', { name: 'Graduation 2', exact: true });
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.click();
+      await waitForViewerOutcome(page, 5000);
+      const loading = await viewerStatusState(page);
+      const pendingOk =
+        loading?.phase === 'loading' &&
+        held === 1 &&
+        allTabPressed === 'true' &&
+        (await page.locator('.yarl__portal').count()) === 0;
+      if (!pendingOk) {
+        record(
+          'viewer/about-filter-change-during-load',
+          false,
+          `pending state absent: ${JSON.stringify({ loading, held, allTabPressed })}`
+        );
+        return;
+      }
+      await page
+        .locator('[data-gallery-tabs]')
+        .getByRole('button', { name: 'Family', exact: true })
+        .click();
+      const filtered = await waitUntil(() => {
+        return page.evaluate(() => {
+          const tabs = [...document.querySelectorAll('[data-gallery-tabs] button')];
+          const pressed = tabs
+            .filter((button) => button.getAttribute('aria-pressed') === 'true')
+            .map((button) => (button.textContent ?? '').trim());
+          const buttons = [...document.querySelectorAll('[data-portfolio-grid] button')];
+          const labels = buttons.map(
+            (button) => button.querySelector('img')?.getAttribute('alt') ?? ''
+          );
+          return (
+            pressed.length === 1 &&
+            pressed[0] === 'Family' &&
+            labels.length === 3 &&
+            labels[0] === 'Graduation 4' &&
+            labels[2] === 'Graduation 6'
+          );
+        });
+      }, 5000);
+      gate.resolve();
+      await page.waitForSelector('.yarl__portal', { timeout: 10_000 });
+      await page.waitForFunction(
+        () => {
+          const img = document.querySelector('.yarl__slide_current img.yarl__slide_image');
+          return Boolean(img?.complete && img.naturalWidth > 0);
+        },
+        null,
+        { timeout: 10_000 }
+      );
+      const state = await viewerReadyState(page);
+      const correctPhoto =
+        (state.src ?? '').endsWith('frame42.png') &&
+        state.counter === '2 / 6' &&
+        viewerStyledOk(state);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(
+        () =>
+          !document.querySelector('.yarl__portal') &&
+          !document.querySelector('[data-photo-viewer-status]'),
+        null,
+        { timeout: 5000 }
+      );
+      const ok = pendingOk && filtered && correctPhoto && info.navCount === 1;
+      record(
+        'viewer/about-filter-change-during-load',
+        ok,
+        JSON.stringify({ pendingOk, filtered, state, correctPhoto, navCount: info.navCount })
       );
     } finally {
       gate.resolve();
@@ -4165,7 +4437,7 @@ async function runProbe(options) {
     const stubOrigin = report.stubOrigin;
     await assertPortFree(options.port);
     report.workerPortPreflight = 'free before wrangler launch';
-    fixture = createFixture(stubOrigin);
+    fixture = createFixture(stubOrigin, { aboutCategories: options.viewer });
     owned.fixture = fixture;
     const expectedFixturePaths = [...EXPECTED_API_PATHS].sort();
     if (JSON.stringify(fixture.apiPaths) !== JSON.stringify(expectedFixturePaths)) {

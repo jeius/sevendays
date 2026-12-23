@@ -1,6 +1,7 @@
 import type { PublicGalleryPhoto } from '@sevendays/types';
 import { cn } from 'cn';
 import { useMemo, useState } from 'react';
+import type { Slide } from 'yet-another-react-lightbox';
 import { imageForUrl } from '../lib/landing-image';
 import { spanFor } from '../lib/mosaic';
 import { GALLERY_ALT_FALLBACK, photoSlides } from '../lib/viewer';
@@ -36,7 +37,14 @@ export function MosaicPhotoGrid({
   /** Captions render only when a photo carries one AND the surface asks. */
   captions?: boolean;
 }) {
-  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  // Snapshot the slides for the current opening so an About filter change
+  // while the viewer is loading cannot replace the list under the selected
+  // index (or leave the index out of range).
+  const [opening, setOpening] = useState<{
+    slides: Slide[];
+    index: number;
+    opener: HTMLElement;
+  } | null>(null);
   // An unstable slides reference would re-sync the carousel while open
   // (the library's documented pitfall), memoize over the payload.
   const slides = useMemo(() => photoSlides(photos, { captions }), [photos, captions]);
@@ -48,7 +56,7 @@ export function MosaicPhotoGrid({
           <figure className='border-line-soft bg-card h-full overflow-hidden rounded-xl border shadow-sm'>
             <button
               type='button'
-              onClick={() => setViewerIndex(i)}
+              onClick={(event) => setOpening({ slides, index: i, opener: event.currentTarget })}
               onPointerEnter={warmPhotoViewer}
               onFocus={warmPhotoViewer}
               className='block h-full w-full cursor-zoom-in rounded-xl focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring focus-visible:ring-inset'
@@ -67,7 +75,12 @@ export function MosaicPhotoGrid({
           </figure>
         </Reveal>
       ))}
-      <PhotoViewer slides={slides} index={viewerIndex} onClose={() => setViewerIndex(null)} />
+      <PhotoViewer
+        slides={opening?.slides ?? slides}
+        index={opening?.index ?? null}
+        opener={opening?.opener ?? null}
+        onClose={() => setOpening(null)}
+      />
     </MosaicWall>
   );
 }

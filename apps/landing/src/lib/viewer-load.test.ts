@@ -90,6 +90,55 @@ describe('the viewer loader lifecycle', () => {
     expect(styleRequests).toHaveLength(1);
   });
 
+  test('a known failure surfaces while a sibling request stays pending', async () => {
+    const { loader, contentRequests, styleRequests } = controlledLoader();
+    const networkError = new TypeError('Failed to fetch dynamically imported module');
+
+    const opening = loader.loadPhotoViewer();
+    expect(contentRequests).toHaveLength(1);
+    expect(styleRequests).toHaveLength(1);
+    contentRequests[0]?.reject(networkError);
+    await expect(opening).rejects.toMatchObject({ asset: 'js', cause: networkError });
+    expect(styleRequests).toHaveLength(1);
+
+    // The pending stylesheet flight stays deduplicated and the retry only
+    // reissues the failed content request.
+    const retry = loader.loadPhotoViewer();
+    expect(contentRequests).toHaveLength(2);
+    expect(styleRequests).toHaveLength(1);
+    let retrySettled = false;
+    retry.then(
+      () => {
+        retrySettled = true;
+      },
+      () => {
+        retrySettled = true;
+      }
+    );
+    contentRequests[1]?.resolve(content);
+    await Promise.resolve();
+    expect(retrySettled).toBe(false);
+    styleRequests[0]?.resolve();
+    await expect(retry).resolves.toBe(content);
+  });
+
+  test('a stylesheet failure surfaces while content stays pending', async () => {
+    const { loader, contentRequests, styleRequests } = controlledLoader();
+    const styleError = new Error('stylesheet request failed');
+
+    const opening = loader.loadPhotoViewer();
+    styleRequests[0]?.reject(styleError);
+    await expect(opening).rejects.toMatchObject({ asset: 'css', cause: styleError });
+    expect(contentRequests).toHaveLength(1);
+
+    const retry = loader.loadPhotoViewer();
+    expect(contentRequests).toHaveLength(1);
+    expect(styleRequests).toHaveLength(2);
+    contentRequests[0]?.resolve(content);
+    styleRequests[1]?.resolve();
+    await expect(retry).resolves.toBe(content);
+  });
+
   test('a stylesheet rejection is classified separately and retried without reimporting js', async () => {
     const { loader, contentRequests, styleRequests } = controlledLoader();
     const styleError = new Error('stylesheet request failed');

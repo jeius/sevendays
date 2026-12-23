@@ -1,6 +1,13 @@
 import { isAbsolute, resolve } from 'node:path';
 import type { Plugin } from 'vite';
 
+export interface LinkedCssAsset {
+  /** Canonical source path from the chunk's `*.css?url` module ID. */
+  source: string;
+  /** Emitted CSS asset file name verified against that source identity. */
+  file: string;
+}
+
 export interface EntryChunk {
   file: string;
   bytes: number;
@@ -8,6 +15,8 @@ export interface EntryChunk {
   moduleIds: string[];
   imports: string[];
   css: string[];
+  /** Linked stylesheet assets resolved from module source IDs. */
+  linkedCss?: LinkedCssAsset[];
 }
 
 export interface EntryGraph {
@@ -142,6 +151,7 @@ interface BundleChunkLike {
 type BundleLike = Record<string, BundleChunkLike | BundleAssetLike>;
 
 const HOME_ROUTE_MODULE = 'src/routes/index.tsx';
+const ROOT_STYLESHEET_MODULE = 'src/styles.css';
 const SPLIT_TSR_QUERY = 'tsr-split';
 const SPLIT_COMPONENT_VALUE = 'component';
 const UTF8 = new TextEncoder();
@@ -181,6 +191,11 @@ function cssUrlModulePath(moduleId: string): string | null {
   return path;
 }
 
+function isRootStylesheetSource(source: string): boolean {
+  const { path } = moduleParts(source);
+  return path === ROOT_STYLESHEET_MODULE || path.endsWith(`/${ROOT_STYLESHEET_MODULE}`);
+}
+
 function canonicalPath(value: string, root: string): string {
   const normalized = normalizeSlashes(value);
   if (isAbsolute(normalized) || /^[A-Za-z]:\//.test(normalized)) {
@@ -216,6 +231,23 @@ function validateChunk(chunk: EntryChunk, index: number): void {
   }
   if (chunk.css.some((file) => file.length === 0)) {
     throw new Error(`entry graph chunk ${chunk.file} has an empty CSS asset name`);
+  }
+  if (chunk.linkedCss !== undefined) {
+    if (!Array.isArray(chunk.linkedCss)) {
+      throw new Error(`entry graph chunk ${chunk.file} requires linkedCss entries`);
+    }
+    for (const linked of chunk.linkedCss) {
+      if (
+        !linked ||
+        typeof linked !== 'object' ||
+        typeof linked.source !== 'string' ||
+        linked.source.length === 0 ||
+        typeof linked.file !== 'string' ||
+        linked.file.length === 0
+      ) {
+        throw new Error(`entry graph chunk ${chunk.file} has an invalid linked CSS entry`);
+      }
+    }
   }
 }
 
@@ -276,10 +308,6 @@ export function measureEntry(graph: EntryGraph): EntryReport {
     );
   }
 
-  if (entry.css.length === 0) {
-    throw new Error('app entry has no linked root CSS stylesheet');
-  }
-
   const selected = new Set<string>();
   const queue = [entry.file, home.file];
   for (let index = 0; index < queue.length; index += 1) {
@@ -308,6 +336,36 @@ export function measureEntry(graph: EntryGraph): EntryReport {
       styleBytes(graph.styles, style);
       cssSet.add(style);
     }
+  }
+
+  // The root stylesheet must be the emitted asset tied to the `styles.css?url`
+  // source identity in the selected graph, not merely any eager CSS.
+  const rootCssFiles = new Set<string>();
+  for (const file of selected) {
+    const chunk = chunks.get(file);
+    if (!chunk) {
+      throw new Error(`missing static import target: ${file}`);
+    }
+    for (const linked of chunk.linkedCss ?? []) {
+      if (!isRootStylesheetSource(linked.source)) continue;
+      if (!chunk.css.includes(linked.file) || !cssSet.has(linked.file)) {
+        throw new Error(
+          `linked root CSS asset ${linked.file} from ${linked.source} is not counted in chunk ${file}`
+        );
+      }
+      styleBytes(graph.styles, linked.file);
+      rootCssFiles.add(linked.file);
+    }
+  }
+  if (rootCssFiles.size === 0) {
+    throw new Error(
+      'app entry has no linked root CSS stylesheet from src/styles.css in the selected graph'
+    );
+  }
+  if (rootCssFiles.size > 1) {
+    throw new Error(
+      `linked root CSS stylesheet is ambiguous: ${[...rootCssFiles].sort().join(', ')}`
+    );
   }
 
   const jsFiles = [...selected].sort();
@@ -349,6 +407,7 @@ function collectClientEntryGraph(bundle: BundleLike, root: string): EntryGraph {
   for (const item of items) {
     if (item.type !== 'chunk') continue;
     const css = new Set<string>();
+    const linkedCss: LinkedCssAsset[] = [];
     const metadata = item.viteMetadata;
 
     for (const file of metadata?.importedCss ?? []) {
@@ -375,6 +434,11 @@ function collectClientEntryGraph(bundle: BundleLike, root: string): EntryGraph {
         );
       }
       css.add(match.fileName);
+      if (
+        !linkedCss.some((linked) => linked.source === canonical && linked.file === match.fileName)
+      ) {
+        linkedCss.push({ source: canonical, file: match.fileName });
+      }
     }
 
     chunks.push({
@@ -384,6 +448,7 @@ function collectClientEntryGraph(bundle: BundleLike, root: string): EntryGraph {
       moduleIds: [...item.moduleIds],
       imports: [...item.imports],
       css: [...css],
+      linkedCss,
     });
   }
 

@@ -88,7 +88,8 @@ export function PackageDetail({ pkg }: { pkg: ServicePackageRead }) {
   // The cover zoom (#336 D4): the lone-image variant opens at the one
   // slide; a coverless package maps to zero slides (the seam's law) and
   // renders no affordance at all, the placeholder is inert.
-  const [viewerOpen, setViewerOpen] = useState(false);
+  const [viewerOpener, setViewerOpener] = useState<HTMLElement | null>(null);
+  const viewerOpen = viewerOpener !== null;
   // A stable slides reference (the library's documented pitfall, the
   // detail re-renders on query refetches while the viewer is open).
   const slides = useMemo(() => coverSlides(pkg), [pkg]);
@@ -100,7 +101,7 @@ export function PackageDetail({ pkg }: { pkg: ServicePackageRead }) {
           pkg.coverImageUrl ? (
             <button
               type='button'
-              onClick={() => setViewerOpen(true)}
+              onClick={(event) => setViewerOpener(event.currentTarget)}
               onPointerEnter={warmPhotoViewer}
               onFocus={warmPhotoViewer}
               className='absolute inset-0 cursor-zoom-in rounded-none focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring focus-visible:ring-inset'
@@ -151,7 +152,8 @@ export function PackageDetail({ pkg }: { pkg: ServicePackageRead }) {
         variant='cover'
         slides={slides}
         index={viewerOpen ? 0 : null}
-        onClose={() => setViewerOpen(false)}
+        opener={viewerOpener}
+        onClose={() => setViewerOpener(null)}
       />
     </>
   );

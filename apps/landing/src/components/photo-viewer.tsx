@@ -37,6 +37,7 @@ export function PhotoViewer({
   index,
   onClose,
   variant = 'mosaic',
+  opener,
 }: {
   /** The mapped slides (the lib seam), pass a STABLE reference (memoized at the surface). */
   slides: Slide[];
@@ -45,9 +46,17 @@ export function PhotoViewer({
   onClose: () => void;
   /** The mosaic walls (default) or the package-detail lone-image cover (D4). */
   variant?: 'mosaic' | 'cover';
+  /**
+   * The activating trigger for the current selection. Surfaces capture it from
+   * event.currentTarget on every activation so a second choice while loading
+   * updates the opener too. When omitted, falls back to the active element on
+   * the open edge.
+   */
+  opener?: HTMLElement | null;
 }) {
   const open = index !== null;
   const triggerRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
 
   // D7: capture the trigger on the open edge (before the library's passive
   // focus-on-open runs) and before awaiting anything, restore it on the
@@ -55,14 +64,20 @@ export function PhotoViewer({
   // whether the opening succeeded, failed or was cancelled.
   useRestoreEffect(() => {
     if (open) {
-      triggerRef.current =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (opener !== undefined) {
+        triggerRef.current = opener;
+      } else if (!wasOpenRef.current) {
+        triggerRef.current =
+          document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      }
+      wasOpenRef.current = true;
       return;
     }
+    wasOpenRef.current = false;
     const trigger = triggerRef.current;
     triggerRef.current = null;
     if (trigger?.isConnected) trigger.focus();
-  }, [open]);
+  }, [open, opener]);
 
   return open ? (
     <PhotoViewerOpening slides={slides} index={index} onClose={onClose} variant={variant} />

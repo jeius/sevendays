@@ -3,7 +3,11 @@
 // Importing the probe module must never start servers or a browser.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assertCompleteColdLoad, entryTotals } from './probe-landing-entry.mjs';
+import {
+  assertCompleteColdLoad,
+  entryTotals,
+  resolveViewerAssetsFromManifest,
+} from './probe-landing-entry.mjs';
 
 const origin = 'http://127.0.0.1:4415';
 
@@ -112,4 +116,51 @@ test('rejects incomplete cold loads', () => {
 
   // `entryTotals` itself refuses a non-loopback target, not only the wrapper.
   assert.throws(() => entryTotals('http://sevendays.example', baseRows), /loopback/i);
+});
+
+test('maps viewer source IDs from the client manifest and rejects missing or ambiguous metadata', () => {
+  const manifest = {
+    'src/components/PhotoViewerContent.tsx': {
+      file: 'assets/PhotoViewerContent-client.js',
+      src: 'src/components/PhotoViewerContent.tsx',
+    },
+    'src/lib/viewer-styles-url.ts': {
+      file: 'assets/viewer-styles-url-client.js',
+      src: 'src/lib/viewer-styles-url.ts',
+      assets: ['assets/photo-viewer-client.css'],
+    },
+    '/repo/apps/landing/src/photo-viewer.css': {
+      file: 'assets/photo-viewer-client.css',
+      src: '/repo/apps/landing/src/photo-viewer.css',
+    },
+  };
+  assert.deepEqual(resolveViewerAssetsFromManifest(manifest), {
+    content: 'assets/PhotoViewerContent-client.js',
+    stylesUrl: 'assets/viewer-styles-url-client.js',
+    css: 'assets/photo-viewer-client.css',
+  });
+
+  const { 'src/components/PhotoViewerContent.tsx': _content, ...withoutContent } = manifest;
+  assert.throws(
+    () => resolveViewerAssetsFromManifest(withoutContent),
+    /missing.*PhotoViewerContent/
+  );
+
+  const ambiguous = {
+    ...manifest,
+    'apps/landing/src/components/PhotoViewerContent.tsx': {
+      file: 'assets/PhotoViewerContent-second.js',
+      src: 'apps/landing/src/components/PhotoViewerContent.tsx',
+    },
+  };
+  assert.throws(() => resolveViewerAssetsFromManifest(ambiguous), /ambiguous.*PhotoViewerContent/);
+
+  const unlinkedCss = {
+    ...manifest,
+    'src/lib/viewer-styles-url.ts': {
+      ...manifest['src/lib/viewer-styles-url.ts'],
+      assets: ['assets/other.css'],
+    },
+  };
+  assert.throws(() => resolveViewerAssetsFromManifest(unlinkedCss), /does not link/i);
 });

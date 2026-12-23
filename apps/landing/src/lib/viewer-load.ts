@@ -140,14 +140,35 @@ export function createPhotoViewerLoader(deps: PhotoViewerLoaderDeps): PhotoViewe
     if (!stylesReady) ensureStyles().catch(() => {});
   };
 
-  const loadPhotoViewer = async (): Promise<PhotoViewerContentModule> => {
-    const [contentResult, stylesResult] = await Promise.allSettled([
-      ensureContent(),
-      ensureStyles(),
-    ]);
-    if (contentResult.status === 'rejected') throw contentResult.reason;
-    if (stylesResult.status === 'rejected') throw stylesResult.reason;
-    return contentResult.value;
+  const loadPhotoViewer = (): Promise<PhotoViewerContentModule> => {
+    const contentPromise = ensureContent();
+    const stylesPromise = ensureStyles();
+    return new Promise((resolve, reject) => {
+      let contentModule: PhotoViewerContentModule | null = null;
+      let stylesReadyNow = false;
+      let settled = false;
+      const fail = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        reject(error);
+      };
+      contentPromise.then((module) => {
+        if (settled) return;
+        contentModule = module;
+        if (stylesReadyNow) {
+          settled = true;
+          resolve(module);
+        }
+      }, fail);
+      stylesPromise.then(() => {
+        if (settled) return;
+        stylesReadyNow = true;
+        if (contentModule) {
+          settled = true;
+          resolve(contentModule);
+        }
+      }, fail);
+    });
   };
 
   return { warmPhotoViewer, loadPhotoViewer };

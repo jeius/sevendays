@@ -18,6 +18,7 @@ function chunk(overrides: Partial<EntryChunk> & Pick<EntryChunk, 'file' | 'bytes
     moduleIds: [],
     imports: [],
     css: [],
+    linkedCss: [],
     ...overrides,
   };
 }
@@ -37,9 +38,14 @@ function graphWith(files: {
         file: files.entry,
         bytes: 100,
         isEntry: true,
-        moduleIds: ['/repo/apps/landing/src/router.tsx', EAGER_HOME_MODULE],
+        moduleIds: [
+          '/repo/apps/landing/src/router.tsx',
+          EAGER_HOME_MODULE,
+          '/repo/apps/landing/src/styles.css?url',
+        ],
         imports: [files.shared],
         css: [files.rootCss],
+        linkedCss: [{ source: '/repo/apps/landing/src/styles.css', file: files.rootCss }],
       }),
       chunk({
         file: files.home,
@@ -132,6 +138,21 @@ describe('measureEntry', () => {
     };
     expect(() => measureEntry(missingRootLink)).toThrow(/css/i);
 
+    const unrelatedEntryCss: EntryGraph = {
+      chunks: graph.chunks.map((entry) =>
+        entry.isEntry
+          ? {
+              ...entry,
+              moduleIds: ['/repo/apps/landing/src/router.tsx', EAGER_HOME_MODULE],
+              css: ['assets/unrelated.css'],
+              linkedCss: [],
+            }
+          : entry
+      ),
+      styles: { ...graph.styles, 'assets/unrelated.css': 1 },
+    };
+    expect(() => measureEntry(unrelatedEntryCss)).toThrow(/root.*stylesheet/i);
+
     const unrecognizedSplit: EntryGraph = {
       chunks: graph.chunks.map((entry) =>
         entry.file === 'assets/home.js'
@@ -156,6 +177,39 @@ function clientBundle(actual: EntryBytes): Record<string, unknown> {
       type: 'asset',
       fileName: 'assets/root.css',
       source: 'c'.repeat(actual.cssBytes),
+      originalFileNames: ['/repo/apps/landing/src/styles.css'],
+    },
+    'assets/entry.js': {
+      type: 'chunk',
+      fileName: 'assets/entry.js',
+      code: 'j'.repeat(actual.jsBytes),
+      isEntry: true,
+      moduleIds: ['/repo/apps/landing/src/router.tsx', '/repo/apps/landing/src/styles.css?url'],
+      imports: [],
+      viteMetadata: {
+        importedCss: new Set(['assets/root.css']),
+        importedAssets: new Set(['assets/root.css']),
+      },
+    },
+    'assets/home.js': {
+      type: 'chunk',
+      fileName: 'assets/home.js',
+      code: '',
+      isEntry: false,
+      moduleIds: ['/repo/apps/landing/src/routes/index.tsx?tsr-split=component'],
+      imports: [],
+      viteMetadata: { importedCss: new Set() },
+    },
+  };
+}
+
+function unrelatedEntryCssBundle(actual: EntryBytes): Record<string, unknown> {
+  return {
+    'assets/unrelated.css': {
+      type: 'asset',
+      fileName: 'assets/unrelated.css',
+      source: 'c'.repeat(actual.cssBytes),
+      originalFileNames: ['/repo/apps/landing/src/unrelated.css'],
     },
     'assets/entry.js': {
       type: 'chunk',
@@ -164,7 +218,10 @@ function clientBundle(actual: EntryBytes): Record<string, unknown> {
       isEntry: true,
       moduleIds: ['/repo/apps/landing/src/router.tsx'],
       imports: [],
-      viteMetadata: { importedCss: new Set(['assets/root.css']) },
+      viteMetadata: {
+        importedCss: new Set(['assets/unrelated.css']),
+        importedAssets: new Set(['assets/unrelated.css']),
+      },
     },
     'assets/home.js': {
       type: 'chunk',
@@ -180,7 +237,8 @@ function clientBundle(actual: EntryBytes): Record<string, unknown> {
 
 function runClientBuild(
   plugin: ReturnType<typeof landingEntryBudget>,
-  actual: EntryBytes
+  actual: EntryBytes,
+  makeBundle: (actual: EntryBytes) => Record<string, unknown> = clientBundle
 ): string[] {
   const messages: string[] = [];
   const hook = plugin.generateBundle as unknown as {
@@ -203,7 +261,7 @@ function runClientBuild(
       },
     },
     {},
-    clientBundle(actual)
+    makeBundle(actual)
   );
   return messages;
 }
@@ -283,5 +341,12 @@ describe('entry budget', () => {
     ).toThrow(new RegExp(`CSS.*${limits.cssBytes + 1}.*${limits.cssBytes}`, 'i'));
     expect(ENTRY_BUDGET_LIMITS).toEqual(limits);
     expect(() => runClientBuild(landingEntryBudget(), limits)).not.toThrow();
+  });
+
+  it('rejects unrelated entry CSS without the linked root stylesheet', () => {
+    const underBudget = { jsBytes: 10, cssBytes: 10 };
+    expect(() =>
+      runClientBuild(landingEntryBudget(), underBudget, unrelatedEntryCssBundle)
+    ).toThrow(/root.*stylesheet/i);
   });
 });

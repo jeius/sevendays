@@ -157,7 +157,10 @@ export function HomeComposition({
   const [activePkgIndex, setActivePkgIndex] = useState(0);
   const pkgRefs = useRef<(HTMLDivElement | null)[]>([]);
 
-  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const [viewerSelection, setViewerSelection] = useState<{
+    index: number;
+    opener: HTMLElement;
+  } | null>(null);
   const slides = useMemo(() => photoSlides(gallery.photos, { captions: false }), [gallery.photos]);
 
   // Split gallery photos into 3 balanced columns for the staggered dark exhibition wall.
@@ -412,7 +415,9 @@ export function HomeComposition({
                     <button
                       key={photo.id}
                       type='button'
-                      onClick={() => setViewerIndex(originalIndex)}
+                      onClick={(event) =>
+                        setViewerSelection({ index: originalIndex, opener: event.currentTarget })
+                      }
                       onPointerEnter={warmPhotoViewer}
                       onFocus={warmPhotoViewer}
                       aria-label={photo.title ?? GALLERY_ALT_FALLBACK}
@@ -443,7 +448,12 @@ export function HomeComposition({
             <p className='mt-8 text-white/70'>Portfolio coming soon.</p>
           )}
 
-          <PhotoViewer slides={slides} index={viewerIndex} onClose={() => setViewerIndex(null)} />
+          <PhotoViewer
+            slides={slides}
+            index={viewerSelection?.index ?? null}
+            opener={viewerSelection?.opener ?? null}
+            onClose={() => setViewerSelection(null)}
+          />
         </>
       }
       services={
