@@ -87,9 +87,13 @@ owner-held, never committed. Project Settings → Database → note:
   `<DATABASE_MIGRATE_URL>` (ADR-0007: the direct host is IPv6-only; the
   migrate URL is also the carry script's destination input).
 
-Free-tier note: the project pauses after ~1 week idle (ADR-0007
-Consequences). The client takes Supabase Pro from handover day; between ship
-and handover the smoke and real traffic keep it warm.
+Free-tier note: while this Supabase project remains in use it pauses after
+~1 week idle (ADR-0007 Consequences); between ship and handover the smoke
+and real traffic keep it warm. No paid upgrade is decided at handover:
+[ADR-0032](adr/0032-v1-database-hosting-deferred-to-handover.md) records
+PlanetScale Postgres as the intended database target only, with the client's
+direction on plan, cost, and ownership recorded before any purchase or
+migration.
 
 **Evidence:** `psql "<DATABASE_MIGRATE_URL>" -c 'select 1'` answers.
 
