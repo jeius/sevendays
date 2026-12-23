@@ -79,6 +79,7 @@ export type {
   GalleryCategoryOrderArgs,
   GalleryPhotoOrderArgs,
   GetGalleryPhotoThumbArgs,
+  GetServicePackageThumbArgs,
   PresignArgs,
   SetAddonMatrixArgs,
   SetBranchMatrixArgs,

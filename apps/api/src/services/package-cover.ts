@@ -1,15 +1,16 @@
-import { type Database, images } from '@sevendays/db';
+import { type Database, images, servicePackages } from '@sevendays/db';
 import type { CoverImageRead, ServicePackageRead, StoredRendition } from '@sevendays/types';
 import { coverImageReadSchema, storedRenditionSchema } from '@sevendays/types';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, getTableColumns } from 'drizzle-orm';
 import type { Env } from '../env.js';
 import { logMediaFailure } from '../observability/events.js';
 import type { RequestLogger } from '../observability/logger.js';
-import { resolveMediaUrl } from './media.js';
+import { resolveMediaUrl, THUMBNAIL_WIDTH_PX } from './media.js';
 import { coverWidths } from './package-cover-renditions.js';
 
 type MediaEnv = Pick<Env, 'MEDIA_PUBLIC_BASE_URL'>;
 type CoverMediaEnv = Pick<Env, 'MEDIA_BUCKET'>;
+type ThumbMediaEnv = Pick<Env, 'MEDIA_BUCKET' | 'IMAGES'>;
 type ImageRow = typeof images.$inferSelect;
 type CoverProjection = Pick<ServicePackageRead, 'coverImageUrl' | 'coverImage'>;
 type Candidate = CoverImageRead['srcset'][number];
@@ -141,6 +142,57 @@ export function packageCoverRead(
   if (!cover.success) return malformedFallback();
 
   return { coverImageUrl: cover.data.src, coverImage: cover.data };
+}
+
+/**
+ * The committed smallest Rendition for the private table Thumbnail (#411):
+ * only a complete, verified derived set yields one. Legacy rows, underived
+ * rows and malformed stored sets answer null; the row handle and retained
+ * Original are never read as an object address.
+ */
+function packageCoverSmallestRendition(
+  key: string | null,
+  image: ImageRow | null
+): StoredRendition | null {
+  if (!image || key === null || image.imageKey !== key || image.purpose !== 'package-cover') {
+    return null;
+  }
+  if (image.status !== 'derived') return null;
+  if (!isPositiveInteger(image.width) || !isPositiveInteger(image.height)) return null;
+  const renditions = validStoredRenditions(image.renditions, image.width);
+  return renditions?.[0] ?? null;
+}
+
+/**
+ * The gated table Thumbnail (GET /api/v1/admin/service-packages/:id/thumb):
+ * resolve the package's committed smallest WebP by ID (never a client key),
+ * stream that object and transform on demand at up to 400 px without
+ * enlarging. Returns null for a missing package, committed set or object, so
+ * the route answers the per-entity 404. There is no stored Thumbnail and no
+ * retry against a deleted Original.
+ */
+export async function servePackageThumbnail(
+  db: Database,
+  env: ThumbMediaEnv,
+  packageId: string
+): Promise<Response | null> {
+  const [row] = await db
+    .select({ package: getTableColumns(servicePackages), image: getTableColumns(images) })
+    .from(servicePackages)
+    .leftJoin(images, eq(images.imageKey, servicePackages.coverImageKey))
+    .where(eq(servicePackages.id, packageId))
+    .limit(1);
+  if (!row) return null;
+  const image = row.image?.imageKey ? row.image : null;
+  const smallest = packageCoverSmallestRendition(row.package.coverImageKey, image);
+  if (!smallest) return null;
+  const object = await env.MEDIA_BUCKET.get(smallest.key);
+  if (!object) return null;
+  const width = Math.min(THUMBNAIL_WIDTH_PX, smallest.width);
+  const result = await env.IMAGES.input(object.body)
+    .transform({ width })
+    .output({ format: 'image/webp' });
+  return result.response();
 }
 
 function recordedRenditionKey(value: unknown): string | null {

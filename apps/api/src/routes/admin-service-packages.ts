@@ -1,7 +1,7 @@
 import { createServicePackageSchema, updateServicePackageSchema } from '@sevendays/types';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { logAdminMutation } from '../observability/events.js';
+import { logAdminMutation, logMediaFailure } from '../observability/events.js';
 import { deleteAdminPackage } from '../services/admin-delete.js';
 import {
   createAdminPackage,
@@ -12,6 +12,7 @@ import {
 import { auditActor } from '../services/audit.js';
 import type { ApiEnv } from '../services/db.js';
 import { badRequest, notFound } from '../services/errors.js';
+import { servePackageThumbnail } from '../services/package-cover.js';
 import { validatedJson, validatedParam } from '../services/validator.js';
 
 // Chained registration (ADR-0006 Hono RPC), see routes/branches.ts. The
@@ -21,6 +22,15 @@ import { validatedJson, validatedParam } from '../services/validator.js';
 export const adminServicePackages = new Hono<ApiEnv>()
   .get('/', async (c) => {
     return c.json(await listAdminPackages(c.get('db'), c.env));
+  })
+  .get('/:id/thumb', validatedParam(z.object({ id: z.uuid() })), async (c) => {
+    const { id } = c.req.valid('param');
+    const response = await servePackageThumbnail(c.get('db'), c.env, id);
+    if (!response) {
+      logMediaFailure(c.get('logger'), { op: 'thumbnail', reason: 'not_found' });
+      return notFound(c, 'Package not found.');
+    }
+    return response;
   })
   .get('/:id', validatedParam(z.object({ id: z.uuid() })), async (c) => {
     const { id } = c.req.valid('param');
