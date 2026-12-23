@@ -1752,6 +1752,7 @@ function createEmptyViewerReport(options) {
       deferred: null,
       firstOpenBytes: null,
       jsRefetch: null,
+      stylesUrlJsRefetch: null,
       cases: [],
     },
     cleanup: null,
@@ -1832,6 +1833,19 @@ function sumEntryRows(rows) {
   return { jsBytes, cssBytes };
 }
 
+const VIEWER_JS_SOURCES = [
+  {
+    prefix: 'PhotoViewerContent-',
+    moduleHint: 'src/components/PhotoViewerContent.tsx',
+    requiredMarker: 'yarl__',
+  },
+  {
+    prefix: 'viewer-styles-url-',
+    moduleHint: 'src/lib/viewer-styles-url.ts',
+    requiredMarker: null,
+  },
+];
+
 async function collectViewerAssets(checkout) {
   const assetsDir = join(checkout, 'apps/landing/dist/client/assets');
   const entries = await readdir(assetsDir, { withFileTypes: true });
@@ -1843,16 +1857,26 @@ async function collectViewerAssets(checkout) {
     const isCss = entry.name.endsWith('.css');
     if (!isJs && !isCss) continue;
     const content = await readFile(join(assetsDir, entry.name), 'utf8');
-    if (!content.includes('yarl__')) continue;
+    const hasMarker = content.includes('yarl__');
+    const source = isJs
+      ? VIEWER_JS_SOURCES.find((candidate) => entry.name.startsWith(candidate.prefix))
+      : undefined;
+    if (isJs) {
+      const include =
+        source === undefined
+          ? hasMarker
+          : source.requiredMarker === null || content.includes(source.requiredMarker);
+      if (!include) continue;
+    } else if (!hasMarker) {
+      continue;
+    }
     const row = {
       file: entry.name,
       urlPath: `/assets/${entry.name}`,
       bytes: Buffer.byteLength(content),
-      marker: 'yarl__',
+      marker: hasMarker ? 'yarl__' : null,
       moduleHint: isJs
-        ? entry.name.startsWith('PhotoViewerContent-')
-          ? 'src/components/PhotoViewerContent.tsx'
-          : null
+        ? (source?.moduleHint ?? null)
         : entry.name.startsWith('photo-viewer-')
           ? 'src/photo-viewer.css'
           : null,
@@ -1865,19 +1889,22 @@ async function collectViewerAssets(checkout) {
       join(checkout, 'apps/landing/dist/server/.vite/manifest.json')
     );
     manifestModuleIds = Object.keys(manifest).filter((key) =>
-      /photo-viewer|PhotoViewerContent/i.test(key)
+      /photo-viewer|PhotoViewerContent|viewer-styles-url/i.test(key)
     );
   } catch {
     manifestModuleIds = [];
   }
+  const jsHints = new Set(js.map((row) => row.moduleHint));
   return {
     js,
     css,
     manifestModuleIds,
     correlated:
-      js.length > 0 &&
+      js.length >= 2 &&
       css.length > 0 &&
-      js.every((row) => row.moduleHint === 'src/components/PhotoViewerContent.tsx') &&
+      js.every((row) => row.moduleHint !== null) &&
+      jsHints.has('src/components/PhotoViewerContent.tsx') &&
+      jsHints.has('src/lib/viewer-styles-url.ts') &&
       css.every((row) => row.moduleHint === 'src/photo-viewer.css'),
   };
 }
@@ -2278,6 +2305,7 @@ function finalizeViewerReport(report) {
     failed: report.viewer.cases.length - passed,
     firstOpenBytes: report.viewer.firstOpenBytes,
     jsRefetch: report.viewer.jsRefetch,
+    stylesUrlJsRefetch: report.viewer.stylesUrlJsRefetch,
     zeroWrites: report.fixture.writeAttempts === 0,
     unexpectedFixtureRequests: report.fixture.unexpectedRequests.length,
   };
@@ -2397,6 +2425,21 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
   const jsPaths = new Set(viewerAssets.js.map((asset) => asset.urlPath));
   const cssPaths = new Set(viewerAssets.css.map((asset) => asset.urlPath));
   const allViewerPaths = new Set([...jsPaths, ...cssPaths]);
+  const contentJsPath =
+    viewerAssets.js.find((asset) => asset.moduleHint === 'src/components/PhotoViewerContent.tsx')
+      ?.urlPath ?? null;
+  const stylesUrlJsPath =
+    viewerAssets.js.find((asset) => asset.moduleHint === 'src/lib/viewer-styles-url.ts')?.urlPath ??
+    null;
+  const requestsFor = (tracker, path) => tracker.requests().filter((row) => row.path === path);
+  const responsesFor = (tracker, path) => tracker.responses().filter((row) => row.path === path);
+  const failuresFor = (tracker, path) => tracker.failures().filter((row) => row.path === path);
+  const onceEach = (rows, paths) => {
+    if (paths.size === 0 || rows.length !== paths.size) return false;
+    const counts = new Map();
+    for (const row of rows) counts.set(row.path, (counts.get(row.path) ?? 0) + 1);
+    return [...paths].every((path) => counts.get(path) === 1);
+  };
   const record = (name, ok, detail) => {
     const row = {
       name,
@@ -2496,6 +2539,17 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
           row.decodedBytes > 0
       );
       const firstOpen = sumEntryRows(deferredNew);
+      const deferredJsHints = new Set(
+        deferredViewerJs
+          .map(
+            (row) =>
+              viewerAssets.js.find((asset) => asset.urlPath === pathnameOf(row.url))?.moduleHint
+          )
+          .filter(Boolean)
+      );
+      const deferredJsComplete =
+        deferredJsHints.has('src/components/PhotoViewerContent.tsx') &&
+        deferredJsHints.has('src/lib/viewer-styles-url.ts');
       report.viewer.emittedAssets = viewerAssets;
       report.viewer.initial = initial;
       report.viewer.deferred = deferred;
@@ -2512,11 +2566,12 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
         initialViewer.length === 0 &&
         deferredNew.length > 0 &&
         deferredViewerJs.length > 0 &&
-        deferredViewerCss.length > 0;
+        deferredViewerCss.length > 0 &&
+        deferredJsComplete;
       record(
         'viewer/deferred-boundary',
         boundaryOk,
-        `emittedJs=${JSON.stringify(viewerAssets.js)} emittedCss=${JSON.stringify(viewerAssets.css)} manifest=${JSON.stringify(viewerAssets.manifestModuleIds)} correlated=${viewerAssets.correlated} initialViewer=${JSON.stringify(initialViewer.map((row) => row.url))} deferredJs=${JSON.stringify(deferredViewerJs.map((row) => row.url))} deferredCss=${JSON.stringify(deferredViewerCss.map((row) => row.url))} initialJs=${initial.jsBytes} initialCss=${initial.cssBytes}`
+        `emittedJs=${JSON.stringify(viewerAssets.js)} emittedCss=${JSON.stringify(viewerAssets.css)} manifest=${JSON.stringify(viewerAssets.manifestModuleIds)} correlated=${viewerAssets.correlated} initialViewer=${JSON.stringify(initialViewer.map((row) => row.url))} deferredJs=${JSON.stringify(deferredViewerJs.map((row) => row.url))} deferredJsModules=${JSON.stringify([...deferredJsHints])} deferredCss=${JSON.stringify(deferredViewerCss.map((row) => row.url))} initialJs=${initial.jsBytes} initialCss=${initial.cssBytes}`
       );
       record(
         'viewer/initial-no-viewer-stylesheet',
@@ -2574,7 +2629,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       let held = 0;
       await installViewerRoute(page, info, async (route, url) => {
         const path = url?.pathname ?? '';
-        if ((jsPaths.has(path) || cssPaths.has(path)) && held === 0) {
+        if (path === contentJsPath && held === 0) {
           held += 1;
           await gate.promise;
           await route.continue().catch(() => {});
@@ -2605,8 +2660,8 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       const cssRequests = tracker.requests().filter((row) => cssPaths.has(row.path));
       const ok =
         pendingOk &&
-        jsRequests.length === 1 &&
-        cssRequests.length === 1 &&
+        onceEach(jsRequests, jsPaths) &&
+        onceEach(cssRequests, cssPaths) &&
         (state.src ?? '').endsWith(VIEWER_SLIDE_SRC) &&
         state.counter === VIEWER_SLIDE_COUNTER &&
         viewerStyledOk(state) &&
@@ -2640,7 +2695,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       let held = 0;
       await installViewerRoute(page, info, async (route, url) => {
         const path = url?.pathname ?? '';
-        if ((jsPaths.has(path) || cssPaths.has(path)) && held === 0) {
+        if (path === contentJsPath && held === 0) {
           held += 1;
           await gate.promise;
           await route.continue().catch(() => {});
@@ -2684,14 +2739,16 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       await trigger.click();
       await waitForViewerOutcome(page, 5000);
       await page.waitForTimeout(200);
-      const jsBefore = tracker.requests().filter((row) => jsPaths.has(row.path)).length;
-      const cssBefore = tracker.requests().filter((row) => cssPaths.has(row.path)).length;
+      const jsBeforeRows = tracker.requests().filter((row) => jsPaths.has(row.path));
+      const cssBeforeRows = tracker.requests().filter((row) => cssPaths.has(row.path));
+      const jsBefore = jsBeforeRows.length;
+      const cssBefore = cssBeforeRows.length;
       const statusBefore = await viewerStatusState(page);
       const portalBefore = await page.locator('.yarl__portal').count();
       record(
         'viewer/hover-warmup-no-duplicate-fetch',
-        jsBefore === 1 &&
-          cssBefore === 1 &&
+        onceEach(jsBeforeRows, jsPaths) &&
+          onceEach(cssBeforeRows, cssPaths) &&
           statusBefore?.phase === 'loading' &&
           portalBefore === 0,
         JSON.stringify({ jsBefore, cssBefore, statusBefore, portalBefore, held })
@@ -2699,12 +2756,14 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       gate.resolve();
       await waitForViewerReady(page);
       const state = await viewerReadyState(page);
-      const jsAll = tracker.requests().filter((row) => jsPaths.has(row.path)).length;
-      const cssAll = tracker.requests().filter((row) => cssPaths.has(row.path)).length;
+      const jsAllRows = tracker.requests().filter((row) => jsPaths.has(row.path));
+      const cssAllRows = tracker.requests().filter((row) => cssPaths.has(row.path));
+      const jsAll = jsAllRows.length;
+      const cssAll = cssAllRows.length;
       record(
         'viewer/hover-warmup-opens-once',
-        jsAll === 1 &&
-          cssAll === 1 &&
+        onceEach(jsAllRows, jsPaths) &&
+          onceEach(cssAllRows, cssPaths) &&
           (state.src ?? '').endsWith(VIEWER_SLIDE_SRC) &&
           state.counter === VIEWER_SLIDE_COUNTER &&
           viewerStyledOk(state) &&
@@ -2726,7 +2785,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       let held = 0;
       await installViewerRoute(page, info, async (route, url) => {
         const path = url?.pathname ?? '';
-        if ((jsPaths.has(path) || cssPaths.has(path)) && held === 0) {
+        if (path === contentJsPath && held === 0) {
           held += 1;
           await gate.promise;
           await route.continue().catch(() => {});
@@ -2781,14 +2840,16 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       await page.keyboard.press('Enter');
       await waitForViewerOutcome(page, 5000);
       await page.waitForTimeout(200);
-      const jsBefore = tracker.requests().filter((row) => jsPaths.has(row.path)).length;
-      const cssBefore = tracker.requests().filter((row) => cssPaths.has(row.path)).length;
+      const jsBeforeRows = tracker.requests().filter((row) => jsPaths.has(row.path));
+      const cssBeforeRows = tracker.requests().filter((row) => cssPaths.has(row.path));
+      const jsBefore = jsBeforeRows.length;
+      const cssBefore = cssBeforeRows.length;
       const statusBefore = await viewerStatusState(page);
       const portalBefore = await page.locator('.yarl__portal').count();
       record(
         'viewer/keyboard-focus-no-duplicate-fetch',
-        jsBefore === 1 &&
-          cssBefore === 1 &&
+        onceEach(jsBeforeRows, jsPaths) &&
+          onceEach(cssBeforeRows, cssPaths) &&
           statusBefore?.phase === 'loading' &&
           portalBefore === 0,
         JSON.stringify({ jsBefore, cssBefore, statusBefore, portalBefore, held })
@@ -2796,8 +2857,10 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       gate.resolve();
       await waitForViewerReady(page);
       const state = await viewerReadyState(page);
-      const jsAll = tracker.requests().filter((row) => jsPaths.has(row.path)).length;
-      const cssAll = tracker.requests().filter((row) => cssPaths.has(row.path)).length;
+      const jsAllRows = tracker.requests().filter((row) => jsPaths.has(row.path));
+      const cssAllRows = tracker.requests().filter((row) => cssPaths.has(row.path));
+      const jsAll = jsAllRows.length;
+      const cssAll = cssAllRows.length;
       await page.keyboard.press('Escape');
       await page.waitForFunction(() => !document.querySelector('.yarl__portal'), null, {
         timeout: 5000,
@@ -2805,8 +2868,8 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       const focusRestored = await focusIsTrigger(page);
       record(
         'viewer/keyboard-focus-opens-once',
-        jsAll === 1 &&
-          cssAll === 1 &&
+        onceEach(jsAllRows, jsPaths) &&
+          onceEach(cssAllRows, cssPaths) &&
           (state.src ?? '').endsWith(VIEWER_SLIDE_SRC) &&
           state.counter === VIEWER_SLIDE_COUNTER &&
           viewerStyledOk(state) &&
@@ -3004,11 +3067,16 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
     const { context, page, info } = await newViewerContext(browser, origin);
     try {
       await gotoHomeForViewer(page, origin, info);
+      if (!contentJsPath) {
+        record('viewer/js-failure-error-ui', false, 'viewer content JS asset missing');
+        record('viewer/js-recovery-outcome', false, 'viewer content JS asset missing');
+        return;
+      }
       const tracker = createAssetTracker(page, allViewerPaths);
       let aborted = false;
       await installViewerRoute(page, info, async (route, url) => {
         const path = url?.pathname ?? '';
-        if (jsPaths.has(path) && !aborted) {
+        if (path === contentJsPath && !aborted) {
           aborted = true;
           await route.abort('failed').catch(() => {});
           return;
@@ -3020,7 +3088,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       await trigger.click();
       const outcome = await waitForViewerErrorOrPortal(page, 8000);
       const status = await viewerStatusState(page);
-      const jsFailures = tracker.failures().filter((row) => jsPaths.has(row.path));
+      const jsFailures = failuresFor(tracker, contentJsPath);
       const errorUiOk =
         !outcome.portal &&
         outcome.error &&
@@ -3033,7 +3101,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       record(
         'viewer/js-failure-error-ui',
         errorUiOk && aborted && jsFailures.length >= 1,
-        JSON.stringify({ outcome, status, aborted, jsFailures })
+        JSON.stringify({ targetPath: contentJsPath, outcome, status, aborted, jsFailures })
       );
       if (!errorUiOk) {
         record('viewer/js-recovery-outcome', false, 'error UI absent (no deferred JS boundary)');
@@ -3071,10 +3139,15 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       if (settled.portal) {
         await waitForViewerReady(page);
       }
-      const jsRequests = tracker.requests().filter((row) => jsPaths.has(row.path));
-      const jsSuccess = tracker
-        .responses()
-        .filter((row) => jsPaths.has(row.path) && row.status >= 200 && row.status < 300);
+      const jsRequests = requestsFor(tracker, contentJsPath);
+      const jsSuccess = responsesFor(tracker, contentJsPath).filter(
+        (row) => row.status >= 200 && row.status < 300
+      );
+      const otherJsSuccess = stylesUrlJsPath
+        ? responsesFor(tracker, stylesUrlJsPath).filter(
+            (row) => row.status >= 200 && row.status < 300
+          ).length
+        : 0;
       const marker = await readDocumentMarker(page);
       const phases = await page.evaluate(() => window.__viewerPhases ?? []);
       if (settled.portal) {
@@ -3082,6 +3155,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
         const ok =
           jsRequests.length >= 2 &&
           jsSuccess.length >= 1 &&
+          otherJsSuccess >= 1 &&
           (state.src ?? '').endsWith(VIEWER_SLIDE_SRC) &&
           state.counter === VIEWER_SLIDE_COUNTER &&
           viewerStyledOk(state) &&
@@ -3090,6 +3164,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
         report.viewer.jsRefetch = {
           status: 'refetched',
           browser: report.browser?.version ?? null,
+          targetPath: contentJsPath,
           jsRequests: jsRequests.length,
           jsSuccessResponses: jsSuccess.length,
           phases,
@@ -3103,6 +3178,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
             branch: 'refetch',
             jsRequests: jsRequests.length,
             jsSuccess: jsSuccess.length,
+            otherJsSuccess,
             state,
             marker,
             navCount: info.navCount,
@@ -3118,7 +3194,8 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
           hasStatusButton(status2, 'Reload page');
         const stayedClosed =
           settled.portal === false && (await page.locator('.yarl__portal').count()) === 0;
-        const cachedRejection = jsRequests.length === 1 && jsSuccess.length === 0;
+        const cachedRejection =
+          jsRequests.length === 1 && jsSuccess.length === 0 && otherJsSuccess >= 1;
         const retryAttemptObserved = phases.some(
           (phase) => phase === 'loading' || phase === 'error'
         );
@@ -3132,6 +3209,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
         report.viewer.jsRefetch = {
           status: 'cached-rejection',
           browser: report.browser?.version ?? null,
+          targetPath: contentJsPath,
           jsRequests: jsRequests.length,
           jsSuccessResponses: jsSuccess.length,
           phases,
@@ -3153,6 +3231,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
             status: status2,
             jsRequests: jsRequests.length,
             jsSuccess: jsSuccess.length,
+            otherJsSuccess,
             phases,
             marker,
             navCount: info.navCount,
@@ -3166,6 +3245,343 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
     }
   });
 
+  await runCase('viewer/styles-url-js-recovery', async () => {
+    const { context, page, info } = await newViewerContext(browser, origin);
+    try {
+      await gotoHomeForViewer(page, origin, info);
+      if (!stylesUrlJsPath || !contentJsPath) {
+        record(
+          'viewer/styles-url-js-failure-ui',
+          false,
+          'viewer styles URL module not found in emitted assets'
+        );
+        record(
+          'viewer/styles-url-js-recovery',
+          false,
+          'viewer styles URL module not found in emitted assets'
+        );
+        return;
+      }
+      const tracker = createAssetTracker(page, allViewerPaths);
+      let aborted = false;
+      await installViewerRoute(page, info, async (route, url) => {
+        const path = url?.pathname ?? '';
+        if (path === stylesUrlJsPath && !aborted) {
+          aborted = true;
+          await route.abort('failed').catch(() => {});
+          return;
+        }
+        await route.continue().catch(() => {});
+      });
+      const trigger = viewerTrigger(page);
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.click();
+      const outcome = await waitForViewerErrorOrPortal(page, 8000);
+      const status = await viewerStatusState(page);
+      const urlFailures = failuresFor(tracker, stylesUrlJsPath);
+      const contentSuccess = responsesFor(tracker, contentJsPath).filter(
+        (row) => row.status >= 200 && row.status < 300
+      );
+      const cssRequestsBeforeRetry = [...cssPaths].reduce(
+        (total, path) => total + requestsFor(tracker, path).length,
+        0
+      );
+      const errorUiOk =
+        !outcome.portal &&
+        outcome.error &&
+        status?.phase === 'error' &&
+        status.text.includes('Couldn’t load the photo viewer.') &&
+        hasStatusButton(status, 'Retry') &&
+        hasStatusButton(status, 'Cancel') &&
+        !hasStatusButton(status, 'Reload page') &&
+        status.position === 'fixed';
+      record(
+        'viewer/styles-url-js-failure-ui',
+        errorUiOk &&
+          aborted &&
+          urlFailures.length >= 1 &&
+          contentSuccess.length >= 1 &&
+          cssRequestsBeforeRetry === 0,
+        JSON.stringify({
+          outcome,
+          status,
+          aborted,
+          urlFailures,
+          contentSuccess: contentSuccess.length,
+          cssRequestsBeforeRetry,
+        })
+      );
+      if (!errorUiOk) {
+        record(
+          'viewer/styles-url-js-recovery',
+          false,
+          'error UI absent (styles URL failure not surfaced)'
+        );
+        return;
+      }
+      await recordDocumentMarker(page);
+      await page.evaluate(() => {
+        window.__viewerPhases = [];
+        window.__viewerLastPhase =
+          document
+            .querySelector('[data-photo-viewer-status]')
+            ?.getAttribute('data-photo-viewer-status') ?? null;
+        window.__viewerPhaseObserver = new MutationObserver(() => {
+          const phase =
+            document
+              .querySelector('[data-photo-viewer-status]')
+              ?.getAttribute('data-photo-viewer-status') ?? null;
+          if (phase !== window.__viewerLastPhase) {
+            window.__viewerLastPhase = phase;
+            window.__viewerPhases.push(phase);
+          }
+        });
+        window.__viewerPhaseObserver.observe(document.body, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          attributeFilter: ['data-photo-viewer-status'],
+        });
+      });
+      await page
+        .locator(VIEWER_STATUS_SELECTOR)
+        .getByRole('button', { name: 'Retry', exact: true })
+        .click();
+      const settled = await waitUntil(async () => {
+        if ((await page.locator('.yarl__portal').count()) > 0) return true;
+        const current = await viewerStatusState(page);
+        return current?.phase === 'error' && hasStatusButton(current, 'Reload page');
+      }, 8000);
+      const statusAfter = await viewerStatusState(page);
+      const portalAfter = await page.locator('.yarl__portal').count();
+      const marker = await readDocumentMarker(page);
+      const phases = await page.evaluate(() => window.__viewerPhases ?? []);
+      const urlRequests = requestsFor(tracker, stylesUrlJsPath);
+      const urlSuccess = responsesFor(tracker, stylesUrlJsPath).filter(
+        (row) => row.status >= 200 && row.status < 300
+      );
+      if (portalAfter > 0) {
+        await waitForViewerReady(page);
+        const state = await viewerReadyState(page);
+        const ok =
+          settled &&
+          urlRequests.length >= 2 &&
+          urlSuccess.length >= 1 &&
+          (state.src ?? '').endsWith(VIEWER_SLIDE_SRC) &&
+          state.counter === VIEWER_SLIDE_COUNTER &&
+          viewerStyledOk(state) &&
+          marker === 'unchanged' &&
+          info.navCount === 1;
+        report.viewer.stylesUrlJsRefetch = {
+          status: 'refetched',
+          browser: report.browser?.version ?? null,
+          targetPath: stylesUrlJsPath,
+          requests: urlRequests.length,
+          successResponses: urlSuccess.length,
+          phases,
+          navigations: info.navCount,
+          successfulRefetch: { status: 'verified' },
+        };
+        record(
+          'viewer/styles-url-js-recovery',
+          ok,
+          JSON.stringify({
+            branch: 'refetch',
+            urlRequests: urlRequests.length,
+            urlSuccess: urlSuccess.length,
+            state,
+            marker,
+            navCount: info.navCount,
+            phases,
+          })
+        );
+      } else {
+        const retryAttemptObserved = phases.some(
+          (phase) => phase === 'loading' || phase === 'error'
+        );
+        const reloadAvailable =
+          statusAfter?.phase === 'error' &&
+          hasStatusButton(statusAfter, 'Retry') &&
+          hasStatusButton(statusAfter, 'Cancel') &&
+          hasStatusButton(statusAfter, 'Reload page');
+        const cachedRejection = urlRequests.length === 1 && urlSuccess.length === 0;
+        const ok =
+          settled &&
+          reloadAvailable &&
+          cachedRejection &&
+          retryAttemptObserved &&
+          portalAfter === 0 &&
+          marker === 'unchanged' &&
+          info.navCount === 1;
+        report.viewer.stylesUrlJsRefetch = {
+          status: 'cached-rejection',
+          browser: report.browser?.version ?? null,
+          targetPath: stylesUrlJsPath,
+          requests: urlRequests.length,
+          successResponses: urlSuccess.length,
+          phases,
+          navigations: info.navCount,
+          cachedRejectionProven: cachedRejection,
+          retryAttemptObserved,
+          reloadOffered: reloadAvailable,
+          successfulRefetch: {
+            status: 'pending',
+            reason:
+              'browser cached the rejected module (no second network transfer); retriable module loading needs a capable browser',
+          },
+        };
+        record(
+          'viewer/styles-url-js-recovery',
+          ok,
+          JSON.stringify({
+            branch: 'cached-rejection',
+            settled,
+            statusAfter,
+            urlRequests: urlRequests.length,
+            urlSuccess: urlSuccess.length,
+            phases,
+            marker,
+            navCount: info.navCount,
+            cachedRejection,
+            retryAttemptObserved,
+            reloadAvailable,
+          })
+        );
+      }
+      if (
+        (await page
+          .locator(`${VIEWER_STATUS_SELECTOR}[data-photo-viewer-status="error"]`)
+          .count()) > 0
+      ) {
+        await page
+          .locator(VIEWER_STATUS_SELECTOR)
+          .getByRole('button', { name: 'Cancel', exact: true })
+          .click();
+        await page.waitForFunction(
+          () =>
+            !document.querySelector('[data-photo-viewer-status]') &&
+            !document.querySelector('.yarl__portal'),
+          null,
+          { timeout: 5000 }
+        );
+        const focused = await focusIsTrigger(page);
+        const markerAfterCancel = await readDocumentMarker(page);
+        record(
+          'viewer/styles-url-js-cancel',
+          focused && markerAfterCancel === 'unchanged' && info.navCount === 1,
+          JSON.stringify({ focused, marker: markerAfterCancel, navCount: info.navCount })
+        );
+      }
+      await page.evaluate(() => window.__viewerPhaseObserver?.disconnect());
+    } finally {
+      await context.close();
+    }
+  });
+
+  await runCase('viewer/styles-url-last-resort-reload', async () => {
+    const { context, page, info } = await newViewerContext(browser, origin);
+    try {
+      await gotoHomeForViewer(page, origin, info);
+      if (!stylesUrlJsPath || !contentJsPath) {
+        record(
+          'viewer/styles-url-last-resort-reload',
+          false,
+          'viewer styles URL module not found in emitted assets'
+        );
+        return;
+      }
+      let abortedCount = 0;
+      await installViewerRoute(page, info, async (route, url) => {
+        const path = url?.pathname ?? '';
+        if (path === stylesUrlJsPath) {
+          abortedCount += 1;
+          await route.abort('failed').catch(() => {});
+          return;
+        }
+        await route.continue().catch(() => {});
+      });
+      const trigger = viewerTrigger(page);
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.click();
+      const first = await waitForViewerErrorOrPortal(page, 8000);
+      const status1 = await viewerStatusState(page);
+      const initialOk =
+        !first.portal &&
+        first.error &&
+        hasStatusButton(status1, 'Retry') &&
+        hasStatusButton(status1, 'Cancel') &&
+        !hasStatusButton(status1, 'Reload page');
+      if (!initialOk) {
+        record(
+          'viewer/styles-url-last-resort-reload',
+          false,
+          `initial error UI absent: ${JSON.stringify({ first, status1 })}`
+        );
+        return;
+      }
+      await page
+        .locator(VIEWER_STATUS_SELECTOR)
+        .getByRole('button', { name: 'Retry', exact: true })
+        .click();
+      const ready = await waitUntil(async () => {
+        const current = await viewerStatusState(page);
+        return (
+          current?.phase === 'error' &&
+          hasStatusButton(current, 'Retry') &&
+          hasStatusButton(current, 'Cancel') &&
+          hasStatusButton(current, 'Reload page')
+        );
+      }, 8000);
+      if (!ready) {
+        record(
+          'viewer/styles-url-last-resort-reload',
+          false,
+          `Reload page never appeared after explicit JS retry: ${JSON.stringify(await viewerStatusState(page))}`
+        );
+        return;
+      }
+      const noNavBefore = info.navCount === 1;
+      await recordDocumentMarker(page);
+      const reloadButton = page
+        .locator(VIEWER_STATUS_SELECTOR)
+        .getByRole('button', { name: 'Reload page', exact: true });
+      const navPromise = page.waitForEvent('framenavigated', {
+        predicate: (frame) => frame === page.mainFrame(),
+        timeout: 10_000,
+      });
+      await reloadButton.click();
+      await navPromise;
+      await page.waitForLoadState('domcontentloaded', { timeout: 15_000 }).catch(() => {});
+      await page.waitForTimeout(1200);
+      const marker = await readDocumentMarker(page);
+      const portalAfter = await page.locator('.yarl__portal').count();
+      const statusAfter = await page.locator(VIEWER_STATUS_SELECTOR).count();
+      const ok =
+        ready &&
+        noNavBefore &&
+        abortedCount >= 1 &&
+        info.navCount === 2 &&
+        marker === null &&
+        portalAfter === 0 &&
+        statusAfter === 0;
+      record(
+        'viewer/styles-url-last-resort-reload',
+        ok,
+        JSON.stringify({
+          ready,
+          noNavBefore,
+          abortedCount,
+          navCount: info.navCount,
+          marker,
+          portalAfter,
+          statusAfter,
+        })
+      );
+    } finally {
+      await context.close();
+    }
+  });
+
   await runCase('viewer/selection-race-during-load', async () => {
     const { context, page, info } = await newViewerContext(browser, origin);
     const gate = Promise.withResolvers();
@@ -3174,7 +3590,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       let held = 0;
       await installViewerRoute(page, info, async (route, url) => {
         const path = url?.pathname ?? '';
-        if (jsPaths.has(path) && held === 0) {
+        if (path === contentJsPath && held === 0) {
           held += 1;
           await gate.promise;
           await route.continue().catch(() => {});
@@ -3229,6 +3645,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
     const { context, page, info } = await newViewerContext(browser, origin);
     try {
       await gotoHomeForViewer(page, origin, info);
+      const tracker = createAssetTracker(page, allViewerPaths);
       let abortedCount = 0;
       await installViewerRoute(page, info, async (route, url) => {
         const path = url?.pathname ?? '';
@@ -3251,8 +3668,16 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
           (button) => (button.textContent ?? '').trim() === 'Reload page'
         ),
       }));
+      const failedJsPaths = new Set(
+        tracker
+          .failures()
+          .filter((row) => jsPaths.has(row.path))
+          .map((row) => row.path)
+      );
+      const allJsFailed = [...jsPaths].every((path) => failedJsPaths.has(path));
       const ok =
-        abortedCount >= 1 &&
+        allJsFailed &&
+        abortedCount >= jsPaths.size &&
         !ui.portal &&
         !ui.status &&
         !ui.reload &&
@@ -3263,6 +3688,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
         ok,
         JSON.stringify({
           abortedCount,
+          failedJsPaths: [...failedJsPaths],
           ...ui,
           navCount: info.navCount,
           pageErrors: info.pageErrors,
@@ -3492,7 +3918,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       let held = 0;
       await installViewerRoute(page, info, async (route, url) => {
         const path = url?.pathname ?? '';
-        if (jsPaths.has(path) && held === 0) {
+        if (path === contentJsPath && held === 0) {
           held += 1;
           await gate.promise;
           await route.continue().catch(() => {});
@@ -3567,7 +3993,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       let held = 0;
       await installViewerRoute(page, info, async (route, url) => {
         const path = url?.pathname ?? '';
-        if (jsPaths.has(path) && held === 0) {
+        if (path === contentJsPath && held === 0) {
           held += 1;
           await gate.promise;
           await route.continue().catch(() => {});
@@ -3638,7 +4064,7 @@ async function runViewerWalk({ browser, report, origin, checkout }) {
       let held = 0;
       await installViewerRoute(page, info, async (route, url) => {
         const path = url?.pathname ?? '';
-        if (jsPaths.has(path) && held === 0) {
+        if (path === contentJsPath && held === 0) {
           held += 1;
           await gate.promise;
           await route.continue().catch(() => {});

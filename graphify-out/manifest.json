@@ -7082,15 +7082,15 @@
     "semantic_hash": ""
   },
   "apps/landing/src/lib/viewer-load.test.ts": {
-    "mtime": 1798019669.7264073,
-    "seen": 1798020896.1296263,
-    "ast_hash": "2697741fcc573e46d5f1b7cd391f91b3",
+    "mtime": 1798021658.5017421,
+    "seen": 1798021777.236941,
+    "ast_hash": "c74254105c8d92b3a5fe768fc7b09691",
     "semantic_hash": ""
   },
   "apps/landing/src/lib/viewer-load.ts": {
-    "mtime": 1798020802.7257264,
-    "seen": 1798020896.1296275,
-    "ast_hash": "5a4f3a0442ec34add0d08e38ef7de77b",
+    "mtime": 1798021653.4505422,
+    "seen": 1798021777.2369473,
+    "ast_hash": "45108366fe817b06f941e12b8e34a512",
     "semantic_hash": ""
   },
   "apps/landing/src/lib/viewer-styles-url.ts": {
@@ -7106,9 +7106,9 @@
     "semantic_hash": ""
   },
   "scripts/probe-landing-entry.mjs": {
-    "mtime": 1798020373.1620197,
-    "seen": 1798020896.1299124,
-    "ast_hash": "03be1d062eff47621b7d1d4a3c27b5b8",
+    "mtime": 1798021658.6425421,
+    "seen": 1798021777.2536707,
+    "ast_hash": "6ad83d11a5716f6ef82d7859846fe6ce",
     "semantic_hash": ""
   },
   "docs/plans/2026-12-23-415-landing-entry-bundle.md": {

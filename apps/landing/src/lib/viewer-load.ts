@@ -16,6 +16,26 @@ export class ViewerLoadError extends Error {
   }
 }
 
+function asViewerLoadError(asset: ViewerAsset, error: unknown): ViewerLoadError {
+  return error instanceof ViewerLoadError ? error : new ViewerLoadError(asset, error);
+}
+
+// The sheet URL lives in its own dynamic module so Vite compiles and emits
+// the app-local CSS as a build-resolved URL. A failure to fetch that module
+// is a JavaScript failure (it is a rejected module import, cached by browsers
+// that predate retriable module loading), not a stylesheet failure: preserve
+// that asset class so an explicit retry can offer the user-only Reload page.
+export async function loadViewerStylesheetUrl(
+  importUrl: () => Promise<{ default: string }> = () => import('./viewer-styles-url')
+): Promise<string> {
+  try {
+    const { default: stylesheetUrl } = await importUrl();
+    return stylesheetUrl;
+  } catch (error) {
+    throw asViewerLoadError('js', error);
+  }
+}
+
 export interface PhotoViewerLoaderDeps {
   loadContent: () => Promise<PhotoViewerContentModule>;
   loadStyles: () => Promise<void>;
@@ -68,7 +88,7 @@ export function createPhotoViewerLoader(deps: PhotoViewerLoaderDeps): PhotoViewe
     try {
       raw = deps.loadContent();
     } catch (error) {
-      const failed = Promise.reject(new ViewerLoadError('js', error));
+      const failed = Promise.reject(asViewerLoadError('js', error));
       failed.catch(() => {});
       return failed;
     }
@@ -80,7 +100,7 @@ export function createPhotoViewerLoader(deps: PhotoViewerLoaderDeps): PhotoViewe
       },
       (error) => {
         contentFlight = null;
-        throw new ViewerLoadError('js', error);
+        throw asViewerLoadError('js', error);
       }
     );
     // A warm-only failure must stay silent until an explicit activation.
@@ -96,7 +116,7 @@ export function createPhotoViewerLoader(deps: PhotoViewerLoaderDeps): PhotoViewe
     try {
       raw = deps.loadStyles();
     } catch (error) {
-      const failed = Promise.reject(new ViewerLoadError('css', error));
+      const failed = Promise.reject(asViewerLoadError('css', error));
       failed.catch(() => {});
       return failed;
     }
@@ -107,7 +127,7 @@ export function createPhotoViewerLoader(deps: PhotoViewerLoaderDeps): PhotoViewe
       },
       (error) => {
         stylesFlight = null;
-        throw new ViewerLoadError('css', error);
+        throw asViewerLoadError('css', error);
       }
     );
     attempt.catch(() => {});
@@ -136,7 +156,7 @@ export function createPhotoViewerLoader(deps: PhotoViewerLoaderDeps): PhotoViewe
 const defaultLoader = createPhotoViewerLoader({
   loadContent: () => import('../components/PhotoViewerContent'),
   loadStyles: async () => {
-    const { default: stylesheetUrl } = await import('./viewer-styles-url');
+    const stylesheetUrl = await loadViewerStylesheetUrl();
     await loadStylesheet(stylesheetUrl);
   },
 });

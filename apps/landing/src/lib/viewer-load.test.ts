@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import {
   createPhotoViewerLoader,
   loadPhotoViewer,
+  loadViewerStylesheetUrl,
   type PhotoViewerContentModule,
   ViewerLoadError,
   warmPhotoViewer,
@@ -103,6 +104,39 @@ describe('the viewer loader lifecycle', () => {
     expect(styleRequests).toHaveLength(2);
     styleRequests[1]?.resolve();
     await expect(retry).resolves.toBe(content);
+  });
+
+  test('a styles URL module failure is classified as js', async () => {
+    const moduleError = new TypeError('Failed to fetch dynamically imported module');
+    await expect(loadViewerStylesheetUrl(() => Promise.reject(moduleError))).rejects.toMatchObject({
+      asset: 'js',
+      cause: moduleError,
+    });
+  });
+
+  test('an existing ViewerLoadError keeps its asset class through both flights', async () => {
+    const stylesModuleError = new ViewerLoadError('js', new Error('url chunk rejected'));
+    const stylesLoader = createPhotoViewerLoader({
+      loadContent: () => Promise.resolve(content),
+      loadStyles: () => Promise.reject(stylesModuleError),
+    });
+    await expect(stylesLoader.loadPhotoViewer()).rejects.toBe(stylesModuleError);
+
+    const contentError = new ViewerLoadError('css', new Error('content flight kept css'));
+    const contentLoader = createPhotoViewerLoader({
+      loadContent: () => Promise.reject(contentError),
+      loadStyles: () => Promise.resolve(),
+    });
+    await expect(contentLoader.loadPhotoViewer()).rejects.toBe(contentError);
+
+    const syncError = new ViewerLoadError('js', new Error('sync content throw'));
+    const syncLoader = createPhotoViewerLoader({
+      loadContent: () => {
+        throw syncError;
+      },
+      loadStyles: () => Promise.resolve(),
+    });
+    await expect(syncLoader.loadPhotoViewer()).rejects.toBe(syncError);
   });
 
   test('a failed warmup does not poison the next activation', async () => {
