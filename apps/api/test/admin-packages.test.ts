@@ -14,6 +14,7 @@ import { createRequestLogger } from '../src/observability/logger.js';
 import { createAdminPackage } from '../src/services/admin-packages.js';
 import { writeAuditRow } from '../src/services/audit.js';
 import { IMMUTABLE_CACHE_CONTROL } from '../src/services/media.js';
+import { derivePackageCover } from '../src/services/package-cover-renditions.js';
 import { signUpSession } from './helpers/auth.js';
 import { createTestDb } from './helpers/db.js';
 import { testEnv } from './helpers/env.js';
@@ -32,6 +33,11 @@ vi.mock('../src/services/audit.js', async (importOriginal) => {
   return { ...orig, writeAuditRow: vi.fn(orig.writeAuditRow) };
 });
 const mockedWriteAuditRow = vi.mocked(writeAuditRow);
+vi.mock('../src/services/package-cover-renditions.js', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../src/services/package-cover-renditions.js')>();
+  return { ...orig, derivePackageCover: vi.fn(orig.derivePackageCover) };
+});
+const mockedDerivePackageCover = vi.mocked(derivePackageCover);
 
 const url = process.env.TEST_DATABASE_URL as string;
 const db = createTestDb(url);
@@ -108,6 +114,11 @@ afterEach(async () => {
   );
   mockedWriteAuditRow.mockReset();
   mockedWriteAuditRow.mockImplementation(orig.writeAuditRow);
+  const origRenditions = await vi.importActual<
+    typeof import('../src/services/package-cover-renditions.js')
+  >('../src/services/package-cover-renditions.js');
+  mockedDerivePackageCover.mockReset();
+  mockedDerivePackageCover.mockImplementation(origRenditions.derivePackageCover);
 });
 
 describe('package admin reads', () => {
@@ -1378,6 +1389,67 @@ describe('package cover publication and ownership transitions (#411)', () => {
     expect(bucket.deleteCalls).not.toContain(finalKey);
     expect(bucket.object(finalKey)?.deleted).toBe(false);
     expect(imagesStub.inputSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('unexpected derivation throw logs a sanitized publish failure and still saves the underived JPEG', async () => {
+    const bucket = createCoverBucket({ [STAGING_A]: jpegSeed() });
+    const imagesStub = createImagesStub();
+    const lines = captureLines();
+    mockedDerivePackageCover.mockRejectedValueOnce(
+      new Error('forced derivation fault at covers/secret-key.jpg')
+    );
+    const res = await authed(
+      'POST',
+      '/api/v1/admin/service-packages',
+      'cover-derive-throw@sevendays.test',
+      save({
+        name: 'Derive Throw Package',
+        coverImageKey: STAGING_A,
+        frames: [],
+        inclusions: [],
+      }),
+      envFor(bucket, imagesStub, { COVER_RENDITIONS_ENABLED: 'on' })
+    );
+    expect(res.status).toBe(201);
+    const requestId = res.headers.get('x-request-id');
+    const body = (await res.json()) as SaveBody;
+    expect(body.coverImage).toBeNull();
+    const [row] = await db.select().from(servicePackages).where(eq(servicePackages.id, body.id));
+    const finalKey = row?.coverImageKey ?? '';
+    expect(finalKey).toMatch(/^covers\/[0-9a-f-]{36}\.jpg$/);
+    expect(body.coverImageUrl).toBe(`${BASE}/${finalKey}`);
+
+    const imageRows = await db.select().from(images);
+    expect(imageRows).toHaveLength(1);
+    expect(imageRows[0]).toMatchObject({
+      imageKey: finalKey,
+      purpose: 'package-cover',
+      status: 'underived',
+      originalKey: finalKey,
+      width: null,
+      height: null,
+      renditions: [],
+    });
+    const audits = await db.select().from(auditLog);
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ entityId: body.id, action: 'create' });
+    expect(bucket.liveKeys()).toEqual([finalKey]);
+    expect(bucket.deleteCalls).toEqual([STAGING_A]);
+
+    const media = parseLines(lines).filter((line) => line.evt === 'media_failure');
+    expect(media).toHaveLength(1);
+    expect(media[0]).toMatchObject({
+      op: 'publish',
+      reason: 'derive_threw',
+      requestId,
+    });
+    expect(String(media[0]?.correlationId)).toMatch(/^[0-9a-f-]{36}$/);
+    const joined = lines.join('\n');
+    expect(joined).not.toContain(finalKey);
+    expect(joined).not.toContain(STAGING_A);
+    expect(joined).not.toContain('covers/');
+    expect(joined).not.toContain('renditions/');
+    expect(joined).not.toContain('forced derivation fault');
   });
 
   it('late derivation failure still saves the JPEG on replacement and retires the old cover', async () => {

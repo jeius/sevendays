@@ -48,7 +48,11 @@ import { removeAdminPackage, saveAdminPackageUpdate } from '#/lib/admin.function
 import { adminPackageQueries } from '#/lib/cms-queries';
 import { FOCUS_ROW_CLASS } from '#/lib/focus-landing';
 import { buildRowFlipPayload } from '#/lib/package-editor-state';
-import { packageTableCoverAfterError, packageTableCoverSource } from '#/lib/package-thumbs';
+import {
+  type PackageTableCoverRow,
+  packageTableCoverAfterError,
+  packageTableCoverSource,
+} from '#/lib/package-thumbs';
 import { peso } from '#/lib/peso';
 import { blockerLines } from '#/lib/save-contract';
 import { filterByStatusSegment, type StatusSegment } from '#/lib/status-segment';
@@ -62,17 +66,12 @@ interface FlipInput {
 /** The pending posture's fixed four rows, stable keys, never reordered. */
 const PENDING_ROW_KEYS = ['row-1', 'row-2', 'row-3', 'row-4'];
 
-type PackageCoverRow = Pick<
-  ServicePackageRead,
-  'id' | 'updatedAt' | 'coverImageUrl' | 'coverImage'
->;
-
 /**
  * The 40×30 Cover cell (#411): converted rows load the private Thumbnail
  * proxy, falling back once to the default coverImageUrl on error; legacy
  * rows use coverImageUrl directly; no cover keeps the placeholder.
  */
-function PackageCoverCell({ row }: { row: PackageCoverRow }) {
+function PackageCoverCell({ row }: { row: PackageTableCoverRow }) {
   const [cover, setCover] = useState(() => packageTableCoverSource(row));
   if (cover.kind === 'empty') {
     return (

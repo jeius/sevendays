@@ -244,6 +244,13 @@ async function resolveCover(
   try {
     derivation = await derivePackageCover(env, finalKey);
   } catch {
+    if (log) {
+      logMediaFailure(log, {
+        op: 'publish',
+        reason: 'derive_threw',
+        ...(correlationId !== undefined ? { correlationId } : {}),
+      });
+    }
     derivation = {
       derived: false,
       width: null,
