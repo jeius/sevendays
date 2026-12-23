@@ -22,7 +22,7 @@
 
 import { spawn } from 'node:child_process';
 import { rmSync } from 'node:fs';
-import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -1463,6 +1463,437 @@ async function runImageCases() {
         `counter=${recovered.counter} src=${recovered.src} error=${recovered.hasError}`
       );
       await context.close();
+    }
+    viewerResponses = undefined;
+  }
+
+  // #410 task 4: delayed gallery images must not move home content, and the
+  // owner-selected Option A slots (portrait 4:5 / landscape 5:4 by original
+  // index parity, button-owned) must hold their ratio before and after decode.
+  // Static builtin hero, real featured-cover/service slots (aspect-boxed in
+  // the app already) and six held gallery responses alternating portrait /
+  // landscape by original index (0 portrait). Only image responses are
+  // held (page.route fulfil after release); route data loads normally.
+  // A buffered layout-shift observer is installed before navigation,
+  // fonts are awaited but images are not, then the page is measured,
+  // scrolled through the held lazy gallery, measured again, and the held
+  // images are released in groups of two with decode awaited per group.
+  // Rectangles are document-relative (scroll-independent; reduced motion
+  // disables the center-column drift). Shift attribution covers the
+  // gallery itself plus displaced siblings at/below it (following strips,
+  // footer, service/cover boxes) via serialized source descriptions and
+  // raw previous/current rects, preserved in the check details.
+  {
+    const delaySvg = (i) => {
+      const portrait = i % 2 === 0;
+      const width = portrait ? 900 : 1200;
+      const height = portrait ? 1200 : 900;
+      const fills = ['#1f6feb', '#d29922', '#2ea043', '#8250df', '#f85149', '#0891b2'];
+      return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="${width}" height="${height}" fill="${fills[i]}"/><circle cx="${width / 2}" cy="${height / 2}" r="${Math.min(width, height) / 4}" fill="#ffffff" opacity="0.85"/><text x="${width / 2}" y="${height / 2}" font-family="sans-serif" font-size="72" fill="#111111" text-anchor="middle">Delay ${i + 1} ${portrait ? 'portrait' : 'landscape'}</text></svg>`;
+    };
+    const delayUrl = (i) => `${stubOrigin}/images/gallery-delay-${i + 1}.svg`;
+    const evidenceDir = join(
+      checkout,
+      '.superpowers/sdd/2026-12-22-410-landing-image/task-4-green-delayed'
+    );
+    await mkdir(evidenceDir, { recursive: true });
+
+    const measureLandmarks = (page) =>
+      page.evaluate(() => {
+        const rectOf = (el, key) => {
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return {
+            key,
+            x: r.x + scrollX,
+            y: r.y + scrollY,
+            width: r.width,
+            height: r.height,
+            label: el.getAttribute('aria-label'),
+          };
+        };
+        const all = (selector, prefix) =>
+          [...document.querySelectorAll(selector)].map((el, i) => rectOf(el, `${prefix}-${i}`));
+        const landmarks = [
+          rectOf(
+            document.querySelector('[data-home-composition="darkroom-atelier"] > section'),
+            'hero'
+          ),
+          rectOf(document.querySelector('header'), 'header'),
+          rectOf(document.querySelector('header img'), 'header-logo'),
+          rectOf(document.querySelector('[data-strip="featured"]'), 'featured-strip'),
+          ...all('[data-strip="featured"] a[href^="/packages/"]', 'cover'),
+          rectOf(document.querySelector('[data-strip="gallery"]'), 'gallery-strip'),
+          rectOf(document.querySelector('[data-strip="services"]'), 'following-strip'),
+          ...all('[data-strip="services"] a[href^="/book"]', 'service'),
+          rectOf(document.querySelector('[data-strip="testimonials"]'), 'testimonials-strip'),
+          rectOf(document.querySelector('footer'), 'footer'),
+          rectOf(document.querySelector('footer img'), 'footer-logo'),
+        ].filter(Boolean);
+        const tiles = [...document.querySelectorAll('[data-strip="gallery"] button')].map(
+          (btn, i) => {
+            const img = btn.querySelector('img');
+            return {
+              ...rectOf(btn, `tile-${i}`),
+              src: img?.getAttribute('src') ?? null,
+              painted: Boolean(img?.complete && img.naturalWidth > 0),
+              naturalWidth: img?.naturalWidth ?? 0,
+              naturalHeight: img?.naturalHeight ?? 0,
+            };
+          }
+        );
+        return { landmarks, tiles };
+      });
+
+    for (const viewport of [
+      { width: 390, height: 844 },
+      { width: 1440, height: 900 },
+    ]) {
+      for (const theme of ['light', 'dark']) {
+        const label = `${viewport.width}x${viewport.height}-${theme}`;
+        const context = await browser.newContext({
+          viewport,
+          colorScheme: theme,
+          reducedMotion: 'reduce',
+        });
+        const page = await context.newPage();
+        page.setDefaultTimeout(15_000);
+        scenario.status = 200;
+        scenario.body = { rotationEnabled: false, frames: [] };
+        viewerResponses = loadingResponses('package-detail', 'long', EMPTY_SITE_SETTINGS, frame);
+        viewerResponses.delete('/api/v1/home-reel');
+        const galleryBody = viewerResponses.get('/api/v1/gallery').body;
+        galleryBody.photos = Array.from({ length: 6 }, (_, i) => ({
+          id: frame(61 + i).id,
+          photoUrl: delayUrl(i),
+          title: `Delay gallery ${i + 1}`,
+          caption: null,
+          categoryId: galleryBody.categories[0].id,
+        }));
+
+        const heldRequests = [];
+        const gatesByUrl = new Map();
+        const gateFor = (url) => {
+          if (!gatesByUrl.has(url)) gatesByUrl.set(url, Promise.withResolvers());
+          return gatesByUrl.get(url);
+        };
+        await page.route('**/images/gallery-delay-*.svg', async (route) => {
+          const url = route.request().url();
+          heldRequests.push(url);
+          await gateFor(url).promise;
+          const index = Number(/gallery-delay-(\d+)\.svg/.exec(url)[1]) - 1;
+          await route.fulfill({
+            status: 200,
+            contentType: 'image/svg+xml',
+            body: delaySvg(index),
+          });
+        });
+        await page.addInitScript(() => {
+          window.__410Shifts = [];
+          try {
+            new PerformanceObserver((list) => {
+              for (const entry of list.getEntries()) {
+                window.__410Shifts.push({
+                  value: entry.value,
+                  hadRecentInput: entry.hadRecentInput,
+                  startTime: entry.startTime,
+                  sources: (entry.sources ?? []).map((source) => {
+                    const node = source.node;
+                    let desc = null;
+                    try {
+                      if (node && node.nodeType === 1) {
+                        desc = {
+                          tag: node.tagName,
+                          ariaLabel: node.getAttribute('aria-label'),
+                          alt: node.getAttribute('alt'),
+                          strip: node.closest('[data-strip]')?.getAttribute('data-strip') ?? null,
+                          inGallery: Boolean(node.closest('[data-strip="gallery"]')),
+                          text: (node.innerText ?? node.textContent ?? '').trim().slice(0, 60),
+                        };
+                      }
+                    } catch {}
+                    const conv = (r) =>
+                      r
+                        ? { x: r.x + scrollX, y: r.y + scrollY, width: r.width, height: r.height }
+                        : null;
+                    return {
+                      node: desc,
+                      previousRect: conv(source.previousRect),
+                      currentRect: conv(source.currentRect),
+                    };
+                  }),
+                });
+              }
+            }).observe({ type: 'layout-shift', buffered: true });
+          } catch {}
+        });
+
+        await page.goto(`${base}/`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+        await page.waitForSelector('[data-strip="gallery"] button', { timeout: 30_000 });
+        await page.evaluate(() => document.fonts.ready);
+        await page.waitForTimeout(500);
+
+        // Scroll through the whole held lazy gallery (top to bottom in
+        // half-viewport steps, repeated) so every lazy image is requested.
+        for (let pass = 0; pass < 3 && heldRequests.length < 6; pass += 1) {
+          await page.evaluate(
+            async (step) => {
+              for (let y = 0; y < document.body.scrollHeight; y += step) {
+                scrollTo(0, y);
+                await new Promise((r) => setTimeout(r, 200));
+              }
+              scrollTo(0, document.body.scrollHeight);
+              await new Promise((r) => setTimeout(r, 300));
+            },
+            Math.round(viewport.height / 2)
+          );
+        }
+        const deadline = Date.now() + 10_000;
+        while (heldRequests.length < 6 && Date.now() < deadline) {
+          await page.waitForTimeout(250);
+        }
+        await page.evaluate(() => scrollTo(0, 0));
+        await page.waitForTimeout(500);
+        const before = await measureLandmarks(page);
+        const galleryTopBefore = before.landmarks.find((l) => l.key === 'gallery-strip')?.y ?? 0;
+        const beforeShiftCount = await page.evaluate(() => window.__410Shifts.length);
+        await page
+          .locator('[data-strip="gallery"]')
+          .scrollIntoViewIfNeeded()
+          .catch(() => {});
+        await page.screenshot({ path: join(evidenceDir, `${label}-before.png`) });
+
+        // Release by group of two, awaiting successful decode per group.
+        for (const group of [
+          [0, 1],
+          [2, 3],
+          [4, 5],
+        ]) {
+          for (const i of group) gateFor(delayUrl(i)).resolve();
+          await page.waitForFunction(
+            (idxs) => {
+              const imgs = [...document.querySelectorAll('[data-strip="gallery"] button img')];
+              return idxs.every((n) =>
+                imgs.some(
+                  (img) =>
+                    img.getAttribute('src')?.includes(`gallery-delay-${n + 1}.svg`) &&
+                    img.complete &&
+                    img.naturalWidth > 0
+                )
+              );
+            },
+            group,
+            { timeout: 10_000 }
+          );
+          await page.evaluate(async (idxs) => {
+            const imgs = [...document.querySelectorAll('[data-strip="gallery"] button img')];
+            await Promise.all(
+              imgs
+                .filter((img) =>
+                  idxs.some((n) => img.getAttribute('src')?.includes(`gallery-delay-${n + 1}.svg`))
+                )
+                .map((img) => img.decode().catch(() => {}))
+            );
+          }, group);
+        }
+        await page.waitForTimeout(500);
+        await page.evaluate(() => scrollTo(0, 0));
+        await page.waitForTimeout(300);
+        const after = await measureLandmarks(page);
+        await page
+          .locator('[data-strip="gallery"]')
+          .scrollIntoViewIfNeeded()
+          .catch(() => {});
+        await page.screenshot({ path: join(evidenceDir, `${label}-after.png`) });
+
+        const allShifts = await page.evaluate(() => window.__410Shifts);
+        const rawShifts = allShifts.slice(beforeShiftCount).filter((s) => !s.hadRecentInput);
+        const imageShifts = rawShifts.filter(
+          (entry) =>
+            entry.sources.length === 0 ||
+            entry.sources.some(
+              (source) =>
+                source.node?.inGallery ||
+                source.node?.strip != null ||
+                (source.node?.ariaLabel ?? '').startsWith('Delay gallery') ||
+                (source.currentRect?.y ?? -1) >= galleryTopBefore - 1 ||
+                (source.previousRect?.y ?? -1) >= galleryTopBefore - 1
+            )
+        );
+        console.log(
+          `DELAYED ${label} heldRequests=${heldRequests.length} rawShifts=${rawShifts.length} imageShifts=${imageShifts.length} before=${JSON.stringify(before)} after=${JSON.stringify(after)}`
+        );
+
+        const named = (m) => [
+          ...m.landmarks.map((l) => ({ key: l.key, ...l })),
+          ...m.tiles.map((t) => ({ key: t.key, ...t })),
+        ];
+        const afterByKey = new Map(named(after).map((r) => [r.key, r]));
+        let maxDeltaPx = 0;
+        const offenders = [];
+        for (const b of named(before)) {
+          const a = afterByKey.get(b.key);
+          if (!a) continue;
+          const d = {
+            key: b.key,
+            dx: Math.abs(a.x - b.x),
+            dy: Math.abs(a.y - b.y),
+            dw: Math.abs(a.width - b.width),
+            dh: Math.abs(a.height - b.height),
+          };
+          const md = Math.max(d.dx, d.dy, d.dw, d.dh);
+          maxDeltaPx = Math.max(maxDeltaPx, md);
+          if (md > 1) offenders.push(d);
+        }
+
+        // Option A ratio pin: geometric (expected height from the actual
+        // button width) per tile, mapped by original index parsed from its
+        // own src — never from photo metadata. Portrait 4:5 ⇒ h = w·5/4;
+        // landscape 5:4 ⇒ h = w·4/5. Measured on the button slot itself.
+        const ratioDeltas = (tiles) =>
+          tiles
+            .map((tile) => {
+              const match = /gallery-delay-(\d+)\.svg/.exec(tile.src ?? '');
+              if (!match) return null;
+              const orig = Number(match[1]) - 1;
+              const expectedHeight = orig % 2 === 0 ? (tile.width * 5) / 4 : (tile.width * 4) / 5;
+              return {
+                orig,
+                ratio: orig % 2 === 0 ? '4:5' : '5:4',
+                width: tile.width,
+                height: tile.height,
+                expectedHeight,
+                deltaPx: Math.abs(tile.height - expectedHeight),
+              };
+            })
+            .filter(Boolean)
+            .sort((a, b) => a.orig - b.orig);
+        const beforeRatios = ratioDeltas(before.tiles);
+        const afterRatios = ratioDeltas(after.tiles);
+        console.log(
+          `RATIOS ${label} before=${JSON.stringify(beforeRatios)} after=${JSON.stringify(afterRatios)}`
+        );
+
+        check(
+          `home/gallery-populated@${label}`,
+          after.tiles.length >= 6,
+          `tiles=${after.tiles.length}`
+        );
+        check(
+          `home/delayed-requests-painted@${label}`,
+          heldRequests.length >= 6 && after.tiles.filter((t) => t.painted).length >= 6,
+          `heldRequests=${heldRequests.length} painted=${after.tiles.filter((t) => t.painted).length}`
+        );
+        check(
+          `home/slots-reserved@${label}`,
+          before.tiles.length === after.tiles.length &&
+            before.tiles.every((tile) => tile.height > 0),
+          JSON.stringify(before.tiles)
+        );
+        check(
+          `home/gallery-slot-ratios-before-decode@${label}`,
+          beforeRatios.length >= 6 && beforeRatios.every((r) => r.deltaPx <= 1),
+          JSON.stringify(beforeRatios)
+        );
+        check(
+          `home/gallery-slot-ratios-after-decode@${label}`,
+          afterRatios.length >= 6 && afterRatios.every((r) => r.deltaPx <= 1),
+          JSON.stringify(afterRatios)
+        );
+        check(
+          `home/hero-tiles-following-strip-footer-stable@${label}`,
+          maxDeltaPx <= 1,
+          `delta=${maxDeltaPx}px offenders=${JSON.stringify(offenders)} rawShifts=${rawShifts.length} before=${JSON.stringify(before)} after=${JSON.stringify(after)}`
+        );
+        check(
+          `home/no-image-shifts@${label}`,
+          imageShifts.length === 0,
+          JSON.stringify(imageShifts)
+        );
+
+        // Thumbnail → viewer mapping over the unfiltered sequence: the
+        // slide must be the clicked photo at its ORIGINAL index (counter
+        // n/6), uncropped (contain, fixture natural size), however the
+        // columns happen to order the thumbnails in the DOM. Escape must
+        // close the viewer and restore focus to that exact button.
+        const openThumbnail = async (orig, kind) => {
+          const title = `Delay gallery ${orig + 1}`;
+          const trigger = page.locator('[data-strip="gallery"]').getByLabel(title, { exact: true });
+          await trigger.scrollIntoViewIfNeeded();
+          const placement = await trigger.evaluate((btn) => {
+            const column = btn.parentElement;
+            const grid = column?.parentElement;
+            return {
+              columnIndex: grid ? [...grid.children].indexOf(column) : -1,
+              domOrder: [...document.querySelectorAll('[data-strip="gallery"] button')].indexOf(
+                btn
+              ),
+            };
+          });
+          await trigger.click();
+          await waitForCounter(page, `${orig + 1} / 6`);
+          await page.waitForFunction(
+            (expected) => {
+              const img = document.querySelector('.yarl__slide_current img.yarl__slide_image');
+              return Boolean(
+                img?.getAttribute('src')?.endsWith(expected) &&
+                  img.complete &&
+                  img.naturalWidth > 0 &&
+                  !img.classList.contains('yarl__slide_image_loading')
+              );
+            },
+            `gallery-delay-${orig + 1}.svg`,
+            { timeout: 10_000 }
+          );
+          const slide = await page.evaluate(() => {
+            const img = document.querySelector('.yarl__slide_current img.yarl__slide_image');
+            return {
+              src: img?.getAttribute('src') ?? null,
+              alt: img?.getAttribute('alt') ?? null,
+              objectFit: img ? getComputedStyle(img).objectFit : null,
+              naturalWidth: img?.naturalWidth ?? 0,
+              naturalHeight: img?.naturalHeight ?? 0,
+              counter:
+                document.querySelector('.yarl__portal .yarl__counter')?.textContent?.trim() ?? null,
+            };
+          });
+          const expectedNatural =
+            orig % 2 === 0 ? { width: 900, height: 1200 } : { width: 1200, height: 900 };
+          check(
+            `home/thumbnail-${kind}@${label}`,
+            slide.counter === `${orig + 1} / 6` &&
+              (slide.src ?? '').endsWith(`gallery-delay-${orig + 1}.svg`) &&
+              slide.alt === title &&
+              slide.objectFit === 'contain' &&
+              slide.naturalWidth === expectedNatural.width &&
+              slide.naturalHeight === expectedNatural.height &&
+              (kind !== 'second-column' || placement.columnIndex === 1) &&
+              (kind !== 'last-row' || placement.domOrder >= 0),
+            `clicked=${title} orig=${orig} placement=${JSON.stringify(placement)} slide=${JSON.stringify(slide)}`
+          );
+          await page.keyboard.press('Escape');
+          await page.waitForFunction(() => !document.querySelector('.yarl__portal'), null, {
+            timeout: 10_000,
+          });
+          const focused = await page.evaluate(
+            (expected) => ({
+              tag: document.activeElement?.tagName ?? null,
+              ariaLabel: document.activeElement?.getAttribute('aria-label') ?? null,
+              expected,
+              viewerClosed: !document.querySelector('.yarl__portal'),
+            }),
+            title
+          );
+          check(
+            `home/thumbnail-${kind}-focus@${label}`,
+            focused.tag === 'BUTTON' && focused.ariaLabel === title && focused.viewerClosed,
+            JSON.stringify(focused)
+          );
+        };
+        if (viewport.width > 768) await openThumbnail(1, 'second-column');
+        await openThumbnail(5, 'last-row');
+        await context.close();
+      }
     }
     viewerResponses = undefined;
   }

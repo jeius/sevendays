@@ -413,12 +413,17 @@ export function HomeComposition({
                       type='button'
                       onClick={() => setViewerIndex(originalIndex)}
                       aria-label={photo.title ?? GALLERY_ALT_FALLBACK}
-                      className='group relative block w-full cursor-zoom-in overflow-hidden rounded-xl border border-white/10 bg-brand-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring'
+                      className={cn(
+                        'group relative block w-full cursor-zoom-in overflow-hidden rounded-xl border border-white/10 bg-brand-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring',
+                        // #410 Option A (owner-selected): the thumbnail slot owns
+                        // the reserved ratio; parity is the original photo index.
+                        originalIndex % 2 === 0 ? 'aspect-[4/5]' : 'aspect-[5/4]'
+                      )}
                     >
                       <LandingImage
                         image={imageForUrl(photo.photoUrl)}
                         alt={photo.title ?? GALLERY_ALT_FALLBACK}
-                        className='w-full object-cover object-[50%_20%] transition-transform duration-700 ease-out group-hover:scale-[1.03] motion-reduce:transition-none'
+                        className='absolute inset-0 size-full object-cover object-center transition-transform duration-700 ease-out group-hover:scale-[1.03] motion-reduce:transition-none'
                       />
                       <span
                         aria-hidden='true'
