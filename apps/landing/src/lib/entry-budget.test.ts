@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import type { EntryChunk, EntryGraph } from '../../entry-budget';
-import { measureEntry } from '../../entry-budget';
+import type { EntryBytes, EntryChunk, EntryGraph } from '../../entry-budget';
+import {
+  assertEntryBudget,
+  budgetFor,
+  ENTRY_BUDGET_CALIBRATION,
+  ENTRY_BUDGET_LIMITS,
+  landingEntryBudget,
+  measureEntry,
+} from '../../entry-budget';
 
 const EAGER_HOME_MODULE = '/repo/apps/landing/src/routes/index.tsx';
 const SPLIT_HOME_MODULE = '/repo/apps/landing/src/routes/index.tsx?tsr-split=component';
@@ -140,5 +147,141 @@ describe('measureEntry', () => {
       styles: graph.styles,
     };
     expect(() => measureEntry(missingEntry)).toThrow(/entry/i);
+  });
+});
+
+function clientBundle(actual: EntryBytes): Record<string, unknown> {
+  return {
+    'assets/root.css': {
+      type: 'asset',
+      fileName: 'assets/root.css',
+      source: 'c'.repeat(actual.cssBytes),
+    },
+    'assets/entry.js': {
+      type: 'chunk',
+      fileName: 'assets/entry.js',
+      code: 'j'.repeat(actual.jsBytes),
+      isEntry: true,
+      moduleIds: ['/repo/apps/landing/src/router.tsx'],
+      imports: [],
+      viteMetadata: { importedCss: new Set(['assets/root.css']) },
+    },
+    'assets/home.js': {
+      type: 'chunk',
+      fileName: 'assets/home.js',
+      code: '',
+      isEntry: false,
+      moduleIds: ['/repo/apps/landing/src/routes/index.tsx?tsr-split=component'],
+      imports: [],
+      viteMetadata: { importedCss: new Set() },
+    },
+  };
+}
+
+function runClientBuild(
+  plugin: ReturnType<typeof landingEntryBudget>,
+  actual: EntryBytes
+): string[] {
+  const messages: string[] = [];
+  const hook = plugin.generateBundle as unknown as {
+    handler: (
+      this: {
+        environment: {
+          config: { consumer: string; root: string };
+          logger: { info: (message: string) => void };
+        };
+      },
+      options: unknown,
+      bundle: Record<string, unknown>
+    ) => void;
+  };
+  hook.handler.call(
+    {
+      environment: {
+        config: { consumer: 'client', root: '/repo/apps/landing' },
+        logger: { info: (message: string) => messages.push(message) },
+      },
+    },
+    {},
+    clientBundle(actual)
+  );
+  return messages;
+}
+
+describe('entry budget', () => {
+  it('retains at least three quarters of every saving', () => {
+    const before = { jsBytes: 109, cssBytes: 27 };
+    const after = { jsBytes: 100, cssBytes: 20 };
+    const limits = budgetFor(before, after);
+    expect(limits).toEqual({ jsBytes: 102, cssBytes: 21 });
+  });
+
+  it('equality passes', () => {
+    const before = { jsBytes: 109, cssBytes: 27 };
+    const after = { jsBytes: 100, cssBytes: 20 };
+    const limits = budgetFor(before, after);
+    expect(() => assertEntryBudget(limits, limits)).not.toThrow();
+  });
+
+  it('one byte over either limit fails', () => {
+    const before = { jsBytes: 109, cssBytes: 27 };
+    const after = { jsBytes: 100, cssBytes: 20 };
+    const limits = budgetFor(before, after);
+    expect(() => assertEntryBudget({ jsBytes: 103, cssBytes: 10 }, limits)).toThrow(
+      /JS.*103.*102.*excess 1 B/i
+    );
+    expect(() => assertEntryBudget({ jsBytes: 90, cssBytes: 22 }, limits)).toThrow(
+      /CSS.*22.*21.*excess 1 B/i
+    );
+    expect(() => assertEntryBudget({ jsBytes: 103, cssBytes: 22 }, limits)).toThrow(
+      /JS.*103.*102.*CSS.*22.*21/i
+    );
+    expect(() => assertEntryBudget({ jsBytes: 102.5, cssBytes: 21 }, limits)).toThrow(
+      /nonnegative integer/i
+    );
+  });
+
+  it('no saving cannot be calibrated', () => {
+    const before = { jsBytes: 109, cssBytes: 27 };
+    const after = { jsBytes: 100, cssBytes: 20 };
+    expect(() => budgetFor(before, { ...after, cssBytes: 27 })).toThrow(/CSS.*positive saving/i);
+    expect(() => budgetFor({ ...before, jsBytes: 100 }, after)).toThrow(/JS.*positive saving/i);
+    expect(() => budgetFor(before, { ...after, jsBytes: 110 })).toThrow(/JS.*positive saving/i);
+    expect(() => budgetFor(before, { ...after, jsBytes: 99.5 })).toThrow(/nonnegative integer/i);
+    expect(() => budgetFor(before, { ...after, cssBytes: -1 })).toThrow(/nonnegative integer/i);
+  });
+
+  it('rebuilding never resets the limit', () => {
+    const limits = { ...ENTRY_BUDGET_LIMITS };
+    expect(limits).toEqual(
+      budgetFor(ENTRY_BUDGET_CALIBRATION.before, ENTRY_BUDGET_CALIBRATION.after)
+    );
+    expect(Object.isFrozen(ENTRY_BUDGET_LIMITS)).toBe(true);
+
+    const messages = runClientBuild(landingEntryBudget(), limits);
+    const log = messages.join('\n');
+    expect(log).toMatch(
+      new RegExp(`JS actual ${limits.jsBytes} B, budget ${limits.jsBytes} B`, 'i')
+    );
+    expect(log).toMatch(
+      new RegExp(`CSS actual ${limits.cssBytes} B, budget ${limits.cssBytes} B`, 'i')
+    );
+    expect(log).toMatch(/largest JS contributors:.*assets\/entry\.js/);
+    expect(log).toMatch(/largest CSS contributors:.*assets\/root\.css/);
+
+    expect(() =>
+      runClientBuild(landingEntryBudget(), {
+        jsBytes: limits.jsBytes + 1,
+        cssBytes: limits.cssBytes,
+      })
+    ).toThrow(new RegExp(`JS.*${limits.jsBytes + 1}.*${limits.jsBytes}`, 'i'));
+    expect(() =>
+      runClientBuild(landingEntryBudget(), {
+        jsBytes: limits.jsBytes,
+        cssBytes: limits.cssBytes + 1,
+      })
+    ).toThrow(new RegExp(`CSS.*${limits.cssBytes + 1}.*${limits.cssBytes}`, 'i'));
+    expect(ENTRY_BUDGET_LIMITS).toEqual(limits);
+    expect(() => runClientBuild(landingEntryBudget(), limits)).not.toThrow();
   });
 });

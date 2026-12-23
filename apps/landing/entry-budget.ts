@@ -22,6 +22,99 @@ export interface EntryReport {
   cssFiles: string[];
 }
 
+export type EntryBytes = {
+  jsBytes: number;
+  cssBytes: number;
+};
+
+const ENTRY_BYTE_FIELDS = [
+  ['jsBytes', 'JS'],
+  ['cssBytes', 'CSS'],
+] as const;
+
+function assertEntryBytes(value: EntryBytes, label: string): void {
+  if (!value || typeof value !== 'object') {
+    throw new Error(`${label} must provide JS and CSS byte counts`);
+  }
+  for (const [field, className] of ENTRY_BYTE_FIELDS) {
+    const bytes = value[field];
+    if (typeof bytes !== 'number' || !Number.isInteger(bytes) || bytes < 0) {
+      throw new Error(
+        `${label} ${className} byte count must be a nonnegative integer; received ${String(bytes)}`
+      );
+    }
+  }
+}
+
+export function budgetFor(before: EntryBytes, after: EntryBytes): EntryBytes {
+  assertEntryBytes(before, 'budget calibration before');
+  assertEntryBytes(after, 'budget calibration after');
+  const limits: EntryBytes = { jsBytes: 0, cssBytes: 0 };
+  for (const [field, className] of ENTRY_BYTE_FIELDS) {
+    const saving = before[field] - after[field];
+    if (saving <= 0) {
+      throw new Error(
+        `${className} entry budget cannot be calibrated without a positive saving: before ${before[field]} B, after ${after[field]} B`
+      );
+    }
+    limits[field] = after[field] + Math.floor(saving / 4);
+  }
+  return limits;
+}
+
+export function assertEntryBudget(actual: EntryBytes, limits: EntryBytes): void {
+  assertEntryBytes(actual, 'entry budget measurement');
+  assertEntryBytes(limits, 'entry budget limits');
+  const overages: string[] = [];
+  for (const [field, className] of ENTRY_BYTE_FIELDS) {
+    const excess = actual[field] - limits[field];
+    if (excess > 0) {
+      overages.push(
+        `${className} actual ${actual[field]} B, allowed ${limits[field]} B, excess ${excess} B`
+      );
+    }
+  }
+  if (overages.length > 0) {
+    throw new Error(`entry budget exceeded: ${overages.join('; ')}`);
+  }
+}
+
+/**
+ * Fixed, review-gated calibration pair for the landing homepage entry budget.
+ *
+ * Both sides are post-order client generateBundle totals measured by
+ * `measureEntry` on matched production builds with the same profile:
+ * - before: d5783401e7fe7a5685add4c661b6af5eab057ee7 (1046934 JS / 125572 CSS)
+ * - after: 18f7bf5164f3ffe023724a36648dde468ca1515e (1008093 JS / 118600 CSS)
+ *
+ * Build profile: Node v24.16.0, pnpm 11.24.0, Vite 8.2.2, Playwright 1.63.0,
+ * lockfile sha256 5a8dabbb2f74e8ac0c1057d2284c8296ba5bb96b453dd5140e1feb764e70c35f,
+ * VITE_SENTRY_* and VITE_POSTHOG_* unset, no .env or .dev.vars present.
+ * These are build measurements, not browser totals.
+ *
+ * Limits are derived once below. Rebuilding never ratchets them; any change to
+ * this pair or the limits requires explicit review and new evidence.
+ */
+export const ENTRY_BUDGET_CALIBRATION = Object.freeze({
+  before: Object.freeze({ jsBytes: 1046934, cssBytes: 125572 }),
+  after: Object.freeze({ jsBytes: 1008093, cssBytes: 118600 }),
+  beforeRevision: 'd5783401e7fe7a5685add4c661b6af5eab057ee7',
+  afterRevision: '18f7bf5164f3ffe023724a36648dde468ca1515e',
+  buildProfile: Object.freeze({
+    node: 'v24.16.0',
+    pnpm: '11.24.0',
+    vite: '8.2.2',
+    playwright: '1.63.0',
+    lockfileSha256: '5a8dabbb2f74e8ac0c1057d2284c8296ba5bb96b453dd5140e1feb764e70c35f',
+    telemetryEnv: 'VITE_SENTRY_* and VITE_POSTHOG_* unset',
+    envFiles: 'no .env or .dev.vars present',
+  }),
+});
+
+export const ENTRY_BUDGET_LIMITS: EntryBytes = Object.freeze(
+  budgetFor(ENTRY_BUDGET_CALIBRATION.before, ENTRY_BUDGET_CALIBRATION.after)
+);
+
 interface BundleAssetLike {
   type: 'asset';
   fileName: string;
@@ -297,10 +390,20 @@ function collectClientEntryGraph(bundle: BundleLike, root: string): EntryGraph {
   return { chunks, styles };
 }
 
+const LARGEST_CONTRIBUTOR_COUNT = 5;
+
+function contributorSummary(rows: { file: string; bytes: number }[]): string {
+  const shown = rows.slice(0, LARGEST_CONTRIBUTOR_COUNT);
+  const listed = shown.map((row) => `${row.file} ${row.bytes} B`).join(', ');
+  const remaining = rows.length - shown.length;
+  return remaining > 0 ? `${listed} (+${remaining} more)` : listed;
+}
+
 function logEntryReport(
   logger: { info: (message: string) => void },
   graph: EntryGraph,
-  report: EntryReport
+  report: EntryReport,
+  limits: EntryBytes
 ): void {
   const chunkBytes = new Map(graph.chunks.map((chunk) => [chunk.file, chunk.bytes]));
   const jsRows = report.jsFiles
@@ -313,6 +416,14 @@ function logEntryReport(
   logger.info(
     `[landing-entry-budget] client build report: JS ${report.jsBytes} B across ${report.jsFiles.length} files; CSS ${report.cssBytes} B across ${report.cssFiles.length} files`
   );
+  logger.info(
+    `[landing-entry-budget] JS actual ${report.jsBytes} B, budget ${limits.jsBytes} B, headroom ${limits.jsBytes - report.jsBytes} B`
+  );
+  logger.info(
+    `[landing-entry-budget] CSS actual ${report.cssBytes} B, budget ${limits.cssBytes} B, headroom ${limits.cssBytes - report.cssBytes} B`
+  );
+  logger.info(`[landing-entry-budget] largest JS contributors: ${contributorSummary(jsRows)}`);
+  logger.info(`[landing-entry-budget] largest CSS contributors: ${contributorSummary(cssRows)}`);
   for (const row of jsRows) {
     logger.info(`[landing-entry-budget] JS ${row.bytes} B ${row.file}`);
   }
@@ -332,7 +443,8 @@ export function landingEntryBudget(): Plugin {
         if (this.environment.config.consumer !== 'client') return;
         const graph = collectClientEntryGraph(bundle as BundleLike, this.environment.config.root);
         const report = measureEntry(graph);
-        logEntryReport(this.environment.logger, graph, report);
+        logEntryReport(this.environment.logger, graph, report, ENTRY_BUDGET_LIMITS);
+        assertEntryBudget(report, ENTRY_BUDGET_LIMITS);
       },
     },
   };

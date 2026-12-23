@@ -337,7 +337,6 @@
   "657": "M8 — Admin-CMS Latency Spec",
   "662": "ADR-0025: Read-through edge cache on the API's public catalog reads",
   "666": "card",
-  "667": "admin/src/router.tsx",
   "668": "ADR-0026: Region placement of the api worker — the SIN hint",
   "673": "split-critical-path: Keep Critical Config in Main Route File",
   "675": "Create Button Polish Spec",
