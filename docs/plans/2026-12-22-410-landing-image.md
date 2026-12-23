@@ -90,14 +90,16 @@ Paths beginning `components/` or `lib/` below are relative to `apps/landing/src/
 
 **Interfaces:** Add `imageForUrl(src: string): ResponsiveImageInput` to `lib/landing-image.ts`. Match **only** exact known `/photos/` paths for intrinsic dimensions; return `{ src }` for anything else. Keep `HERO_PHOTO: string`, `serviceBackground(name: string): string` and `serviceImage(service: Pick<StudioServiceWithBranches, 'name' | 'coverImageUrl'>): string` as strings. The real service cover still wins.
 
-| Under `apps/landing/public/photos/` | Intrinsic pixels | JPEG bytes (each WebP must be smaller) |
-| --- | ---: | ---: |
-| `cover_photo.webp` | 2000×1333 | 235678 |
-| `service-recovery.webp` | 1600×1063 | 265814 |
-| `service-framing.webp` | 1600×1067 | 258834 |
-| `service-id.webp` | 1600×2400 | 622968 |
-| `service-printing.webp` | 1600×1067 | 254989 |
-| `cover-portrait.webp` | 1600×2000 | 275071 |
+| Under `apps/landing/public/photos/` | Intrinsic pixels | JPEG bytes (each WebP must be smaller) | WebP bytes at q80 |
+| --- | ---: | ---: | ---: |
+| `cover_photo.webp` | 2000×1333 | 235678 | 122054 |
+| `service-recovery.webp` | 1600×1063 | 265814 | 128734 |
+| `service-framing.webp` | 1600×1067 | 258834 | 105982 |
+| `service-id.webp` | 1600×2400 | 622968 | 440096 |
+| `service-printing.webp` | 1600×1067 | 254989 | 100344 |
+| `cover-portrait.webp` | 1600×2000 | 275071 | 102126 |
+
+Recorded 2026-12-23 at the settled post-fix tree; `service-id.webp` was re-encoded through an Adobe RGB (1998)→sRGB pixel conversion because its source JPEG embeds an Adobe RGB profile (the other five sources carry sRGB profiles).
 
 - [✅] **Write red pins.** In `service-image.test.ts` switch each expected local URL to the table's `.webp` path and keep the CMS precedence case. In `landing-image.test.ts` parameterize the six rows plus unchanged `sd.png` (751×492). Update the loading probe's built-in hero expectation to `/photos/cover_photo.webp`, not a wildcard.
 
@@ -164,6 +166,8 @@ Paths beginning `components/` or `lib/` below are relative to `apps/landing/src/
 - [✅] **Implement** both slide builders using `imageForUrl` and `slideAttrs`. Reuse Task 1's selected URL, validated dimensions and loading policy. Pass candidates as `{ src, width, height }[]` only when supplied. Let the library determine viewer `sizes`; `carousel.imageProps` is for loading, not `src`, `srcSet` or callbacks. Do not provide `render.slide`: bypassing the library's load measurement breaks zoom on today's dimensionless URLs. Keep stable memoized slides, plugin sets, controls and focus restoration.
 - [✅] **Run green:** repeat both red commands and `pnpm --filter @sevendays/landing typecheck`. Require exit 0 with viewer assertions reported for all three entry points.
 - [✅] **Checkpoint:** `feat(landing): share image selection and lazy loading with both viewers`.
+
+  **Final-review amendment (2026-12-23):** both viewer carousels omit `imageProps`/`loading`; preloaded neighbours stay eager (YARL mounts `[index−preload, index+preload]`), because lazy `imageProps` could defer those neighbours on fast swipes and spec D10's lazy policy is scoped to the shared landing image component. The strict carousel pins use `toStrictEqual` without `imageProps`; the three viewer `*-lazy-slides` image-walk checks became non-lazy `*-slides-not-lazy` / `cover-slide-not-lazy` pins.
 
 ## Task 4: Reserve home gallery space and prove stability
 
