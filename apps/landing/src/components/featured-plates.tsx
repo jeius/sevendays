@@ -2,6 +2,7 @@ import type { ServicePackageRead } from '@sevendays/types';
 import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { peso } from '../lib/format';
+import { packageCoverImage } from '../lib/package-cover';
 import { CoverPanel } from './cover-panel';
 import { inclusionPhrase } from './inclusions-list';
 
@@ -61,6 +62,7 @@ export function FeaturedPlates({
                   <CoverPanel
                     name={p.name}
                     coverImageUrl={p.coverImageUrl}
+                    image={packageCoverImage(p, 'detail')}
                     className='absolute inset-0 size-full rounded-none object-cover transition-transform duration-700 ease-out group-hover:scale-[1.02] motion-reduce:transition-none motion-reduce:group-hover:scale-100'
                   />
                 </div>

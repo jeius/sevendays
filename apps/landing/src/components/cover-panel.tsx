@@ -1,5 +1,5 @@
 import { cn } from 'cn';
-import { imageForUrl } from '../lib/landing-image';
+import { imageForUrl, type ResponsiveImageInput } from '../lib/landing-image';
 import { LandingImage } from './landing-image';
 
 // The cover rule (M5 ticket #142): coverImageUrl present → the CMS-bound
@@ -16,16 +16,20 @@ import { LandingImage } from './landing-image';
 export function CoverPanel({
   name,
   coverImageUrl,
+  image,
   className,
 }: {
   name: string;
   coverImageUrl: string | null;
+  /** Pre-mapped responsive cover (#411); omitted callers keep URL-only imageForUrl. */
+  image?: ResponsiveImageInput | null;
   className?: string;
 }) {
-  if (coverImageUrl) {
+  const resolved = image ?? (coverImageUrl ? imageForUrl(coverImageUrl) : null);
+  if (resolved) {
     return (
       <LandingImage
-        image={imageForUrl(coverImageUrl)}
+        image={resolved}
         alt={name}
         className={cn('h-40 w-full rounded-lg object-cover', className)}
       />

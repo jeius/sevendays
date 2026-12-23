@@ -112,6 +112,46 @@ describe('coverSlides (the lone-image law, #336 D4/D5)', () => {
     });
     expect('description' in (slides[0] ?? {})).toBe(false);
   });
+
+  it('cover zoom receives all widths', () => {
+    const originalUrl = 'https://pub-test.r2.dev/covers/pkg-original.jpg';
+    const u800 = 'https://pub-test.r2.dev/covers/pkg-800.webp';
+    const u1600 = 'https://pub-test.r2.dev/covers/pkg-1600.webp';
+    const u2048 = 'https://pub-test.r2.dev/covers/pkg-2048.webp';
+    const slides = coverSlides({
+      name: 'The Wedding Package',
+      coverImageUrl: originalUrl,
+      coverImage: {
+        src: u1600,
+        width: 1600,
+        height: 1200,
+        srcset: [
+          { src: u800, width: 800, height: 600 },
+          { src: u1600, width: 1600, height: 1200 },
+          { src: u2048, width: 2048, height: 1536 },
+        ],
+      },
+    });
+    expect(slides).toHaveLength(1);
+    const slide = slides[0];
+    if (!slide) throw new Error('expected one cover slide');
+    expect(slide.srcSet?.map((candidate) => candidate.width)).toEqual([800, 1600, 2048]);
+    expect(slide.srcSet?.every((candidate) => candidate.width > 0 && candidate.height > 0)).toBe(
+      true
+    );
+    expect(slide.width).toBe(2048);
+    expect(slide.height).toBe(1536);
+    expect(slide.src).toBe(u2048);
+    expect(slide.alt).toBe('The Wedding Package');
+    expect(slide.src).not.toBe(originalUrl);
+    expect(slide.srcSet?.some((candidate) => candidate.src === originalUrl) ?? false).toBe(false);
+    expect('title' in slide).toBe(false);
+    expect('description' in slide).toBe(false);
+
+    expect(coverSlides({ name: 'Empty package', coverImageUrl: null, coverImage: null })).toEqual(
+      []
+    );
+  });
 });
 
 describe('the cover variant constants (#336 D4)', () => {

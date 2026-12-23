@@ -1,4 +1,4 @@
-import type { PublicGalleryPhoto } from '@sevendays/types';
+import type { PublicGalleryPhoto, ServicePackageRead } from '@sevendays/types';
 import type {
   CarouselSettings,
   ControllerSettings,
@@ -13,6 +13,7 @@ import type {
 // vitest graph never loads the plugin; the captions law typechecks without it).
 import type {} from 'yet-another-react-lightbox/plugins/captions';
 import { imageForUrl, type ResponsiveImageInput, responsiveImageAttrs } from './landing-image';
+import { packageCoverImage } from './package-cover';
 
 // The landing image viewer's pure seam (#336 D5): the slide mapping and the
 // pinned option vocabulary, in the gallery-tabs.ts lib-seam shape. The wall
@@ -106,11 +107,23 @@ export const VIEWER_LABELS: Labels = {
 // so the inertness is structural, not a render-site convention. The slide
 // carries the package name as its alt (the CoverPanel img's own alt law,
 // one source) and never a title or description: a lone image has no
-// caption law, and the same-URL cache win rides here too (the slide src IS
-// the coverImageUrl the panel already rendered).
-export function coverSlides(pkg: { name: string; coverImageUrl: string | null }): Slide[] {
-  if (!pkg.coverImageUrl) return [];
-  return [{ ...slideAttrs(imageForUrl(pkg.coverImageUrl)), alt: pkg.name }];
+// caption law. A converted cover goes through the shared package adapter
+// (#411), with the widest Rendition as the slide's default src so zoom has
+// every width; a URL-only legacy cover keeps the same-URL cache win.
+export function coverSlides(
+  pkg: { name: string } & Pick<ServicePackageRead, 'coverImageUrl' | 'coverImage'>
+): Slide[] {
+  const image = packageCoverImage(pkg, 'viewer');
+  if (!image) return [];
+  return [{ ...slideAttrs(largestCandidateAsSrc(image)), alt: pkg.name }];
+}
+
+function largestCandidateAsSrc(image: ResponsiveImageInput): ResponsiveImageInput {
+  if (!('candidates' in image)) return image;
+  const largest = image.candidates.reduce((widest, candidate) =>
+    candidate.width > widest.width ? candidate : widest
+  );
+  return { ...image, src: largest.src };
 }
 
 // The lone-image option vocabulary (D4): the single slide cannot loop, and
