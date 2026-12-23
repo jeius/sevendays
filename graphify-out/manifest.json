@@ -36,9 +36,9 @@
     "semantic_hash": "a648f14485559c8d15a9668bf875f35d"
   },
   "apps/admin/src/routeTree.gen.ts": {
-    "mtime": 1798018364.5309942,
-    "seen": 1798018870.026708,
-    "ast_hash": "64f67b57d79d0af94d92acd11b0eca67",
+    "mtime": 1798020415.8261232,
+    "seen": 1798020564.0201569,
+    "ast_hash": "661212ad97ca73af714e71314c0a2ef4",
     "semantic_hash": ""
   },
   "apps/admin/src/router.tsx": {
@@ -1000,9 +1000,9 @@
     "semantic_hash": ""
   },
   "docs/progress.md": {
-    "mtime": 1798018829.2479677,
-    "seen": 1798018870.0295827,
-    "ast_hash": "725da289d3979f85b20df9ff6f3c9178",
+    "mtime": 1798019146.5487084,
+    "seen": 1798020564.093673,
+    "ast_hash": "cfb8ee6b9c8091c51a90ac57e6bf53a4",
     "semantic_hash": ""
   },
   "docs/specs/2026-08-30-m1-real-data-layer-spec.md": {
@@ -3694,9 +3694,9 @@
     "semantic_hash": ""
   },
   "apps/admin/src/components/packages/packages-table.tsx": {
-    "mtime": 1798018358.6965945,
-    "seen": 1798018870.0262988,
-    "ast_hash": "1ca1b667ef68cbdb039f4a2adcbaa7e2",
+    "mtime": 1798020415.8305233,
+    "seen": 1798020564.01077,
+    "ast_hash": "e19a7ed9b7cb4b7359d42126c6fddeff",
     "semantic_hash": ""
   },
   "apps/admin/src/components/studio-services/studio-services-screen.tsx": {
@@ -3868,9 +3868,9 @@
     "semantic_hash": ""
   },
   "apps/api/src/services/admin-packages.ts": {
-    "mtime": 1798016404.107025,
-    "seen": 1798018870.0269017,
-    "ast_hash": "53b49f1bbe22af7f49b9245e3bd631f3",
+    "mtime": 1798020415.8217232,
+    "seen": 1798020564.0270538,
+    "ast_hash": "05b009fde2fa38477cd99a304bb91dfa",
     "semantic_hash": ""
   },
   "apps/api/src/services/admin-shared.test.ts": {
@@ -3916,9 +3916,9 @@
     "semantic_hash": ""
   },
   "apps/api/test/admin-packages.test.ts": {
-    "mtime": 1798016397.9646251,
-    "seen": 1798018870.0270004,
-    "ast_hash": "bef580cb74ccad6f9803ce5d0bc07f80",
+    "mtime": 1798020394.1825242,
+    "seen": 1798020564.0298011,
+    "ast_hash": "8484e49b8a87e436d3121a7b5eb10a81",
     "semantic_hash": ""
   },
   "apps/api/test/admin-studio-services.test.ts": {
@@ -7136,9 +7136,9 @@
     "semantic_hash": ""
   },
   "docs/plans/2026-12-23-411-service-package-cover-renditions.md": {
-    "mtime": 1798018831.2059639,
-    "seen": 1798018870.0295763,
-    "ast_hash": "5c2cb977b37a35c0f3a1a56131fbb495",
+    "mtime": 1798019146.5531085,
+    "seen": 1798020564.0936081,
+    "ast_hash": "75c40b1f9237d7bb6f5139a1724d5747",
     "semantic_hash": ""
   },
   "pnpm-lock.yaml": {

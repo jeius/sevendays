@@ -2,7 +2,6 @@
   "0": "Sevendays Service Catalog",
   "2": "Three separate Cloudflare Worker deployments (landing/admin/api)",
   "5": "landing package.json devDependencies",
-  "8": "admin/src/routeTree.gen.ts",
   "12": "packages/config package.json scripts",
   "14": "packages/types package.json",
   "18": "Shared TS config: base.json",
