@@ -9,8 +9,10 @@ import { buttonVariants } from '@sevendays/ui/components/button';
 import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { Phone } from 'lucide-react';
+import { imageForUrl } from '../lib/landing-image';
 import { NAV_LINKS } from '../lib/nav';
 import { footerContactFor, socialLinksFor } from '../lib/site-chrome';
+import { LandingImage } from './landing-image';
 
 // Site chrome, the ink band, the page's one dark frame, wearing the ruled
 // redesign (#164 Round 1; built M7 #223): the wordmark consumes the
@@ -51,7 +53,11 @@ export function SiteFooter({
             className='flex items-center gap-2.5 rounded-sm focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring'
           >
             <span className='relative flex size-9 shrink-0 items-center overflow-hidden rounded-md border-line-soft/40'>
-              <img src={settings.logoImageUrl ?? '/photos/sd.png'} alt='' aria-hidden='true' />
+              <LandingImage
+                image={imageForUrl(settings.logoImageUrl ?? '/photos/sd.png')}
+                alt=''
+                aria-hidden='true'
+              />
             </span>
             <span className='flex items-baseline gap-2.5'>
               <span className='font-sans font-medium text-xl tracking-tight text-white'>

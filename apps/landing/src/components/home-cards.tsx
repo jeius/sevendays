@@ -2,7 +2,9 @@ import type { StudioServiceWithBranches } from '@sevendays/types';
 import { Link } from '@tanstack/react-router';
 import { Phone } from 'lucide-react';
 import { peso } from '../lib/format';
+import { imageForUrl } from '../lib/landing-image';
 import { serviceImage } from '../lib/service-image';
+import { LandingImage } from './landing-image';
 
 // The ruled card system (#111 Track 2, variant D build target), reduced to
 // its surviving member at M7 #223: the service card. (The package-cover
@@ -24,12 +26,11 @@ export function ServiceImageCard({ service }: { service: StudioServiceWithBranch
           stand-ins are the documented no-cover fallback (owner ruling:
           the home stays photo-led with zero admin work). The treatment
           below is identical either way: the photo IS the card. */}
-      <img
-        src={serviceImage(service)}
+      <LandingImage
+        image={imageForUrl(serviceImage(service))}
         alt=''
         aria-hidden='true'
         className='absolute inset-0 size-full object-cover transition-transform duration-300 group-hover:scale-105'
-        loading='lazy'
       />
       {/* Owner ruling (#111, variant D reaction): tints so the labels stay
           legible even when the photo's color matches the text. Two layers:

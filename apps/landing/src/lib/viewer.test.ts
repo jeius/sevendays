@@ -8,6 +8,7 @@ import {
   MOSAIC_CAROUSEL,
   MOSAIC_CONTROLLER,
   photoSlides,
+  slideAttrs,
   VIEWER_LABELS,
 } from './viewer';
 
@@ -70,7 +71,7 @@ describe('the pinned option vocabulary (#336 D5/D6)', () => {
   });
 
   it('MOSAIC_CAROUSEL: the wall loops (finite false) on the library defaults, preload 2, 16px padding, 30% spacing, contain', () => {
-    expect(MOSAIC_CAROUSEL).toEqual({
+    expect(MOSAIC_CAROUSEL).toStrictEqual({
       finite: false,
       preload: 2,
       padding: '16px',
@@ -115,7 +116,7 @@ describe('coverSlides (the lone-image law, #336 D4/D5)', () => {
 
 describe('the cover variant constants (#336 D4)', () => {
   it('COVER_CAROUSEL: the lone image cannot loop (finite true) on the shared defaults', () => {
-    expect(COVER_CAROUSEL).toEqual({
+    expect(COVER_CAROUSEL).toStrictEqual({
       finite: true,
       preload: 2,
       padding: '16px',
@@ -127,5 +128,33 @@ describe('the cover variant constants (#336 D4)', () => {
   it('COVER_RENDER: both arrows render null, the library’s named hide (no arrows at all)', () => {
     expect(COVER_RENDER.buttonPrev?.()).toBe(null);
     expect(COVER_RENDER.buttonNext?.()).toBe(null);
+  });
+});
+
+// Task 1's candidate values, replayed through the viewer adapter (#410
+// task 3): the library gets a candidate ARRAY, never an HTML srcset string
+// or a sizes string (it derives viewer sizes itself).
+const set = {
+  src: '/a.webp',
+  sizes: '(max-width: 600px) 100vw, 50vw',
+  candidates: [
+    { src: '/a.webp', width: 400, height: 300 },
+    { src: '/b.webp', width: 800, height: 600 },
+  ],
+} as const;
+
+describe('slideAttrs (the shared image policy, adapted for the library)', () => {
+  it('plain slides reuse the wall URL; no false dimensions', () => {
+    expect(slideAttrs({ src: '/cms.jpg' })).toStrictEqual({ src: '/cms.jpg' });
+    expect(coverSlides({ name: 'Studio', coverImageUrl: null })).toEqual([]);
+  });
+
+  it('viewer gets a candidate array, not an HTML srcset or sizes', () => {
+    expect(slideAttrs(set)).toStrictEqual({
+      src: '/a.webp',
+      width: 400,
+      height: 300,
+      srcSet: set.candidates,
+    });
   });
 });

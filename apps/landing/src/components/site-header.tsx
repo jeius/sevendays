@@ -4,7 +4,9 @@ import { ThemeToggle } from '@sevendays/ui/components/theme-toggle';
 import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { Phone } from 'lucide-react';
+import { imageForUrl } from '../lib/landing-image';
 import { NAV_LINKS } from '../lib/nav';
+import { LandingImage } from './landing-image';
 import { MobileNav } from './mobile-nav';
 
 // Site chrome, the ruled pass C "Sticky ink bar" (#164 Round 1, owner
@@ -31,7 +33,11 @@ export function SiteHeader({ settings }: { settings: SiteSettings }) {
           className='flex items-center gap-2.5 rounded-sm focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring'
         >
           <span className='flex size-9 shrink-0 items-center overflow-hidden rounded-md border-line-soft/40'>
-            <img src={settings.logoImageUrl ?? '/photos/sd.png'} alt='' aria-hidden='true' />
+            <LandingImage
+              image={imageForUrl(settings.logoImageUrl ?? '/photos/sd.png')}
+              alt=''
+              aria-hidden='true'
+            />
           </span>
           <span className='flex items-baseline gap-2.5'>
             <span className='font-sans font-medium text-xl tracking-tight text-white'>

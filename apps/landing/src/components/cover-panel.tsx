@@ -1,4 +1,6 @@
 import { cn } from 'cn';
+import { imageForUrl } from '../lib/landing-image';
+import { LandingImage } from './landing-image';
 
 // The cover rule (M5 ticket #142): coverImageUrl present → the CMS-bound
 // photo (object-cover, alt = the package name, lazy); null → today's
@@ -22,10 +24,9 @@ export function CoverPanel({
 }) {
   if (coverImageUrl) {
     return (
-      <img
-        src={coverImageUrl}
+      <LandingImage
+        image={imageForUrl(coverImageUrl)}
         alt={name}
-        loading='lazy'
         className={cn('h-40 w-full rounded-lg object-cover', className)}
       />
     );

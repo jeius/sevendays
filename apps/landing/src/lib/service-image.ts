@@ -7,11 +7,11 @@ import type { StudioServiceWithBranches } from '@sevendays/types';
 // with zero admin work: every service always renders a photo).
 export function serviceBackground(name: string): string {
   const n = name.toLowerCase();
-  if (n.includes('recover')) return '/photos/service-recovery.jpg';
-  if (n.includes('fram')) return '/photos/service-framing.jpg';
-  if (n.includes('id') || n.includes('portrait')) return '/photos/service-id.jpg';
-  if (n.includes('print') || n.includes('tarp')) return '/photos/service-printing.jpg';
-  return '/photos/cover-portrait.jpg';
+  if (n.includes('recover')) return '/photos/service-recovery.webp';
+  if (n.includes('fram')) return '/photos/service-framing.webp';
+  if (n.includes('id') || n.includes('portrait')) return '/photos/service-id.webp';
+  if (n.includes('print') || n.includes('tarp')) return '/photos/service-printing.webp';
+  return '/photos/cover-portrait.webp';
 }
 
 // The one precedence helper both service cards consume: the resolved cover

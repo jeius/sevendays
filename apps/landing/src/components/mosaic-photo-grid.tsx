@@ -1,8 +1,10 @@
 import type { PublicGalleryPhoto } from '@sevendays/types';
 import { cn } from 'cn';
 import { useMemo, useState } from 'react';
+import { imageForUrl } from '../lib/landing-image';
 import { spanFor } from '../lib/mosaic';
 import { GALLERY_ALT_FALLBACK, photoSlides } from '../lib/viewer';
+import { LandingImage } from './landing-image';
 import { PhotoViewer } from './photo-viewer';
 import { Reveal } from './reveal';
 
@@ -48,11 +50,10 @@ export function MosaicPhotoGrid({
               onClick={() => setViewerIndex(i)}
               className='block h-full w-full cursor-zoom-in rounded-xl focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-focus-ring focus-visible:ring-inset'
             >
-              <img
-                src={photo.photoUrl}
+              <LandingImage
+                image={imageForUrl(photo.photoUrl)}
                 alt={photo.title ?? GALLERY_ALT_FALLBACK}
                 className='h-full w-full object-cover'
-                loading='lazy'
               />
             </button>
             {captions && photo.caption ? (
