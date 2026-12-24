@@ -7160,15 +7160,15 @@
     "semantic_hash": ""
   },
   "packages/db/scripts/v1-db-carry.mjs": {
-    "mtime": 1798078973.8454554,
-    "seen": 1798081173.6864116,
-    "ast_hash": "51b4a699ab3069c34b84303bb0ba68bb",
+    "mtime": 1798122783.0809648,
+    "seen": 1798123320.3673306,
+    "ast_hash": "42934e71fa74bf47b12556574efff7f6",
     "semantic_hash": ""
   },
   "packages/db/src/v1-db-carry.test.ts": {
-    "mtime": 1798079656.940637,
-    "seen": 1798081173.6865246,
-    "ast_hash": "fc2a570781ce1cadeef9302ab77dfc7f",
+    "mtime": 1798122783.0849307,
+    "seen": 1798123320.369208,
+    "ast_hash": "6202a21814e2cd0cf7fdedc4d78916ab",
     "semantic_hash": ""
   },
   "packages/db/src/v1-db-media-source.ts": {
@@ -7196,9 +7196,9 @@
     "semantic_hash": ""
   },
   "docs/plans/2026-12-23-v1-db-migration.md": {
-    "mtime": 1798080722.8109055,
-    "seen": 1798081173.6878479,
-    "ast_hash": "c99b114066da90a0157d62df791941ba",
+    "mtime": 1798123278.302668,
+    "seen": 1798123320.399364,
+    "ast_hash": "9daf3acd69443342f52c0ca4dbdf9e0b",
     "semantic_hash": ""
   },
   "docs/specs/2026-12-23-v1-db-migration-spec.md": {
