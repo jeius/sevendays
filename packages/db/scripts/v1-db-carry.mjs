@@ -27,6 +27,12 @@
 // Output is counts and opaque blocker codes only: never selector values,
 // password hashes, credential material, media keys, personal emails,
 // secrets, connection strings, or full URLs.
+//
+// Source queries always run inside an explicit PostgreSQL READ ONLY
+// transaction per query (Supavisor poolers may silently drop startup
+// options). Non-loopback transaction-pooler port 6543 connections are
+// refused before connecting; session-pooler port 5432 is required for
+// both sides (ADR-0007).
 import { readFileSync, realpathSync } from 'node:fs';
 import process from 'node:process';
 import { checkServerIdentity as tlsCheckServerIdentity } from 'node:tls';
@@ -142,7 +148,21 @@ function parseExplicitConnection(connectionString, ca, label) {
   if (typeof ca !== 'string' || ca.trim().length === 0) {
     throw new SafeError('configuration_error', `${label} verify-full CA is required`);
   }
-  return { connectionString, host, port, database, user, pass, ca };
+  const connection = { connectionString, host, port, database, user, pass, ca };
+  assertSessionPoolerEndpoint(connection, label);
+  return connection;
+}
+
+// ADR-0007 / the migration plan require the session pooler (port 5432):
+// transaction pooling breaks session-level advisory locks. Loopback fixtures
+// are exempt so disposable local tests can use arbitrary mapped ports.
+export function assertSessionPoolerEndpoint(connection, label) {
+  if (connection.port === 6543 && !isLoopbackHost(connection.host)) {
+    throw new SafeError(
+      'session_pooler_required',
+      `${label} database connection must use the session pooler (port 5432)`
+    );
+  }
 }
 
 function loadDatabaseConnection(urlEnv, caEnv, label) {
@@ -279,6 +299,9 @@ function clientOptionsFor(connection, { readOnly, applicationName }) {
     TimeZone: 'UTC',
   };
   if (readOnly) connectionParams.default_transaction_read_only = 'on';
+  // default_transaction_read_only is best-effort only: Supavisor poolers can
+  // silently drop startup options, so read-only mode is enforced per query by
+  // wrapReadOnlyTransactionClient below, never by trusting this parameter.
   return {
     host: connection.host,
     port: connection.port,
@@ -298,20 +321,35 @@ async function openClient(connection, options) {
   return postgres(clientOptionsFor(connection, options));
 }
 
+// Per-query explicit READ ONLY transaction wrapper: no raw writable client
+// escapes, every query gets its own transaction (source counts are re-read
+// after apply for drift detection), and errors/results forward unchanged.
+export function wrapReadOnlyTransactionClient(client) {
+  const readOnlyClient = (strings, ...args) =>
+    client.begin('read only', (tx) => tx(strings, ...args));
+  readOnlyClient.unsafe = (...args) => client.begin('read only', (tx) => tx.unsafe(...args));
+  readOnlyClient.end = (...args) => client.end(...args);
+  return readOnlyClient;
+}
+
 async function createReadOnlySourceClientWithConnection(connection) {
-  let client;
+  assertSessionPoolerEndpoint(connection, 'source');
+  let rawClient;
   try {
-    client = await openClient(connection, {
+    rawClient = await openClient(connection, {
       readOnly: true,
       applicationName: 'v1-db-carry-source-ro',
     });
-    const rows = await client`show default_transaction_read_only`;
-    if (rows[0]?.default_transaction_read_only !== 'on') {
+    const wrapped = wrapReadOnlyTransactionClient(rawClient);
+    const probe = await wrapped.unsafe(
+      "select current_setting('transaction_read_only') as read_only"
+    );
+    if (probe[0]?.read_only !== 'on') {
       throw new SafeError('source_read_only_not_enforced');
     }
-    return client;
+    return wrapped;
   } catch (error) {
-    if (client) await client.end({ timeout: 5 }).catch(() => {});
+    if (rawClient) await rawClient.end({ timeout: 5 }).catch(() => {});
     throw error;
   }
 }
@@ -323,10 +361,12 @@ export async function createReadOnlySourceClient({ connectionString, ca }) {
 }
 
 async function openTargetReadOnlyClient(connection) {
-  return openClient(connection, {
+  assertSessionPoolerEndpoint(connection, 'target');
+  const rawClient = await openClient(connection, {
     readOnly: true,
     applicationName: 'v1-db-carry-target-ro',
   });
+  return wrapReadOnlyTransactionClient(rawClient);
 }
 
 async function openTargetWriteClient(connection) {

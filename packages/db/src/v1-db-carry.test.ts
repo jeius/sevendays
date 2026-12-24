@@ -107,6 +107,19 @@ const ALL_PUBLIC_TABLES = [
 ];
 
 type PgClient = ReturnType<typeof postgres>;
+type ReadOnlyCarryClient = {
+  (strings: TemplateStringsArray, ...args: unknown[]): Promise<Array<Record<string, unknown>>>;
+  unsafe: (...args: unknown[]) => Promise<Array<Record<string, unknown>>>;
+  end: (...args: unknown[]) => Promise<void>;
+};
+type CarryScriptModule = {
+  createReadOnlySourceClient: (options: {
+    connectionString: string;
+    ca: string;
+  }) => Promise<ReadOnlyCarryClient>;
+  wrapReadOnlyTransactionClient: (client: PgClient) => ReadOnlyCarryClient;
+  assertSessionPoolerEndpoint: (connection: { host: string; port: number }, label: string) => void;
+};
 type Blocker = { code: string; count?: number; table?: string };
 type CarryResult = {
   mode?: string;
@@ -190,8 +203,19 @@ function withHost(url: string, host: string): string {
   return parsed.toString();
 }
 
+function withHostPort(url: string, host: string, port: string): string {
+  const parsed = new URL(url);
+  parsed.hostname = host;
+  parsed.port = port;
+  return parsed.toString();
+}
+
 async function openPlain(url: string): Promise<PgClient> {
   return postgres(url, { prepare: false, max: 1, onnotice: () => {} });
+}
+
+async function loadCarryModule(): Promise<CarryScriptModule> {
+  return (await import(/* @vite-ignore */ CARRY_MODULE_URL)) as CarryScriptModule;
 }
 
 async function createPrefixFolder(count: number): Promise<{
@@ -1722,22 +1746,24 @@ describeCarry('v1 db carry (disposable local TLS PG17 fixtures)', () => {
   it('the real source client configuration refuses writes', async () => {
     const fixtures = requireFixtures();
     const { source } = await createPair('current');
-    const scriptModule = (await import(/* @vite-ignore */ CARRY_MODULE_URL)) as {
-      createReadOnlySourceClient: (options: {
-        connectionString: string;
-        ca: string;
-      }) => Promise<PgClient>;
-    };
+    const scriptModule = await loadCarryModule();
     const ca = await readFile(fixtures.sourceCaFile, 'utf8');
     const sourceClient = await scriptModule.createReadOnlySourceClient({
       connectionString: source.url,
       ca,
     });
     try {
-      const readOnly = await sourceClient`show default_transaction_read_only`;
-      expect(readOnly[0]?.default_transaction_read_only).toBe('on');
+      const readOnly = await sourceClient.unsafe(
+        "select current_setting('transaction_read_only') as read_only"
+      );
+      expect(readOnly[0]?.read_only).toBe('on');
       await expect(
         sourceClient`insert into print_sizes (code, description) values ('READONLY-NEGATIVE', 'x')`
+      ).rejects.toMatchObject({ code: '25006' });
+      await expect(
+        sourceClient.unsafe(
+          "insert into print_sizes (code, description) values ('READONLY-NEGATIVE-UNSAFE', 'x')"
+        )
       ).rejects.toMatchObject({ code: '25006' });
     } finally {
       await sourceClient.end({ timeout: 5 });
@@ -1745,11 +1771,116 @@ describeCarry('v1 db carry (disposable local TLS PG17 fixtures)', () => {
     const check = await openPlain(source.url);
     try {
       const rows = await check.unsafe(
-        "select count(*)::int as n from print_sizes where code = 'READONLY-NEGATIVE'"
+        "select count(*)::int as n from print_sizes where code like 'READONLY-NEGATIVE%'"
       );
       expect(rows[0]?.n).toBe(0);
     } finally {
       await check.end({ timeout: 5 });
+    }
+  });
+
+  it('the read-only transaction wrapper enforces READ ONLY independently of startup options and forwards query forms', async () => {
+    const { source } = await createPair('current');
+    const scriptModule = await loadCarryModule();
+    const raw = await openPlain(source.url);
+    const wrapped = scriptModule.wrapReadOnlyTransactionClient(raw);
+    try {
+      const rawDefault = await raw.unsafe('show default_transaction_read_only');
+      expect(rawDefault[0]?.default_transaction_read_only).toBe('off');
+      const tagged =
+        await wrapped`select current_setting('transaction_read_only') as read_only, ${7}::int as n`;
+      expect(tagged[0]).toEqual({ read_only: 'on', n: 7 });
+      const unsafeResult = await wrapped.unsafe(
+        "select $1::int as n, current_setting('transaction_read_only') as read_only",
+        [11],
+        { prepare: false }
+      );
+      expect(unsafeResult[0]).toEqual({ n: 11, read_only: 'on' });
+      await expect(
+        wrapped.unsafe(
+          "insert into print_sizes (code, description) values ('READONLY-WRAP-UNSAFE', 'x')"
+        )
+      ).rejects.toMatchObject({ code: '25006' });
+      await expect(
+        wrapped`insert into print_sizes (code, description) values ('READONLY-WRAP-TAGGED', 'x')`
+      ).rejects.toMatchObject({ code: '25006' });
+    } finally {
+      await wrapped.end({ timeout: 5 }).catch(() => {});
+    }
+    const check = await openPlain(source.url);
+    try {
+      const rows = await check.unsafe(
+        "select count(*)::int as n from print_sizes where code in ('READONLY-WRAP-UNSAFE', 'READONLY-WRAP-TAGGED')"
+      );
+      expect(rows[0]?.n).toBe(0);
+    } finally {
+      await check.end({ timeout: 5 });
+    }
+  });
+
+  it('dry-run rejects non-loopback transaction-pooler port 6543 pre-connect for source and target while loopback is exempt', async () => {
+    const { source, target } = await createPair('current');
+    const sourceClient = await openPlain(source.url);
+    const targetClient = await openPlain(target.url);
+    try {
+      const sourceBefore = await snapshotTables(sourceClient);
+      const targetBefore = await snapshotTables(targetClient);
+      const sourceJournalBefore = await readJournalRows(sourceClient);
+      const targetJournalBefore = await readJournalRows(targetClient);
+      const scriptModule = await loadCarryModule();
+      const startedAt = Date.now();
+      const sourceRun = await runCarry(
+        'dry-run',
+        baseScriptEnv(withHostPort(source.url, '203.0.113.10', '6543'), target.url)
+      );
+      expect(sourceRun.code).toBe(1);
+      expect(sourceRun.result?.status).toBe('error');
+      expect(sourceRun.result?.errorCode).toBe('session_pooler_required');
+      expect(sourceRun.result?.detail).toContain('source');
+      expectSanitized(sourceRun, [source.url, target.url, '203.0.113.10']);
+      expect(await snapshotTables(sourceClient)).toEqual(sourceBefore);
+      expect(await snapshotTables(targetClient)).toEqual(targetBefore);
+      expect(await readJournalRows(sourceClient)).toEqual(sourceJournalBefore);
+      expect(await readJournalRows(targetClient)).toEqual(targetJournalBefore);
+
+      const targetRun = await runCarry(
+        'dry-run',
+        baseScriptEnv(source.url, withHostPort(target.url, '203.0.113.10', '6543'))
+      );
+      expect(targetRun.code).toBe(1);
+      expect(targetRun.result?.status).toBe('error');
+      expect(targetRun.result?.errorCode).toBe('session_pooler_required');
+      expect(targetRun.result?.detail).toContain('target');
+      expectSanitized(targetRun, [source.url, target.url, '203.0.113.10']);
+      expect(Date.now() - startedAt).toBeLessThan(5000);
+      expect(await snapshotTables(sourceClient)).toEqual(sourceBefore);
+      expect(await snapshotTables(targetClient)).toEqual(targetBefore);
+      expect(await readJournalRows(sourceClient)).toEqual(sourceJournalBefore);
+      expect(await readJournalRows(targetClient)).toEqual(targetJournalBefore);
+
+      expect(() =>
+        scriptModule.assertSessionPoolerEndpoint({ host: 'localhost', port: 6543 }, 'source')
+      ).not.toThrow();
+      expect(() =>
+        scriptModule.assertSessionPoolerEndpoint({ host: '127.0.0.1', port: 6543 }, 'source')
+      ).not.toThrow();
+      expect(() =>
+        scriptModule.assertSessionPoolerEndpoint({ host: '::1', port: 6543 }, 'source')
+      ).not.toThrow();
+      expect(() =>
+        scriptModule.assertSessionPoolerEndpoint({ host: '203.0.113.10', port: 5432 }, 'source')
+      ).not.toThrow();
+      let thrown: unknown;
+      try {
+        scriptModule.assertSessionPoolerEndpoint({ host: '203.0.113.10', port: 6543 }, 'target');
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toMatchObject({ safeCode: 'session_pooler_required' });
+      expect((thrown as { safeDetail?: string }).safeDetail).toContain('target');
+    } finally {
+      await sourceClient.end({ timeout: 5 });
+      await targetClient.end({ timeout: 5 });
     }
   });
 
