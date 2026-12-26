@@ -75,7 +75,10 @@ export function HomeFrame({
 
   return (
     <div data-home-composition='darkroom-atelier'>
-      <section className='relative -mt-14 flex min-h-[82vh] items-end overflow-hidden bg-brand-ink pt-24 pb-14 md:pb-20'>
+      <section
+        data-hero=''
+        className='relative -mt-14 flex min-h-[82vh] items-end overflow-hidden bg-brand-ink pt-24 pb-14 md:pb-20'
+      >
         {background}
         <div
           aria-hidden='true'
