@@ -56,3 +56,9 @@ M5's CMS makes the studio's photographs first-class: package cover photos and a 
   bumps the timestamp: one thumb refetch per edit is the designed
   trade (timestamp versioning, not content hashing).
 - **2026-12-19:** ADR-0019 is partially superseded by ADR-0030: converted uploads no longer retain their Original, and the landing site serves Renditions.
+- **2026-12-26:** Decision 5's shared-bucket/shared-DB premise is superseded for
+  current operations: the owner confirmed on 2026-12-26 that teaser and v1 are
+  now fully separated at the resource level, each edition on its own Cloudflare
+  account, R2 bucket, and Supabase database. Decisions 1-4, the media pipeline,
+  and per-edition entity-lifecycle deletion stand unchanged; Decision 5's
+  accepted history above is preserved, not rewritten.
