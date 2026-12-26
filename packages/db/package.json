@@ -17,6 +17,14 @@
     "./catalog-rows": {
       "types": "./dist/catalog-rows.d.ts",
       "default": "./dist/catalog-rows.js"
+    },
+    "./v1-db-migration-plan": {
+      "types": "./dist/v1-db-migration-plan.d.ts",
+      "default": "./dist/v1-db-migration-plan.js"
+    },
+    "./v1-db-media-source": {
+      "types": "./dist/v1-db-media-source.d.ts",
+      "default": "./dist/v1-db-media-source.js"
     }
   },
   "scripts": {
