@@ -1,12 +1,14 @@
 # ADR-0032: v1 database hosting: PlanetScale Postgres is the preferred target; the client direction is recorded at handover
 
-**Status:** Accepted (interim owner note; owner update 2026-12-23)
+**Status:** Accepted (interim owner note; owner update 2026-12-23; owner-confirmation correction 2026-12-26)
 **Date:** 2026-12-23
 **Classification:** Main-only owner note; never pick into the booking-free `v1` artifact.
 
 ## Context
 
 Owner update, 2026-12-23: **PlanetScale Postgres is the preferred v1 database target for now.** This supersedes the same-day tentative fresh-Supabase-Free choice as the chosen direction; the earlier expectation it replaced is removed as too expensive: a $5–$15/month database beats it. This is a planned target, not a deployed state: nothing here claims PlanetScale is live, and no live verification, provisioning, copying, migration, or billing is authorized by this note. Historic facts stand as source, not target: per the owner, the current setup is still a shared database with the teaser and separate R2 storage on separate Cloudflare accounts, and [docs/progress.md](../progress.md) item 1 (#192) records an already prepared Supabase project and copied media for the dedicated accounts. Verify account isolation, connections, contents, and R2 keys before any reuse or copy; assume no project is truly empty; keep the teaser safe; the scope of data to carry and the sync policy remain unresolved. That current/shared shape sits against [ADR-0019](0019-r2-media-topology.md) decision 5 ("one bucket, one DB, both editions"); this note flags that assumption and does not rewrite ADR-0019's accepted history. The goal is inexpensive, client-owned infrastructure, ideally in the client's Cloudflare account.
+
+**Owner-confirmation correction, 2026-12-26:** the owner confirmed that v1 is now deployed on a separate Cloudflare Workers account, a separate R2 bucket, and a separate Supabase database from the teaser. The 2026-12-23 sentence above describing the then-current setup as still a shared database with the teaser is superseded as a statement of current state and is preserved only as historical record; PlanetScale remains a planned and unprovisioned future target, not deployed. This correction records the owner confirmation; it does not claim live verification of secret values.
 
 ## Decision
 
@@ -24,7 +26,7 @@ Owner update, 2026-12-23: **PlanetScale Postgres is the preferred v1 database ta
 
 ## Consequences
 
-- Planned target ≠ current state: until a recorded client direction and a separately authorized migration, v1's database remains whatever the verified source state is, and any separation from ADR-0019's shared-DB/shared-bucket expectation must be verified live and recorded when it actually happens, not backdated by this note.
+- Planned target ≠ current state: until a recorded client direction and a separately authorized migration to PlanetScale, v1's database remains whatever the verified source state is, and any separation from ADR-0019's shared-DB/shared-bucket expectation must be recorded when it actually happens, not backdated by this note. Owner-confirmation correction, 2026-12-26: that separation has now happened for current operations (v1 on its own Cloudflare Workers account, R2 bucket, and Supabase database, per owner confirmation, with no live verification of secret values claimed here), while PlanetScale remains a planned, unprovisioned future target, not deployed.
 - PlanetScale means a second provider account/hosting reached via Hyperdrive; the Postgres path has lower migration impact than D1, not zero.
 - **Future v2 gate (not commissioned).** v2 would use fixed hourly Slots with per-Branch capacity, one Slot per Appointment ([ADR-0005](0005-hourly-slot-grid-capacity.md); Booking Availability in [docs/plan.md](../plan.md)). D1 is not inherently a blocker, but it has no Postgres row locks or interactive transactions, and existing appointment intake does not enforce capacity yet. Before any D1 adoption for v2, first prove atomic capacity enforcement and multi-record integrity with an isolated race test (e.g. 100 requests for capacity 3, no overbooking), retries without duplicates, cancellation restoring capacity, failed saves leaving no partial data, and branches staying independent: the [conditional atomic updates](https://developers.cloudflare.com/d1/best-practices/query-d1/#conditional-atomic-updates) pattern. A common engine on both editions was discussed to avoid drift; it is not authorized here. Testing, data comparison, R2 verification, and rollback remain future safeguards, with no handover-day assumption.
 
