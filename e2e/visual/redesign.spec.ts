@@ -374,6 +374,60 @@ test.describe('the redesigned landing, visual baselines', () => {
         if (name === 'home') {
           const hero = page.locator(HERO_SECTION_SELECTOR);
           await expect(hero).toHaveCount(1);
+          // Home-only reel hold before capture: the reel auto-advances
+          // every 5s and a segment selection alone never clears that
+          // interval (`home-reel-playback.tsx`), so pause first and
+          // prove the paused control (`Resume studio reel`), then select
+          // frame 1. The static reel branch renders one lead image and no
+          // playback controls; more than one Pause control is a harness
+          // bug, not a branch.
+          const pauseControl = hero.getByLabel('Pause studio reel', { exact: true });
+          const resumeControl = hero.getByLabel('Resume studio reel', { exact: true });
+          const frameControls = hero.getByLabel(/Show studio frame \d+/);
+          const heroImage = hero.locator('img');
+          const pauseCount = await pauseControl.count();
+          expect(pauseCount).toBeLessThanOrEqual(1);
+          if (pauseCount === 1) {
+            await pauseControl.click();
+            await expect(resumeControl).toBeVisible();
+            await hero.getByLabel('Show studio frame 1', { exact: true }).click();
+            await expect(heroImage).toHaveCount(1);
+            await expect
+              .poll(
+                () =>
+                  heroImage.evaluate(
+                    (img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0
+                  ),
+                { timeout: 30_000 }
+              )
+              .toBe(true);
+            await heroImage.evaluate((img) => {
+              if (!(img instanceof HTMLImageElement)) {
+                throw new Error('home reel: hero image is not an HTMLImageElement');
+              }
+              return img.decode();
+            });
+            const counter = await hero.evaluate((el) =>
+              [...el.querySelectorAll('span')]
+                .map((span) => span.textContent?.replace(/\s+/g, '') ?? '')
+                .find((text) => /^\d+\/\d+$/.test(text))
+            );
+            expect(counter?.startsWith('01/')).toBe(true);
+            await page.evaluate(() => {
+              if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+            });
+            await page.mouse.move(0, 0);
+            expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+          } else {
+            await expect(resumeControl).toHaveCount(0);
+            await expect(frameControls).toHaveCount(0);
+            await expect(heroImage).toHaveCount(1);
+            expect(
+              await heroImage.evaluate(
+                (img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0
+              )
+            ).toBe(true);
+          }
           homeHeroPinnedMinHeight = await hero.evaluate((el) => {
             const computed = getComputedStyle(el).minHeight;
             const px = Number.parseFloat(computed);
