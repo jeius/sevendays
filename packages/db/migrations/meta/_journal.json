@@ -141,6 +141,13 @@
       "when": 1797234414398,
       "tag": "0019_home_reel_framing",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798013514131,
+      "tag": "0020_package_cover_images",
+      "breakpoints": true
     }
   ]
 }

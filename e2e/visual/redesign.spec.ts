@@ -51,6 +51,10 @@ const SURFACES = [
 
 type Surface = (typeof SURFACES)[number][0];
 
+// The home hero's inert marker (apps/landing/src/components/home-composition.tsx):
+// the tall-viewport height pin and the reel hold are both hero-scoped.
+const HERO_SECTION_SELECTOR = 'section[data-hero]';
+
 // The capture-stabilization layer (#346). Playwright compares IMAGE
 // DIMENSIONS before masks apply, so a region whose height follows CMS
 // content must be pinned to a fixed height (pure CSS) AND masked:
@@ -306,7 +310,9 @@ test.describe('the redesigned landing, visual baselines', () => {
             .querySelectorAll(
               "[data-portfolio-grid] [data-reveal]:not([data-shown]), section[data-strip='gallery'] [data-reveal]:not([data-shown])"
             )
-            .forEach((el) => el.setAttribute('data-shown', 'true'));
+            .forEach((el) => {
+              el.setAttribute('data-shown', 'true');
+            });
         });
         // Break the lazy-load loop: below-fold images are loading="lazy"
         // and only fetch when they intersect the viewport. Forcing every
@@ -357,15 +363,95 @@ test.describe('the redesigned landing, visual baselines', () => {
             )
           )
         );
+        // The home hero's 82vh min-height is the one other viewport-height
+        // consumer besides the root app shell: at the taller viewport it
+        // would grow with the viewport and feed the tall-viewport guard
+        // its own feedback. Pin its computed min-height at the original
+        // viewport inline before measuring; it stays a min-height (no
+        // fixed height or overflow), so content taller than the pin still
+        // grows the page and the guard still catches it.
+        let homeHeroPinnedMinHeight: number | undefined;
+        if (name === 'home') {
+          const hero = page.locator(HERO_SECTION_SELECTOR);
+          await expect(hero).toHaveCount(1);
+          // Home-only reel hold before capture: the reel auto-advances
+          // every 5s and a segment selection alone never clears that
+          // interval (`home-reel-playback.tsx`), so pause first and
+          // prove the paused control (`Resume studio reel`), then select
+          // frame 1. The static reel branch renders one lead image and no
+          // playback controls; more than one Pause control is a harness
+          // bug, not a branch.
+          const pauseControl = hero.getByLabel('Pause studio reel', { exact: true });
+          const resumeControl = hero.getByLabel('Resume studio reel', { exact: true });
+          const frameControls = hero.getByLabel(/Show studio frame \d+/);
+          const heroImage = hero.locator('img');
+          const pauseCount = await pauseControl.count();
+          expect(pauseCount).toBeLessThanOrEqual(1);
+          if (pauseCount === 1) {
+            await pauseControl.click();
+            await expect(resumeControl).toBeVisible();
+            await hero.getByLabel('Show studio frame 1', { exact: true }).click();
+            await expect(heroImage).toHaveCount(1);
+            await expect
+              .poll(
+                () =>
+                  heroImage.evaluate(
+                    (img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0
+                  ),
+                { timeout: 30_000 }
+              )
+              .toBe(true);
+            await heroImage.evaluate((img) => {
+              if (!(img instanceof HTMLImageElement)) {
+                throw new Error('home reel: hero image is not an HTMLImageElement');
+              }
+              return img.decode();
+            });
+            const counter = await hero.evaluate((el) =>
+              [...el.querySelectorAll('span')]
+                .map((span) => span.textContent?.replace(/\s+/g, '') ?? '')
+                .find((text) => /^\d+\/\d+$/.test(text))
+            );
+            expect(counter?.startsWith('01/')).toBe(true);
+            await page.evaluate(() => {
+              if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+            });
+            await page.mouse.move(0, 0);
+            expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+          } else {
+            await expect(resumeControl).toHaveCount(0);
+            await expect(frameControls).toHaveCount(0);
+            await expect(heroImage).toHaveCount(1);
+            expect(
+              await heroImage.evaluate(
+                (img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0
+              )
+            ).toBe(true);
+          }
+          homeHeroPinnedMinHeight = await hero.evaluate((el) => {
+            const computed = getComputedStyle(el).minHeight;
+            const px = Number.parseFloat(computed);
+            if (!(px > 0)) {
+              throw new Error(
+                `home hero height pin: computed min-height is not positive (${computed})`
+              );
+            }
+            el.style.minHeight = computed;
+            return px;
+          });
+          expect(homeHeroPinnedMinHeight).toBeGreaterThan(0);
+        }
         // The tall-viewport law (#255): capture at a page-height viewport
         // so no reveal or raster race survives, the beyond-viewport
         // fullPage rasterization path (the #255 Class A flake: blank
         // mid-page bands, blank portfolio tiles) is gone by construction.
         // The height is measured AFTER the images gate (unresolved images
-        // swing it); the width is unchanged. The root app shell is the
-        // only min-h-screen consumer (probed at plan time), so the shell
-        // stretch is a no-op at content height, layout, footer position,
-        // and every fixed-height section are preserved.
+        // swing it); the width is unchanged. The root app shell's
+        // min-h-screen and the home hero's 82vh min-height are the only
+        // viewport-height consumers: the hero is pinned inline to its
+        // original-viewport value above (no fixed height or overflow), so
+        // the shell stretch is a no-op at content height and layout,
+        // footer position, and every fixed-height section are preserved.
         const pageHeight = await page.evaluate(
           () => (document.scrollingElement ?? document.documentElement).scrollHeight
         );
@@ -390,6 +476,12 @@ test.describe('the redesigned landing, visual baselines', () => {
           throw new Error(
             `#255 tall-viewport law: the page grew with the taller viewport (${settledHeight}px > ${pageHeight}px): viewport-height-dependent content; investigate before capturing`
           );
+        }
+        if (name === 'home') {
+          const recomputedHeroMinHeight = await page
+            .locator(HERO_SECTION_SELECTOR)
+            .evaluate((el) => Number.parseFloat(getComputedStyle(el).minHeight));
+          expect(recomputedHeroMinHeight).toBe(homeHeroPinnedMinHeight);
         }
         // Everything is in-viewport at page height: reveals fire on
         // intersection and lazy loading is moot. The reveal-complete wait

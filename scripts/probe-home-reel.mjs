@@ -147,6 +147,23 @@ const VIEWER_SVGS = {
   '/images/viewer-cover.svg': viewerSvg('Viewer cover', '#8957e5', '#79c0ff'),
 };
 
+// #411 task 4: Service Package cover fixtures. Distinct URLs per candidate
+// and an Original/legacy URL so request logs prove the Original is never
+// fetched while a Rendition exists and legacy rows keep their URL.
+const coverSvg = (width, height, label, fill) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+  <rect width="${width}" height="${height}" fill="${fill}"/>
+  <circle cx="${width / 2}" cy="${height / 2}" r="${Math.min(width, height) / 4}" fill="#ffffff" opacity="0.85"/>
+  <text x="${width / 2}" y="${height / 2}" font-family="sans-serif" font-size="${Math.round(width / 8)}" fill="#111111" text-anchor="middle">${label}</text>
+</svg>`;
+const COVER_SVGS = {
+  '/images/cover-original.svg': coverSvg(2048, 1536, 'Cover original', '#f85149'),
+  '/images/cover-800.svg': coverSvg(800, 600, 'Cover 800', '#1f6feb'),
+  '/images/cover-1600.svg': coverSvg(1600, 1200, 'Cover 1600', '#2ea043'),
+  '/images/cover-2048.svg': coverSvg(2048, 1536, 'Cover 2048', '#8250df'),
+  '/images/legacy-cover.svg': coverSvg(1600, 1200, 'Legacy cover', '#d29922'),
+};
+
 // Mutable fixture scenario: each case varies ONLY the reel response.
 const scenario = { status: 200, body: { rotationEnabled: false, frames: [] } };
 let writeAttempts = 0;
@@ -229,6 +246,11 @@ const stub = createServer(async (req, res) => {
       if (VIEWER_SVGS[url.pathname]) {
         res.writeHead(200, { 'content-type': 'image/svg+xml' });
         res.end(VIEWER_SVGS[url.pathname]);
+        return;
+      }
+      if (COVER_SVGS[url.pathname]) {
+        res.writeHead(200, { 'content-type': 'image/svg+xml' });
+        res.end(COVER_SVGS[url.pathname]);
         return;
       }
       if (url.pathname.startsWith('/images/') && url.pathname !== '/images/broken.png') {
@@ -2085,6 +2107,491 @@ async function runImageCases() {
         if (viewport.width > 768) await openThumbnail(1, 'second-column');
         await openThumbnail(5, 'last-row');
         await context.close();
+      }
+    }
+    viewerResponses = undefined;
+  }
+
+  // #411 task 4: responsive Service Package covers across catalog, detail
+  // and home, plus cover zoom. Fixtures carry one converted package (its
+  // compatibility URL still points at an Original, which must never render
+  // or be requested), one legacy URL-only package with the older response
+  // shape (no coverImage key) and one coverless package (placeholder).
+  // SSR attributes are inspected from the live server; each surface then
+  // runs in a fresh context at 390x844 DPR 3 and 1440x900 DPR 2 with cover
+  // image responses held until pre-decode geometry is measured, then
+  // released and decoded for candidate and layout checks.
+  {
+    scenario.status = 200;
+    scenario.body = { rotationEnabled: false, frames: [] };
+    viewerResponses = loadingResponses('package-detail', 'long', EMPTY_SITE_SETTINGS, frame);
+    viewerResponses.delete('/api/v1/home-reel');
+
+    const coverUrls = {
+      original: `${stubOrigin}/images/cover-original.svg`,
+      legacy: `${stubOrigin}/images/legacy-cover.svg`,
+      u800: `${stubOrigin}/images/cover-800.svg`,
+      u1600: `${stubOrigin}/images/cover-1600.svg`,
+      u2048: `${stubOrigin}/images/cover-2048.svg`,
+    };
+    const candidateDims = new Map([
+      [coverUrls.u800, { width: 800, height: 600 }],
+      [coverUrls.u1600, { width: 1600, height: 1200 }],
+      [coverUrls.u2048, { width: 2048, height: 1536 }],
+    ]);
+    const candidateUrls = new Set(candidateDims.keys());
+    const expectedSrcSet = `${coverUrls.u800} 800w, ${coverUrls.u1600} 1600w, ${coverUrls.u2048} 2048w`;
+    const coverSizes = {
+      catalog:
+        '(min-width: 1024px) 476px, (min-width: 640px) calc(50vw - 36px), calc(100vw - 48px)',
+      detail: '(min-width: 1024px) 586px, (min-width: 768px) calc(60vw - 29px), calc(100vw - 48px)',
+      home: '(min-width: 1152px) 720px, (min-width: 1024px) calc(66.67vw - 48px), calc(100vw - 48px)',
+    };
+    const convertedCover = {
+      src: coverUrls.u1600,
+      width: 1600,
+      height: 1200,
+      srcset: [
+        { src: coverUrls.u800, width: 800, height: 600 },
+        { src: coverUrls.u1600, width: 1600, height: 1200 },
+        { src: coverUrls.u2048, width: 2048, height: 1536 },
+      ],
+    };
+
+    const packageList = viewerResponses.get('/api/v1/service-packages').body;
+    const convertedPkg = packageList[0];
+    convertedPkg.coverImageUrl = coverUrls.original;
+    convertedPkg.coverImage = convertedCover;
+    const legacyPkg = packageList[1];
+    legacyPkg.coverImageUrl = coverUrls.legacy;
+    delete legacyPkg.coverImage;
+    const missingPkg = packageList[2];
+    missingPkg.coverImageUrl = null;
+    missingPkg.coverImage = null;
+    const detailResponse = viewerResponses.get('/api/v1/service-packages/portrait-package-1');
+    const sharedDetail = detailResponse.body;
+    detailResponse.body = { ...sharedDetail, ...convertedPkg };
+    viewerResponses.set('/api/v1/service-packages/portrait-package-2', {
+      body: { ...sharedDetail, ...legacyPkg },
+    });
+    viewerResponses.set('/api/v1/service-packages/portrait-package-3', {
+      body: { ...sharedDetail, ...missingPkg },
+    });
+
+    const parseImgAttrs = (html) => {
+      const images = [];
+      for (const match of html.matchAll(/<img\b[^>]*>/gi)) {
+        const inner = match[0].replace(/^<\s*img\b/i, '').replace(/\/?>$/, '');
+        const attrs = {};
+        const pattern = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+)))?/g;
+        for (const attrMatch of inner.matchAll(pattern)) {
+          const name = attrMatch[1]?.toLowerCase();
+          if (name) attrs[name] = attrMatch[2] ?? attrMatch[3] ?? attrMatch[4] ?? '';
+        }
+        images.push(attrs);
+      }
+      return images;
+    };
+    const findImgByAlt = (html, alt) =>
+      parseImgAttrs(html).find((attrs) => attrs.alt === alt) ?? null;
+    const hasImgWithAlt = (html, alt) => parseImgAttrs(html).some((attrs) => attrs.alt === alt);
+    const convertedAttrsOk = (attrs, sizes) =>
+      attrs !== null &&
+      attrs.src === coverUrls.u1600 &&
+      attrs.srcset === expectedSrcSet &&
+      attrs.sizes === sizes &&
+      attrs.width === '1600' &&
+      attrs.height === '1200' &&
+      attrs.loading === 'lazy' &&
+      attrs.fetchpriority === undefined &&
+      !(attrs.srcset ?? '').includes('cover-original');
+    const legacyAttrsOk = (attrs, alt) =>
+      attrs !== null &&
+      attrs.alt === alt &&
+      attrs.src === coverUrls.legacy &&
+      attrs.loading === 'lazy' &&
+      attrs.srcset === undefined &&
+      attrs.sizes === undefined &&
+      attrs.width === undefined &&
+      attrs.height === undefined &&
+      attrs.fetchpriority === undefined;
+
+    const ssrCatalog = await (await fetch(`${base}/packages`)).text();
+    const ssrCatalogConverted = findImgByAlt(ssrCatalog, 'Portrait package 1');
+    const ssrCatalogLegacy = findImgByAlt(ssrCatalog, 'Portrait package 2');
+    check(
+      'package-cover/ssr-catalog-converted',
+      convertedAttrsOk(ssrCatalogConverted, coverSizes.catalog),
+      JSON.stringify(ssrCatalogConverted)
+    );
+    check(
+      'package-cover/ssr-catalog-legacy',
+      legacyAttrsOk(ssrCatalogLegacy, 'Portrait package 2'),
+      JSON.stringify(ssrCatalogLegacy)
+    );
+    check(
+      'package-cover/ssr-catalog-missing',
+      !hasImgWithAlt(ssrCatalog, 'Portrait package 3'),
+      `images=${JSON.stringify(parseImgAttrs(ssrCatalog).map((attrs) => attrs.alt))}`
+    );
+
+    const ssrDetail = await (await fetch(`${base}/packages/portrait-package-1`)).text();
+    const ssrDetailConverted = findImgByAlt(ssrDetail, 'Portrait package 1');
+    check(
+      'package-cover/ssr-detail-converted',
+      convertedAttrsOk(ssrDetailConverted, coverSizes.detail),
+      JSON.stringify(ssrDetailConverted)
+    );
+    const ssrLegacyDetail = await (await fetch(`${base}/packages/portrait-package-2`)).text();
+    const ssrLegacyDetailImg = findImgByAlt(ssrLegacyDetail, 'Portrait package 2');
+    check(
+      'package-cover/ssr-detail-legacy',
+      legacyAttrsOk(ssrLegacyDetailImg, 'Portrait package 2'),
+      JSON.stringify(ssrLegacyDetailImg)
+    );
+
+    const ssrHome = await (await fetch(`${base}/`)).text();
+    const ssrHomeConverted = findImgByAlt(ssrHome, 'Portrait package 1');
+    const ssrHomeLegacy = findImgByAlt(ssrHome, 'Portrait package 2');
+    check(
+      'package-cover/ssr-home-converted',
+      convertedAttrsOk(ssrHomeConverted, coverSizes.home),
+      JSON.stringify(ssrHomeConverted)
+    );
+    check(
+      'package-cover/ssr-home-legacy',
+      legacyAttrsOk(ssrHomeLegacy, 'Portrait package 2'),
+      JSON.stringify(ssrHomeLegacy)
+    );
+    check(
+      'package-cover/ssr-home-missing',
+      !hasImgWithAlt(ssrHome, 'Portrait package 3'),
+      `images=${JSON.stringify(parseImgAttrs(ssrHome).map((attrs) => attrs.alt))}`
+    );
+
+    const surfaces = [
+      {
+        name: 'catalog',
+        path: '/packages',
+        expectedSizes: coverSizes.catalog,
+        coverSelector: 'img[alt="Portrait package 1"]',
+        legacySelector: 'img[alt="Portrait package 2"]',
+        missingSelector: 'a[href="/packages/portrait-package-3"]',
+        widths: { 390: 342, 1440: 476 },
+      },
+      {
+        name: 'detail',
+        path: '/packages/portrait-package-1',
+        expectedSizes: coverSizes.detail,
+        coverSelector: 'button img[alt="Portrait package 1"]',
+        widths: { 390: 342, 1440: 586 },
+      },
+      {
+        name: 'home',
+        path: '/',
+        expectedSizes: coverSizes.home,
+        coverSelector: '[data-strip="featured"] img[alt="Portrait package 1"]',
+        legacySelector: '[data-strip="featured"] img[alt="Portrait package 2"]',
+        missingSelector: '[data-strip="featured"] a[href="/packages/portrait-package-3"]',
+        widths: { 390: 342, 1440: 720 },
+      },
+    ];
+    const coverViewports = [
+      { name: 'phone-390x844-dpr3', width: 390, height: 844, dpr: 3 },
+      { name: 'desktop-1440x900-dpr2', width: 1440, height: 900, dpr: 2 },
+    ];
+    const docRect = (locator) =>
+      locator.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return { x: r.x + scrollX, y: r.y + scrollY, width: r.width, height: r.height };
+      });
+    const waitDecoded = async (locator) => {
+      await locator.evaluate(async (img) => {
+        if (!img.complete) {
+          await new Promise((resolve) => {
+            const done = () => resolve();
+            img.addEventListener('load', done, { once: true });
+            img.addEventListener('error', done, { once: true });
+            setTimeout(done, 8000);
+          });
+        }
+        await img.decode().catch(() => {});
+      });
+    };
+    const imgInfo = (locator) =>
+      locator.evaluate((img) => {
+        const rect = img.getBoundingClientRect();
+        return {
+          srcAttr: img.getAttribute('src'),
+          srcsetAttr: img.getAttribute('srcset'),
+          sizesAttr: img.getAttribute('sizes'),
+          widthAttr: img.getAttribute('width'),
+          heightAttr: img.getAttribute('height'),
+          loadingAttr: img.getAttribute('loading'),
+          fetchPriorityAttr: img.getAttribute('fetchpriority'),
+          currentSrc: img.currentSrc,
+          naturalWidth: img.naturalWidth,
+          naturalHeight: img.naturalHeight,
+          complete: img.complete,
+          rect: { width: rect.width, height: rect.height },
+        };
+      });
+    const stableRect = (first, second) =>
+      Boolean(first && second) &&
+      ['x', 'y', 'width', 'height'].every((key) => Math.abs(first[key] - second[key]) <= 1);
+
+    for (const viewport of coverViewports) {
+      for (const surface of surfaces) {
+        const context = await browser.newContext({
+          viewport: { width: viewport.width, height: viewport.height },
+          deviceScaleFactor: viewport.dpr,
+          reducedMotion: 'reduce',
+        });
+        const gate = Promise.withResolvers();
+        try {
+          const page = await context.newPage();
+          page.setDefaultTimeout(15_000);
+          const requests = [];
+          page.on('request', (request) => requests.push(request.url()));
+          const held = [];
+          await page.route(
+            /\/images\/(?:cover-original|cover-800|cover-1600|cover-2048|legacy-cover)\.svg$/,
+            async (route) => {
+              held.push(route.request().url());
+              await gate.promise;
+              await route.continue();
+            }
+          );
+          await page.goto(`${base}${surface.path}`, {
+            waitUntil: 'domcontentloaded',
+            timeout: 60_000,
+          });
+          const cover = page.locator(surface.coverSelector);
+          await cover.waitFor({ state: 'attached', timeout: 30_000 });
+          await page
+            .waitForFunction(() => window.__TSR_ROUTER__ != null, null, { timeout: 15_000 })
+            .catch(() => {});
+          await page.evaluate(() => document.fonts.ready);
+          await page.waitForTimeout(300);
+          await cover.scrollIntoViewIfNeeded();
+          const legacy = surface.legacySelector ? page.locator(surface.legacySelector) : null;
+          if (legacy) {
+            await legacy.waitFor({ state: 'attached', timeout: 30_000 });
+            await legacy.scrollIntoViewIfNeeded();
+          }
+          const heldDeadline = Date.now() + 8000;
+          const expectedHeld = legacy ? 2 : 1;
+          while (held.length < expectedHeld && Date.now() < heldDeadline) {
+            await page.waitForTimeout(100);
+          }
+          const before = {
+            cover: await docRect(cover),
+            legacy: legacy ? await docRect(legacy) : null,
+          };
+          gate.resolve();
+          await waitDecoded(cover);
+          if (legacy) await waitDecoded(legacy);
+          const after = {
+            cover: await docRect(cover),
+            legacy: legacy ? await docRect(legacy) : null,
+          };
+
+          const coverInfo = await imgInfo(cover);
+          const picked = candidateDims.get(coverInfo.currentSrc);
+          const convertedDomOk =
+            coverInfo.srcAttr === coverUrls.u1600 &&
+            coverInfo.srcsetAttr === expectedSrcSet &&
+            coverInfo.sizesAttr === surface.expectedSizes &&
+            coverInfo.widthAttr === '1600' &&
+            coverInfo.heightAttr === '1200' &&
+            coverInfo.loadingAttr === 'lazy' &&
+            coverInfo.fetchPriorityAttr === null &&
+            picked !== undefined &&
+            coverInfo.naturalWidth > 0 &&
+            coverInfo.naturalHeight > 0 &&
+            coverInfo.complete;
+          check(
+            `package-cover/${surface.name}/converted@${viewport.name}`,
+            convertedDomOk,
+            JSON.stringify({ info: coverInfo, picked, held })
+          );
+
+          let legacyInfo = null;
+          if (legacy) {
+            legacyInfo = await imgInfo(legacy);
+            const legacyOk =
+              legacyInfo.srcAttr === coverUrls.legacy &&
+              legacyInfo.currentSrc === coverUrls.legacy &&
+              legacyInfo.srcsetAttr === null &&
+              legacyInfo.sizesAttr === null &&
+              legacyInfo.widthAttr === null &&
+              legacyInfo.heightAttr === null &&
+              legacyInfo.loadingAttr === 'lazy' &&
+              legacyInfo.fetchPriorityAttr === null &&
+              legacyInfo.naturalWidth === 1600 &&
+              legacyInfo.naturalHeight === 1200 &&
+              legacyInfo.complete;
+            check(
+              `package-cover/${surface.name}/legacy@${viewport.name}`,
+              legacyOk,
+              JSON.stringify(legacyInfo)
+            );
+          }
+
+          if (surface.missingSelector) {
+            const missing = page.locator(surface.missingSelector);
+            const missingCount = await missing.count();
+            const missingInfo =
+              missingCount === 1
+                ? await missing.first().evaluate((el) => ({
+                    hasImg: Boolean(el.querySelector('img')),
+                    text: el.textContent ?? '',
+                  }))
+                : null;
+            check(
+              `package-cover/${surface.name}/missing@${viewport.name}`,
+              missingCount === 1 &&
+                missingInfo !== null &&
+                !missingInfo.hasImg &&
+                missingInfo.text.includes('Cover photo coming soon'),
+              JSON.stringify({ missingCount, missingInfo })
+            );
+          }
+
+          const estimate = surface.widths[viewport.width];
+          const widthDelta = Math.abs(coverInfo.rect.width - estimate);
+          const legacyWidthOk = legacyInfo ? Math.abs(legacyInfo.rect.width - estimate) <= 3 : true;
+          check(
+            `package-cover/${surface.name}/width@${viewport.name}`,
+            widthDelta <= 3 && legacyWidthOk && coverInfo.rect.height > 0,
+            `rendered=${coverInfo.rect.width.toFixed(2)} legacy=${legacyInfo?.rect.width.toFixed(2) ?? 'n/a'} estimate=${estimate} delta=${widthDelta.toFixed(2)}`
+          );
+
+          check(
+            `package-cover/${surface.name}/stable@${viewport.name}`,
+            stableRect(before.cover, after.cover) &&
+              (!before.legacy || stableRect(before.legacy, after.legacy)),
+            JSON.stringify({ before, after })
+          );
+
+          const originalRequests = requests.filter((u) => u === coverUrls.original);
+          const candidateRequests = requests.filter((u) => candidateUrls.has(u));
+          const legacyRequests = requests.filter((u) => u === coverUrls.legacy);
+          check(
+            `package-cover/${surface.name}/requests@${viewport.name}`,
+            originalRequests.length === 0 &&
+              candidateRequests.includes(coverInfo.currentSrc) &&
+              (!surface.legacySelector || legacyRequests.length > 0),
+            `original=${originalRequests.length} candidates=${JSON.stringify(candidateRequests)} legacy=${legacyRequests.length} currentSrc=${coverInfo.currentSrc}`
+          );
+
+          if (surface.name === 'detail') {
+            const trigger = page
+              .locator('button')
+              .filter({ has: page.locator('img[alt="Portrait package 1"]') })
+              .first();
+            await trigger.click();
+            await page.waitForSelector('.yarl__slide_current', { timeout: 10_000 });
+            await page.waitForFunction(
+              () => {
+                const img = document.querySelector('.yarl__slide_current img.yarl__slide_image');
+                return Boolean(
+                  img?.complete &&
+                    img.naturalWidth > 0 &&
+                    !img.classList.contains('yarl__slide_image_loading')
+                );
+              },
+              null,
+              { timeout: 10_000 }
+            );
+            const slideInfo = await page.evaluate(() => {
+              const current = document.querySelector('.yarl__slide_current');
+              const img = current?.querySelector('img.yarl__slide_image');
+              return {
+                alt: img?.getAttribute('alt') ?? null,
+                srcAttr: img?.getAttribute('src') ?? null,
+                srcsetAttr: img?.getAttribute('srcset') ?? null,
+                sizesAttr: img?.getAttribute('sizes') ?? null,
+                currentSrc: img?.currentSrc ?? null,
+                naturalWidth: img?.naturalWidth ?? 0,
+                naturalHeight: img?.naturalHeight ?? 0,
+                complete: Boolean(img?.complete),
+                hasError: Boolean(current?.querySelector('.yarl__slide_error')),
+              };
+            });
+            const slidePicked = candidateDims.get(slideInfo.currentSrc);
+            check(
+              `package-cover/detail/zoom-slide@${viewport.name}`,
+              slideInfo.alt === 'Portrait package 1' &&
+                candidateUrls.has(slideInfo.srcAttr) &&
+                candidateUrls.has(slideInfo.currentSrc) &&
+                slideInfo.currentSrc !== coverUrls.original &&
+                slidePicked !== undefined &&
+                slideInfo.naturalWidth === slidePicked.width &&
+                slideInfo.naturalHeight === slidePicked.height &&
+                slideInfo.complete &&
+                !slideInfo.hasError,
+              JSON.stringify({ ...slideInfo, picked: slidePicked })
+            );
+            const portal = page.locator('.yarl__portal');
+            await portal.getByLabel('Zoom in').click();
+            await page.waitForFunction(
+              () => {
+                const wrapper = document.querySelector('.yarl__slide_current .yarl__slide_wrapper');
+                return Boolean(wrapper?.style.transform?.startsWith('scale('));
+              },
+              null,
+              { timeout: 10_000 }
+            );
+            await page.waitForTimeout(700);
+            const zoomed = await page.evaluate(() => {
+              const wrapper = document.querySelector('.yarl__slide_current .yarl__slide_wrapper');
+              const transform = wrapper ? getComputedStyle(wrapper).transform : '';
+              let scale = null;
+              if (transform && transform !== 'none') {
+                try {
+                  scale = new DOMMatrixReadOnly(transform).a;
+                } catch {}
+              }
+              const img = document.querySelector('.yarl__slide_current img.yarl__slide_image');
+              return {
+                scale,
+                hasError: Boolean(
+                  document.querySelector('.yarl__slide_current .yarl__slide_error')
+                ),
+                currentSrc: img?.currentSrc ?? null,
+              };
+            });
+            check(
+              `package-cover/detail/zoom@${viewport.name}`,
+              zoomed.scale !== null &&
+                zoomed.scale > 1.01 &&
+                !zoomed.hasError &&
+                candidateUrls.has(zoomed.currentSrc),
+              JSON.stringify(zoomed)
+            );
+            await page.keyboard.press('Escape');
+            await page.waitForFunction(() => !document.querySelector('.yarl__portal'), null, {
+              timeout: 10_000,
+            });
+            const focused = await page.evaluate(() => {
+              const el = document.activeElement;
+              return {
+                tag: el?.tagName ?? null,
+                buttonWithCover: Boolean(el?.querySelector?.('img[alt="Portrait package 1"]')),
+                viewerClosed: !document.querySelector('.yarl__portal'),
+              };
+            });
+            check(
+              `package-cover/detail/focus-return@${viewport.name}`,
+              focused.buttonWithCover && focused.viewerClosed,
+              JSON.stringify(focused)
+            );
+          }
+        } finally {
+          gate.resolve();
+          await context.close().catch(() => {});
+        }
       }
     }
     viewerResponses = undefined;

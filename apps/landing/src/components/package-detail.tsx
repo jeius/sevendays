@@ -5,6 +5,7 @@ import { cn } from 'cn';
 import { ArrowLeft, CalendarPlus } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { peso } from '../lib/format';
+import { packageCoverImage } from '../lib/package-cover';
 import { coverSlides } from '../lib/viewer';
 import { warmPhotoViewer } from '../lib/viewer-load';
 import { CoverPanel } from './cover-panel';
@@ -85,6 +86,7 @@ export function PackageDetailPending(): React.JSX.Element {
 // package renders NO price line and stays fully bookable.
 export function PackageDetail({ pkg }: { pkg: ServicePackageRead }) {
   const price = peso(pkg.priceCents);
+  const cover = packageCoverImage(pkg, 'detail');
   // The cover zoom (#336 D4): the lone-image variant opens at the one
   // slide; a coverless package maps to zero slides (the seam's law) and
   // renders no affordance at all, the placeholder is inert.
@@ -98,7 +100,7 @@ export function PackageDetail({ pkg }: { pkg: ServicePackageRead }) {
     <>
       <PackageDetailFrame
         plate={
-          pkg.coverImageUrl ? (
+          cover ? (
             <button
               type='button'
               onClick={(event) => setViewerOpener(event.currentTarget)}
@@ -109,6 +111,7 @@ export function PackageDetail({ pkg }: { pkg: ServicePackageRead }) {
               <CoverPanel
                 name={pkg.name}
                 coverImageUrl={pkg.coverImageUrl}
+                image={cover}
                 className='absolute inset-0 size-full rounded-none object-cover'
               />
             </button>
@@ -116,6 +119,7 @@ export function PackageDetail({ pkg }: { pkg: ServicePackageRead }) {
             <CoverPanel
               name={pkg.name}
               coverImageUrl={pkg.coverImageUrl}
+              image={cover}
               className='absolute inset-0 size-full rounded-none object-cover'
             />
           )

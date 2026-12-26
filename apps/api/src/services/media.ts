@@ -44,7 +44,7 @@ const FINAL_PREFIXES: Record<MediaPurpose, string> = {
   'home-reel-photo': 'home-reel',
 };
 
-const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+export const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 
 /** Deploy-time misconfiguration (the BETTER_AUTH_SECRET posture): the route
  * does not catch this, the root onError logs the loud detail and answers

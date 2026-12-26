@@ -15,6 +15,7 @@ import { selectFeaturedPackages } from '../lib/featured';
 import { bookAriaLabel, peso } from '../lib/format';
 import { resolveHomeReel } from '../lib/home-reel';
 import { imageForUrl } from '../lib/landing-image';
+import { packageCoverImage } from '../lib/package-cover';
 import { serviceImage } from '../lib/service-image';
 import { GALLERY_ALT_FALLBACK, photoSlides } from '../lib/viewer';
 import { warmPhotoViewer } from '../lib/viewer-load';
@@ -75,7 +76,10 @@ export function HomeFrame({
 
   return (
     <div data-home-composition='darkroom-atelier'>
-      <section className='relative -mt-14 flex min-h-[82vh] items-end overflow-hidden bg-brand-ink pt-24 pb-14 md:pb-20'>
+      <section
+        data-hero=''
+        className='relative -mt-14 flex min-h-[82vh] items-end overflow-hidden bg-brand-ink pt-24 pb-14 md:pb-20'
+      >
         {background}
         <div
           aria-hidden='true'
@@ -341,6 +345,7 @@ export function HomeComposition({
                         <CoverPanel
                           name={pkg.name}
                           coverImageUrl={pkg.coverImageUrl}
+                          image={packageCoverImage(pkg, 'home')}
                           className='size-full rounded-none transition-transform duration-700 ease-out group-hover:scale-[1.03] motion-reduce:transition-none'
                         />
                       </div>

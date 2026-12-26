@@ -205,6 +205,15 @@ export const mockGalleryPageCapture: { lastEligiblePath: string | null } = {
   lastEligiblePath: null,
 };
 
+// #411: the Service Package table thumbnail loopback fixture: raw non-UTF8
+// bytes prove the binary wrapper returns the body untouched (no JSON parse),
+// and the capture pins method + path.
+export const mockPackageThumbBytes = Uint8Array.from([0, 255, 1, 254, 2]);
+export const mockPackageThumbCapture: {
+  lastMethod: string | null;
+  lastPath: string | null;
+} = { lastMethod: null, lastPath: null };
+
 const TESTIMONIALS = [
   {
     id: 'a0000000-0000-4000-8000-000000000003',
@@ -654,11 +663,26 @@ const makeApi = ({
       return c.json(photo);
     });
 
+  // #411: the staff-only package thumbnail binary route.
+  const adminServicePackages = new Hono<MockEnv>().get('/:id/thumb', (c) => {
+    const url = new URL(c.req.url);
+    mockPackageThumbCapture.lastMethod = c.req.method;
+    mockPackageThumbCapture.lastPath = url.pathname;
+    if (c.req.param('id') === 'f0000000-0000-4000-8000-000000000000') {
+      return c.json({ error: 'Package not found.' }, 404);
+    }
+    return new Response(mockPackageThumbBytes, {
+      status: 200,
+      headers: { 'content-type': 'image/webp' },
+    });
+  });
+
   // M7 #213: a minimal admin subtree, the delete wrappers' loopback leg.
   // The mock mirrors the real DELETE envelopes: 204 with no body on success,
   // the blocked 400 with details, the per-entity 404, and the uuid-param 400.
   const admin = new Hono<MockEnv>()
     .route('/gallery-photos', adminGalleryPhotos)
+    .route('/service-packages', adminServicePackages)
     .delete('/branches/:id', (c) => {
       const id = c.req.param('id');
       if (!z.uuid().safeParse(id).success) {
