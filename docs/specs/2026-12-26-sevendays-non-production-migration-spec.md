@@ -1,4 +1,4 @@
-# Sevendays — Non-Production: move Development and establish V1 Staging
+# Sevendays non-production migration: move Development and establish V1 Staging
 
 ## Problem Statement
 
@@ -10,7 +10,7 @@ The immediate reason to change course was [#411](https://github.com/jeius/sevend
 
 ## Solution
 
-Use one new, owner-managed Cloudflare account, **Sevendays — Non-Production**, for two independent deployments on one Workers Paid subscription. Keep the existing dedicated account for **V1 Production**. The owner can develop on one site and send the client a stable link to the other without exposing unfinished booking features or risking the client's edits.
+Use one new, owner-managed Cloudflare account for two independent deployments on one Workers Paid subscription. Keep the existing dedicated account for **V1 Production**. The owner can develop on one site and send the client a stable link to the other without exposing unfinished booking features or risking the client's edits.
 
 | Environment | Who uses it | What happens to edits |
 | --- | --- | --- |
@@ -53,7 +53,7 @@ Until the new environment passes verification, keep its review link closed to th
 
 ### Accounts, resources and access
 
-- The owner creates **Sevendays — Non-Production**, selects Workers Paid and activates R2. These are prerequisites, not actions implied by approval of this specification. Do not upgrade the personal account, enroll the client in billing or assume a new Supabase project has been provisioned.
+- The owner creates the Cloudflare account using the exact name in [#445](https://github.com/jeius/sevendays/issues/445) (the words **Sevendays** and **Non-Production** separated by a spaced em dash), selects Workers Paid and activates R2. These are prerequisites, not actions implied by approval of this specification. Do not upgrade the personal account, enroll the client in billing or assume a new Supabase project has been provisioned.
 - Deploy a separate Landing, Admin and API Worker for each non-production environment. Use the `sevendays-dev-` and `sevendays-v1-staging-` prefixes with the roles `landing`, `admin` and `api`. Use the buckets `sevendays-dev-media` and `sevendays-v1-staging-media`. Keep the dedicated production resource names unchanged.
 - Use **Development**, **V1 Staging** and **V1 Production** in active deployment controls, documentation and monitoring. Preserve historical references to Teaser. Distinguish deployed Development from the existing local development mode; a resource name must not select local security defaults.
 - Each frontend calls only its own API. Each API uses only its assigned database, media bucket and public media origin. Separate sign-in configuration, sessions, secrets, upload permissions, trusted origins, caches and telemetry. Preserve the existing browser-to-owning-app API boundary and direct uploads to the intended R2 bucket.
@@ -95,7 +95,7 @@ Until the new environment passes verification, keep its review link closed to th
 
 ## Further Notes
 
-**Next after successful migration: resume [#411 — Derive Renditions at commit for Service Package cover Images](https://github.com/jeius/sevendays/issues/411) at activation, not implementation. Do not wait for client handover.**
+**Next after successful migration: resume [#411: Derive Renditions at commit for Service Package cover Images](https://github.com/jeius/sevendays/issues/411) at activation, not implementation. Do not wait for client handover.**
 
 - [PR #433](https://github.com/jeius/sevendays/pull/433) delivered synchronous WebP cover Renditions. Both editions received the implementation and the required schema. The [reopening note](https://github.com/jeius/sevendays/issues/411#issuecomment-7989463533) leaves activation owner-held. Keep conversion off by default throughout this move.
 - The isolated Workers Free run passed the functional expectations for six controls, twelve enabled Saves and one forced fallback. All 19 Save requests exceeded the 10 ms API CPU gate (50–1,186 ms). Separate diagnostic evidence showed six Saves without image changes at 33–83 ms, median 53 ms. Three upload-payload assertions were inconclusive outside that cohort. These are disposable-environment measurements, not production history or a Paid performance guarantee.
