@@ -1884,6 +1884,181 @@ describeCarry('v1 db carry (disposable local TLS PG17 fixtures)', () => {
     }
   });
 
+  it('carry and empty-list retirement work against a smoke-only destination auth shape with zero demo users', {
+    timeout: 30_000,
+  }, async () => {
+    const { source, target } = await createPair('current');
+    const sourceClient = await openPlain(source.url);
+    const targetClient = await openPlain(target.url);
+    try {
+      await insertCatalogRows(sourceClient);
+      await insertSelectedStaff(sourceClient);
+      await insertUser(targetClient, {
+        id: SMOKE_USER_ID,
+        email: SMOKE_EMAIL,
+        name: 'Smoke Staff',
+        role: 'staff',
+        banned: false,
+        emailVerified: true,
+      });
+      await insertCredential(targetClient, {
+        id: SMOKE_CREDENTIAL_ID,
+        userId: SMOKE_USER_ID,
+        accountId: 'smoke-provider-account-0001',
+        password: 'smoke-synthetic-password-hash',
+      });
+      await targetClient`
+        insert into session (id, expires_at, token, user_id, updated_at)
+        values (${SMOKE_SESSION_ID}, now() + interval '1 day', 'smoke-session-token-0001', ${SMOKE_USER_ID}, now())
+      `;
+      const sourceBefore = await snapshotTables(sourceClient);
+      const sourceJournalBefore = await readJournalRows(sourceClient);
+      const targetJournalBefore = await readJournalRows(targetClient);
+      const smokeBefore = {
+        user: await readMe(
+          targetClient,
+          'select row_to_json(t)::text as row from "user" t where id = $1',
+          [SMOKE_USER_ID]
+        ),
+        credential: await readMe(
+          targetClient,
+          'select row_to_json(t)::text as row from account t where id = $1',
+          [SMOKE_CREDENTIAL_ID]
+        ),
+        session: await readMe(
+          targetClient,
+          'select row_to_json(t)::text as row from session t where id = $1',
+          [SMOKE_SESSION_ID]
+        ),
+      };
+      const demoAuthCounts = await targetClient.unsafe(
+        'select (select count(*)::int from "user") as users, (select count(*)::int from account) as credentials, (select count(*)::int from session) as sessions'
+      );
+      expect(demoAuthCounts[0]).toEqual({ users: 1, credentials: 1, sessions: 1 });
+
+      const dryRun = await runCarry('dry-run', baseScriptEnv(source.url, target.url));
+      expect(dryRun.code).toBe(0);
+      expect(dryRun.result?.status).toBe('ok');
+      expect(dryRun.result?.plan?.counts.demoInventory).toMatchObject({
+        users: 0,
+        credentials: 0,
+        sessions: 0,
+        smokeIdentityDependents: 2,
+        operationalDependents: 0,
+      });
+      expect(dryRun.result?.plan?.decisions.demoInventoryClear).toBe(true);
+      expect(dryRun.result?.plan?.blockers).toEqual([]);
+
+      const gateFile = await writeGateRecord(
+        'gate-b-smoke-only',
+        validGateB({
+          retirementConfirmation: {
+            userIds: [],
+            credentialIds: [],
+            sessionIds: [],
+            operationalDependents: 0,
+          },
+        })
+      );
+      const applyRun = await runCarry(
+        'apply',
+        baseScriptEnv(source.url, target.url, { V1_DB_GATE_B_RECORD_FILE: gateFile })
+      );
+      expect(applyRun.code).toBe(0);
+      expect(applyRun.result?.status).toBe('ok');
+      expect(applyRun.result?.verified).toBe(true);
+      expect(applyRun.result?.carried?.tableCount).toBe(18);
+      expect(applyRun.result?.carried?.tableRows).toEqual(
+        Object.fromEntries(V1_DB_MIGRATION_TABLES.map((table) => [table, 1]))
+      );
+      expect(applyRun.result?.carried?.staffUsersCopied).toBe(1);
+      expect(applyRun.result?.carried?.credentialsCopied).toBe(1);
+      expect(applyRun.result?.carried?.sessionsCopied).toBe(0);
+      expect(await snapshotTables(sourceClient, V1_DB_MIGRATION_TABLES)).toEqual(
+        await snapshotTables(targetClient, V1_DB_MIGRATION_TABLES)
+      );
+      const smokeAfterApply = {
+        user: await readMe(
+          targetClient,
+          'select row_to_json(t)::text as row from "user" t where id = $1',
+          [SMOKE_USER_ID]
+        ),
+        credential: await readMe(
+          targetClient,
+          'select row_to_json(t)::text as row from account t where id = $1',
+          [SMOKE_CREDENTIAL_ID]
+        ),
+        session: await readMe(
+          targetClient,
+          'select row_to_json(t)::text as row from session t where id = $1',
+          [SMOKE_SESSION_ID]
+        ),
+      };
+      expect(smokeAfterApply).toEqual(smokeBefore);
+      const selectedUserRow = await readMe(
+        targetClient,
+        'select row_to_json(t)::text as row from "user" t where id = $1',
+        [STAFF_USER_ID]
+      );
+      const sourceSelectedUserRow = await readMe(
+        sourceClient,
+        'select row_to_json(t)::text as row from "user" t where id = $1',
+        [STAFF_USER_ID]
+      );
+      expect(selectedUserRow).toEqual(sourceSelectedUserRow);
+      const selectedCredentialRow = await readMe(
+        targetClient,
+        'select row_to_json(t)::text as row from account t where id = $1',
+        [STAFF_CREDENTIAL_ID]
+      );
+      const sourceSelectedCredentialRow = await readMe(
+        sourceClient,
+        'select row_to_json(t)::text as row from account t where id = $1',
+        [STAFF_CREDENTIAL_ID]
+      );
+      expect(selectedCredentialRow).toEqual(sourceSelectedCredentialRow);
+      const authCountsAfterApply = await targetClient.unsafe(
+        'select (select count(*)::int from "user") as users, (select count(*)::int from account) as credentials, (select count(*)::int from session) as sessions, (select count(*)::int from verification) as verifications, (select count(*)::int from audit_log) as audits, (select count(*)::int from rate_limit) as rate_limits'
+      );
+      expect(authCountsAfterApply[0]).toEqual({
+        users: 2,
+        credentials: 2,
+        sessions: 1,
+        verifications: 0,
+        audits: 0,
+        rate_limits: 0,
+      });
+
+      const beforeRetire = await snapshotTables(targetClient);
+      const retireRun = await runCarry(
+        'retire-demo-access',
+        baseScriptEnv(source.url, target.url, { V1_DB_GATE_B_RECORD_FILE: gateFile })
+      );
+      expect(retireRun.code).toBe(0);
+      expect(retireRun.result?.status).toBe('ok');
+      expect(retireRun.result?.blockers).toBeUndefined();
+      expect(retireRun.result?.removed).toEqual({ users: 0, credentials: 0, sessions: 0 });
+      expect(retireRun.result?.remaining).toEqual({ users: 2, credentials: 2, sessions: 1 });
+      expect(retireRun.result?.transferredStaffPreserved).toBe(true);
+      expect(retireRun.result?.smokeIdentityPreserved).toBe(true);
+      expectSanitized(retireRun, [
+        STAFF_EMAIL,
+        SMOKE_EMAIL,
+        STAFF_PASSWORD_HASH,
+        'smoke-synthetic-password-hash',
+        source.url,
+        target.url,
+      ]);
+      expect(await snapshotTables(targetClient)).toEqual(beforeRetire);
+      expect(await snapshotTables(sourceClient)).toEqual(sourceBefore);
+      expect(await readJournalRows(sourceClient)).toEqual(sourceJournalBefore);
+      expect(await readJournalRows(targetClient)).toEqual(targetJournalBefore);
+    } finally {
+      await sourceClient.end({ timeout: 5 });
+      await targetClient.end({ timeout: 5 });
+    }
+  });
+
   it('retire-demo-access removes only confirmed demo ids and preserves the transferred staff and smoke identity byte-identically', async () => {
     const { source, target } = await createPair('current');
     const sourceClient = await openPlain(source.url);
