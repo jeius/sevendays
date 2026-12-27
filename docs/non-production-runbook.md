@@ -27,8 +27,8 @@ Required input:
 - `runAttempt`: `1` only. Historical reruns are rejected, including push reruns.
 - `checks`: `{status: "success"}`.
 - `approval`: required for V1 Staging (`{status: "approved", identity: "jeius", environment: "v1-staging", sha}` bound to the exact destination and SHA); ignored for Development.
-- `inventory`: independently pinned, owner-verified record `{id, environment, accountId, workers, apiBinding, bucket, projectRef, origins, sentryProject}`. Worker names and bucket must equal the table above; origins must be exact HTTPS `workers.dev` origins for the named Workers, sharing one account subdomain. Candidate deployment variables alone never define this record.
-- `build`: observed candidate metadata `{environment, sha, accountId, workers, apiBindings, bucket, projectRef, origins, sentryProject}`; every field must equal the inventory (frontend API bindings must equal the verified `apiBinding`).
+- `inventory`: independently pinned, owner-verified record `{id, environment, accountId, workers, apiBinding, bucket, projectRef, origins, sentryProject, rateLimitNamespaces}` plus the Task 3 Sentry extension in the settling section below. Worker names and bucket must equal the table above; origins must be exact HTTPS `workers.dev` origins for the named Workers, sharing one account subdomain. Candidate deployment variables alone never define this record.
+- `build`: observed candidate metadata `{environment, sha, accountId, workers, apiBindings, bucket, projectRef, origins, sentryProject, rateLimitNamespace}`; every field must equal the inventory (frontend API bindings must equal the verified `apiBinding`; the observed rate-limit namespace must equal this environment's inventory value).
 
 Result: `{environment, sha, accountId, workers, apiBinding, bucket, projectRef, origins, sentryProject}`, with Worker names and origins keyed by `landing | admin | api`. The result contains no credentials. Exact origins only: suffix or lookalike hostnames are refusals, not matches.
 
@@ -71,3 +71,55 @@ Stop before any remote write, and never fall back to another environment:
 6. Origin is not an exact HTTPS `workers.dev` origin for the named Worker on the inventory subdomain: stop.
 
 The policy throws before any mutation call, so a refusal needs no rollback. Recovery for live operations beyond this guard (pauses, cutovers, rollbacks) is governed by the Task 4-7 gates and their own approvals; this runbook alone authorizes no recovery action.
+
+## Task 3 release contract (settled) - Task 4 preparation
+
+Nothing in this section claims any account, environment, credential, or resource exists yet. It records the contract Task 4 must provision and prove under separate grants.
+
+### Inventory record (per environment, restricted)
+
+- Base fields as above, plus `rateLimitNamespaces` (`{development, v1-staging}` positive-integer strings, distinct from each other and from Production `1001`; the build's observed `rateLimitNamespace` must equal the current environment's inventory value).
+- Task 3 Sentry extension: `sentryOrg`, `sentryProjectId` (exact decimal string), and `sentryDsn` (canonical HTTPS Sentry cloud DSN whose numeric project path equals `sentryProjectId`). Keep these only in the restricted record and GitHub variable JSON; never print the DSN or any credential. Manifests and evidence carry Sentry identity `{org, project, projectId}` and the DSN SHA-256 only, never the DSN value.
+- Frontend build env is a whitelist: Landing gets `VITE_SENTRY_DSN`, `VITE_SENTRY_ENVIRONMENT`, `VITE_SENTRY_PROJECT`, `VITE_SENTRY_RELEASE`; Admin adds `VITE_SENTRY_ORG`. No PostHog variables, no inherited environment values.
+
+### Release CLI modes and sealing/verification evidence
+
+- `release.mjs --verify --manifest ... --inventory ... --trusted ... --artifact ...`: no mutating flags accepted, never invokes Wrangler or deploys; prints candidate SHA, workflow SHA, digest, Workers, origins, checks, and run/attempt (never DSN or secret values); exit 0 only on a complete match. Other modes: `render`, `seal` (optional `--api-main`), `digest`, `verify-e2e`.
+- The manifest binds source SHA, workflow SHA, run ID and attempt (`1` only), event/ref, canonical artifact digest with per-file SHA-256/size, target/build metadata, and checks, edition-lock, and export-audit evidence. Verification recomputes the digest and rejects changed, missing, extra, or symlinked files, `.env` files, stale digests, and built-config mismatches. Sealed configs are allow-listed per role with plugin noise stripped, no custom build hook, and `no_bundle` prebundled configs.
+- A health check alone is not preflight: verification also checks the built effective configs for exact Worker name/account, API service bindings, R2 bucket binding, exact runtime vars, the inventory rate-limit namespace (never `1001`), Sentry release, and absence of PostHog or secret-like vars, plus required Sentry tokens in both frontend bundles.
+- Approval evidence is bound to the exact run ID, attempt, SHA, artifact digest, environment, and expiry (from `V1_STAGING_APPROVAL_EXPIRES_AT`); missing, pending, expired, replayed, or unauthorized approval is rejected before any mutation. Only a verified release may reach the single deploy call; rejected mutations make zero deploy, secret-sync, or resource-creation calls.
+
+### GitHub environments, variables, secrets, and permissions
+
+- Environments `development` and `v1-staging` with expected-ref protection and serialized runs. V1 Staging requires sole reviewer `jeius` (self-review allowed) on every fresh dispatch; reruns are rejected.
+- Non-secret variables: `DEVELOPMENT_INVENTORY_JSON`, `V1_STAGING_INVENTORY_JSON`, per-environment `E2E_INVENTORY_JSON`, and explicit HTTPS `E2E_BASE_URL` / `E2E_API_URL` / `E2E_ADMIN_URL` matching inventory. Inventory JSON is written to `0600` temp files in workflows and never echoed. Activation switches `DEVELOPMENT_COMMISSIONED` and `V1_STAGING_COMMISSIONED` stay unset or false while preparing and are set only after commissioning.
+- Secrets (names only in records): `CLOUDFLARE_API_TOKEN` scoped per environment and attached only to deploy steps; per-environment `E2E_ACCESS_CLIENT_ID`, `E2E_ACCESS_CLIENT_SECRET`, `E2E_SMOKE_STAFF_EMAIL`, `E2E_SMOKE_STAFF_PASSWORD`.
+- Permissions: the privileged job token must be able to read the current run approvals and the `v1-staging` environment protection (or an approved read-only mechanism must supply them); if either read fails, the job fails closed and does not deploy.
+- Worker secrets are set only through the approved per-target flow after identity verification, names only here: API `SENTRY_DSN` (must belong to the inventory Sentry project), Admin `CF_ANALYTICS_READ_TOKEN`, `DATABASE_URL`, `BETTER_AUTH_SECRET`, `INTERNAL_SEND_TOKEN`, and equivalents. Distinct `BETTER_AUTH_SECRET` values per environment are required.
+
+### Provisioning grants, credential-source disablement, and no-write replay
+
+- Use an expiring provisioning token scoped to the new account only for provisioning, separately from narrower deploy credentials and bucket-scoped runtime credentials. Create both buckets with `r2.dev` disabled and no public aliases, exact Admin PUT CORS origins, and temporary-object lifecycle. Prepare all six Workers behind default-deny Access before serving any real application or data, and protect or disable preview/version URLs.
+- Before any V1 push, prove the old automatic Production capability is gone at the credential source: inventory GitHub environments, inherited repository/organization credentials, in-flight and queued jobs, historical reruns, Workers Builds, scheduled checks, and manual paths, including obsolete Teaser automation. With separate authority, drain or cancel old jobs and remove fallback access from every scope while preserving runtime resources. Do not rotate unrelated Production secrets, and never run an old deploy to test it. The local `v1` branch still carries the old jobs until its `ci.yml` is split (checks only, `build`/`deploy-development` dropped); do not push `v1` before this proof.
+- Evidence is a redacted revocation/permission record plus a no-write replay showing historical workflow inputs cannot obtain a usable destination credential. Environment and run listings alone do not prove revocation; pair them with the owner-side credential inventory. Without this proof there is no V1 push, including the first safety pick. If rollback is needed, keep automation blocked rather than restoring Production deployment.
+
+### Access, API host, and database exposure checks
+
+- Restrict direct API hosts to approved machine probes; real frontend traffic uses its own service binding. Verify Access coverage includes static assets. Separate exact-email OTP policies for humans, app-specific CI Service Auth policies, and per-environment Better Auth secrets. Keep mail, analytics, conversion, and automatic commissioning off in the prepared targets.
+- For each Supabase project, inventory Data API exposure, schema grants, database roles, direct clients, jobs, pooler sessions, and storage credentials; do not assume row-level security. Require evidence of no anonymous access to application tables and no independent unapproved writers before any import, and recheck at each freeze. Use synthetic deny tests on isolated targets and authorized read-only evidence for legacy systems; any grant or endpoint change needs its own grant. Without proof, stop.
+
+### Freeze and recovery prerequisites
+
+- Before pausing writes (Tasks 5-7), verify the recoverable prior stack, restricted recovery credentials, a tested schema-compatible rollback artifact, and the authority to restore it. Agree the UTC start, deadline, drain allowance, and latest safe abort time, and secure release and operation approvals in advance.
+- At the abort time, on drift outside the approved inventory, or if approval expires: stop new writes and run the pre-authorized recovery (Task 5 before any new write; Task 7 otherwise). If safe restoration is uncertain, keep both paths closed and escalate immediately. A new attempt requires refreshed inventory, backup/restore proof for changed state, new approvals, and a new window.
+
+### Restricted record template (outside Git)
+
+Fields per operation and environment, holding names and opaque references only, never secret values:
+
+- Account name and ID; per-environment inventory `id`, project ref, Worker names and origins, bucket, Sentry project/org/project ID and DSN SHA-256, and both rate-limit namespace IDs
+- Tokens and credentials: name, type, scope, expiry, and revocation status only
+- GitHub: environment protection summary, variable names present, secret names present (never values)
+- Approvals: the fields in the Approval record section above, including per-attempt expiry
+- Evidence references: provisioning outputs, disablement and no-write replay proof, verifier and date, backup storage reference and expiry
+- Recovery contact and freeze window, where applicable
