@@ -97,13 +97,22 @@ test('the admin sign-in page serves', async ({ page }) => {
 // (7) A real smoke-staff sign-in works, the suite's ONE act. The
 // BetterAuth email sign-in POST is version-pinned at the admin origin's
 // /api/auth catch-all; its 200 + the __Secure- session cookie + the
-// dashboard rendering at / prove the authenticated surface lives.
-test('a smoke-staff sign-in reaches the authenticated surface', async ({ page }) => {
+// dashboard rendering at / prove the authenticated surface lives. A no-follow
+// preflight requires the login page to answer 200 directly, so redirected
+// content can never be accepted as Admin login content behind a fulfilled URL.
+test('a smoke-staff sign-in reaches the authenticated surface', async ({ page, request }) => {
   const config = readSmokeConfig();
   const email = requiredEnv('E2E_SMOKE_STAFF_EMAIL');
   const password = requiredEnv('E2E_SMOKE_STAFF_PASSWORD');
 
-  await page.goto(`${config.adminUrl}/login`);
+  const loginProbe = await requestWithAccess(request, config, `${config.adminUrl}/login`);
+  expect(
+    loginProbe.status(),
+    'the Admin login page must answer 200 directly without redirecting before credentials are entered.'
+  ).toBe(200);
+
+  const loginResponse = await page.goto(`${config.adminUrl}/login`);
+  expect(loginResponse?.status(), 'the Admin login page navigation must answer 200.').toBe(200);
   expect(
     isExactHttpsUrlOnOrigin(page.url(), config.adminUrl, '/login'),
     'the sign-in page must remain on the exact Admin origin and /login path before credentials are entered.'

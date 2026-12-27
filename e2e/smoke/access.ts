@@ -10,9 +10,13 @@ import type {
 // Access service-token attachment limited to the exact allowed HTTPS hosts.
 // Credentials are never installed as global extraHTTPHeaders: third-party
 // requests and R2 PUTs receive no service credentials. Browser routing does
-// not ask Playwright to follow redirects: each approved hop is requested with
+// not ask Playwright to follow redirects: each hop is requested with
 // maxRedirects: 0, its Location is validated against the exact allowed HTTPS
-// origins, and the response is fulfilled or aborted. Session cookies stay in
+// origin, and cross-origin redirects are aborted before any second request so
+// credentials, cookies, request bodies and Access headers are never replayed
+// to another origin, even another approved application origin. Proven safe
+// same-origin redirects are followed with standard redirect method/body
+// semantics, and the response is fulfilled or aborted. Session cookies stay in
 // the browser context cookie jar and are never attached to unapproved hosts.
 // A separate credential-free context remains available for denial checks, and
 // service workers are blocked so they cannot bypass route interception.
@@ -93,16 +97,6 @@ function withoutBodyHeaders(headers: Record<string, string>): Record<string, str
   for (const [key, value] of Object.entries(headers)) {
     const lower = key.toLowerCase();
     if (lower === 'content-type' || lower === 'content-length') continue;
-    filtered[key] = value;
-  }
-  return filtered;
-}
-
-function withoutCredentialHeaders(headers: Record<string, string>): Record<string, string> {
-  const filtered: Record<string, string> = {};
-  for (const [key, value] of Object.entries(headers)) {
-    const lower = key.toLowerCase();
-    if (lower === 'authorization' || lower === 'proxy-authorization') continue;
     filtered[key] = value;
   }
   return filtered;
@@ -248,16 +242,13 @@ export function createAccessRouteHandler(
       const location = responseHeaderValue(response.headers(), 'location');
       if (status >= 300 && status < 400 && (isRedirectStatus(status) || location !== null)) {
         const next = resolveApprovedRedirect(location, currentUrl, config.allowedOrigins);
-        if (!next) {
+        if (!next || next.origin !== parsed.origin) {
           await route.abort('blockedbyclient');
           return;
         }
         if (hop === MAX_REDIRECT_HOPS) {
           await route.abort('blockedbyclient');
           return;
-        }
-        if (next.origin !== parsed.origin) {
-          currentHeaders = withoutCredentialHeaders(currentHeaders);
         }
         const nextMethod = redirectedMethod(status, currentMethod);
         if (nextMethod !== currentMethod) {
@@ -384,7 +375,7 @@ export async function guardApprovedNavigation(
     if (status >= 300 && status < 400) {
       const location = responseHeaderValue(response.headers(), 'location');
       const next = resolveApprovedRedirect(location, currentUrl, config.allowedOrigins);
-      if (!next) {
+      if (!next || next.origin !== parsed.origin) {
         throw new Error(
           `${label}: approved host returned an untrusted redirect; refusing browser navigation.`
         );

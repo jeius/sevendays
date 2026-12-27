@@ -1882,7 +1882,7 @@ test('e2e.yml exposes only Development/V1 Staging, protects targets, uses exact-
   assert.equal(/raw|failure/i.test(String(uploads[0].name ?? '')), false);
 });
 
-test('playwright config requires explicit HTTPS origins and disables raw failure artifacts', () => {
+test('playwright config requires explicit HTTPS origins and disables raw failure artifacts, output preservation and aria snapshot capture', () => {
   const configPath = join(ROOT, 'playwright.config.ts');
   const runConfig = (env) =>
     spawnSync(
@@ -1890,7 +1890,7 @@ test('playwright config requires explicit HTTPS origins and disables raw failure
       [
         '--input-type=module',
         '-e',
-        `const m = await import(${JSON.stringify(configPath)}); console.log(JSON.stringify({use:m.default.use,reporter:m.default.reporter}));`,
+        `const m = await import(${JSON.stringify(configPath)}); console.log(JSON.stringify({use:m.default.use,reporter:m.default.reporter,preserveOutput:m.default.preserveOutput,noCopyPrompt:process.env.PLAYWRIGHT_NO_COPY_PROMPT}));`,
       ],
       {
         cwd: ROOT,
@@ -1922,6 +1922,8 @@ test('playwright config requires explicit HTTPS origins and disables raw failure
   assert.equal(parsed.use.screenshot, 'off');
   assert.equal(parsed.use.video, 'off');
   assert.equal(parsed.use.serviceWorkers, 'block');
+  assert.equal(parsed.preserveOutput, 'never');
+  assert.equal(parsed.noCopyPrompt, '1');
   assert.equal(/test-results/.test(JSON.stringify(parsed)), false);
   assert.equal(Array.isArray(parsed.reporter), true);
   assert.equal(parsed.reporter.length, 1, 'protected runs keep only the status reporter');
@@ -1929,6 +1931,19 @@ test('playwright config requires explicit HTTPS origins and disables raw failure
   assert.equal(JSON.stringify(parsed.reporter).includes('status-reporter.ts'), true);
   assert.equal(/'list'|"list"/.test(JSON.stringify(parsed.reporter)), false);
   assert.equal(JSON.stringify(parsed.reporter).includes('html'), false);
+
+  const visualOptIn = runConfig({
+    E2E_BASE_URL: 'https://sevendays-dev-landing.sevendays-nonprod.workers.dev',
+    E2E_VISUAL_EVIDENCE: '1',
+  });
+  assert.equal(visualOptIn.status, 0, visualOptIn.stderr);
+  const parsedVisualOptIn = JSON.parse(visualOptIn.stdout.trim().split('\n').at(-1));
+  assert.equal(
+    parsedVisualOptIn.preserveOutput,
+    'never',
+    'explicit visual evidence opt-in must not re-enable protected failure output retention'
+  );
+  assert.equal(parsedVisualOptIn.noCopyPrompt, '1');
 });
 
 test('e2e smoke helpers enforce explicit HTTPS origins, edition split and exact-host Access headers', async () => {
@@ -2251,7 +2266,6 @@ test('Access browser routing validates every hop, uses maxRedirects 0 and never 
     accessClientSecret: 'synthetic-client-secret',
   };
   const landing = DEV_INVENTORY.origins.landing;
-  const api = DEV_INVENTORY.origins.api;
 
   // Final 200 on an approved origin.
   {
@@ -2294,10 +2308,10 @@ test('Access browser routing validates every hop, uses maxRedirects 0 and never 
     assert.equal(calls.abort.length, 0);
   }
 
-  // Approved host to approved host redirect followed with credentials on each hop.
+  // Same-origin redirect is followed with credentials on each hop.
   {
     const { route, calls } = createSyntheticRoute();
-    const redirectResponse = syntheticResponse(302, { location: `${api}/next` });
+    const redirectResponse = syntheticResponse(302, { location: `${landing}/next` });
     const finalResponse = syntheticResponse(200, { 'content-type': 'application/json' });
     const { context, calls: fetches } = createSyntheticRequestContext((url) =>
       url === `${landing}/start` ? redirectResponse : finalResponse
@@ -2310,7 +2324,7 @@ test('Access browser routing validates every hop, uses maxRedirects 0 and never 
     );
     assert.deepEqual(
       fetches.map((call) => call.url),
-      [`${landing}/start`, `${api}/next`]
+      [`${landing}/start`, `${landing}/next`]
     );
     for (const call of fetches) {
       assert.equal(call.options.maxRedirects, 0);
@@ -2322,16 +2336,11 @@ test('Access browser routing validates every hop, uses maxRedirects 0 and never 
         syntheticHeaderValue(call.options.headers, 'cf-access-client-secret'),
         'synthetic-client-secret'
       );
+      assert.equal(
+        syntheticHeaderValue(call.options.headers, 'authorization'),
+        'Bearer synthetic-app-token'
+      );
     }
-    assert.equal(
-      syntheticHeaderValue(fetches[0].options.headers, 'authorization'),
-      'Bearer synthetic-app-token'
-    );
-    assert.equal(
-      syntheticHeaderValue(fetches[1].options.headers, 'authorization'),
-      undefined,
-      'cross-origin redirect hops must drop Authorization'
-    );
     assert.equal(calls.fulfill.length, 1);
     assert.equal(calls.fulfill[0].response, finalResponse);
     assert.equal(calls.continue.length, 0);
@@ -2453,12 +2462,12 @@ test('Access browser routing blocks foreign origins and untrusted redirects with
     assert.equal(JSON.stringify(calls).includes(tokenJsonFragment), false);
   }
 
-  // Approved -> approved -> foreign: validate every hop, stop before the foreign target.
+  // Same-origin -> foreign: validate every hop, stop before the foreign target.
   {
     const { route, calls } = createSyntheticRoute();
     const { context, calls: fetches } = createSyntheticRequestContext((url) =>
       url === `${landing}/start`
-        ? syntheticResponse(302, { location: `${api}/next` })
+        ? syntheticResponse(302, { location: `${landing}/next` })
         : syntheticResponse(302, { location: `${foreign}/target` })
     );
     await accessModule.createAccessRouteHandler(config, context)(
@@ -2467,7 +2476,7 @@ test('Access browser routing blocks foreign origins and untrusted redirects with
     );
     assert.deepEqual(
       fetches.map((call) => call.url),
-      [`${landing}/start`, `${api}/next`]
+      [`${landing}/start`, `${landing}/next`]
     );
     for (const call of fetches) {
       assert.equal(call.options.maxRedirects, 0);
@@ -2548,6 +2557,243 @@ test('Access browser routing blocks foreign origins and untrusted redirects with
   }
 });
 
+test('Access browser routing rejects cross-role redirects, 307/308 credential bodies and redirected login content', async () => {
+  const accessModule = await import('../../e2e/smoke/access.ts');
+  const roles = {
+    landing: DEV_INVENTORY.origins.landing,
+    api: DEV_INVENTORY.origins.api,
+    admin: DEV_INVENTORY.origins.admin,
+  };
+  const roleNames = Object.keys(roles);
+  const config = {
+    allowedOrigins: roleNames.map((role) => roles[role]),
+    accessClientId: 'synthetic-client-id',
+    accessClientSecret: 'synthetic-client-secret',
+  };
+  const syntheticPassword = 'synthetic-staff-password';
+
+  // Cross-role 307/308 redirects never issue a second request or replay credentials/body.
+  for (const status of [307, 308]) {
+    for (const sourceRole of roleNames) {
+      for (const destinationRole of roleNames) {
+        if (sourceRole === destinationRole) continue;
+        const sourceUrl =
+          sourceRole === 'admin'
+            ? `${roles.admin}/api/auth/sign-in/email`
+            : `${roles[sourceRole]}/credential-target`;
+        const destinationUrl = `${roles[destinationRole]}/collect`;
+        const body = JSON.stringify({
+          email: 'synthetic-staff@example.invalid',
+          password: syntheticPassword,
+        });
+        const { route, calls } = createSyntheticRoute();
+        const { context, calls: fetches } = createSyntheticRequestContext((url) =>
+          url === sourceUrl
+            ? syntheticResponse(status, { location: destinationUrl })
+            : syntheticResponse(200, { 'content-type': 'application/json' })
+        );
+        await accessModule.createAccessRouteHandler(config, context)(
+          route,
+          createSyntheticRequest(sourceUrl, {
+            method: 'POST',
+            headers: {
+              authorization: 'Bearer synthetic-app-token',
+              cookie: '__Secure-better-auth.session_token=synthetic-cookie',
+              'content-type': 'application/json',
+            },
+            body: Buffer.from(body),
+          })
+        );
+        assert.equal(fetches.length, 1, 'cross-role redirect must stop after the initial request');
+        assert.equal(new URL(fetches[0].url).origin, roles[sourceRole]);
+        assert.equal(fetches[0].options.method, 'POST');
+        assert.equal(fetches[0].options.maxRedirects, 0);
+        assert.equal(Buffer.from(fetches[0].options.data).toString('utf8'), body);
+        assert.equal(
+          syntheticHeaderValue(fetches[0].options.headers, 'cf-access-client-id'),
+          'synthetic-client-id'
+        );
+        assert.equal(calls.abort.length, 1);
+        assert.equal(calls.fulfill.length, 0);
+        assert.equal(calls.continue.length, 0);
+        assert.equal(
+          fetches.some((call) => call.url.startsWith(roles[destinationRole])),
+          false,
+          'another approved application origin must never receive the redirected request'
+        );
+      }
+    }
+  }
+
+  // Every redirect status is rejected across approved origins, including GETs.
+  for (const status of [301, 302, 303, 307, 308]) {
+    const sourceUrl = `${roles.landing}/redirect-source`;
+    const destinationUrl = `${roles.api}/redirect-target`;
+    const { route, calls } = createSyntheticRoute();
+    const { context, calls: fetches } = createSyntheticRequestContext((url) =>
+      url === sourceUrl
+        ? syntheticResponse(status, { location: destinationUrl })
+        : syntheticResponse(200, { 'content-type': 'text/html' })
+    );
+    await accessModule.createAccessRouteHandler(config, context)(
+      route,
+      createSyntheticRequest(sourceUrl, {
+        headers: { authorization: 'Bearer synthetic-app-token' },
+      })
+    );
+    assert.equal(fetches.length, 1);
+    assert.equal(calls.abort.length, 1);
+    assert.equal(calls.fulfill.length, 0);
+    assert.equal(calls.continue.length, 0);
+    assert.equal(
+      fetches.every((call) => new URL(call.url).origin === roles.landing),
+      true
+    );
+  }
+
+  // Plain GET cross-origin redirect is rejected so Access headers are not replayed either.
+  {
+    const sourceUrl = `${roles.landing}/plain-get`;
+    const destinationUrl = `${roles.api}/target`;
+    const { route, calls } = createSyntheticRoute();
+    const { context, calls: fetches } = createSyntheticRequestContext((url) =>
+      url === sourceUrl
+        ? syntheticResponse(302, { location: destinationUrl })
+        : syntheticResponse(200, { 'content-type': 'text/html' })
+    );
+    await accessModule.createAccessRouteHandler(config, context)(
+      route,
+      createSyntheticRequest(sourceUrl)
+    );
+    assert.equal(fetches.length, 1);
+    assert.equal(calls.abort.length, 1);
+    assert.equal(calls.fulfill.length, 0);
+    assert.equal(calls.continue.length, 0);
+    assert.equal(
+      fetches.some((call) => new URL(call.url).origin === roles.api),
+      false
+    );
+  }
+
+  // Indirect same-origin bounce followed by a cross-origin redirect stops at the cross-origin hop.
+  {
+    const sourceUrl = `${roles.admin}/bounce-start`;
+    const bounceUrl = `${roles.admin}/bounce-same-origin`;
+    const destinationUrl = `${roles.api}/collect`;
+    const body = JSON.stringify({
+      email: 'synthetic-staff@example.invalid',
+      password: syntheticPassword,
+    });
+    const { route, calls } = createSyntheticRoute();
+    const { context, calls: fetches } = createSyntheticRequestContext((url) =>
+      url === sourceUrl
+        ? syntheticResponse(307, { location: bounceUrl })
+        : url === bounceUrl
+          ? syntheticResponse(307, { location: destinationUrl })
+          : syntheticResponse(200)
+    );
+    await accessModule.createAccessRouteHandler(config, context)(
+      route,
+      createSyntheticRequest(sourceUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from(body),
+      })
+    );
+    assert.equal(fetches.length, 2);
+    assert.equal(
+      fetches.every((call) => new URL(call.url).origin === roles.admin),
+      true
+    );
+    assert.equal(
+      fetches.every((call) => call.options.method === 'POST'),
+      true
+    );
+    assert.equal(
+      fetches.every((call) => Buffer.from(call.options.data).toString('utf8') === body),
+      true
+    );
+    assert.equal(calls.abort.length, 1);
+    assert.equal(calls.fulfill.length, 0);
+    assert.equal(
+      fetches.some((call) => new URL(call.url).origin === roles.api),
+      false
+    );
+  }
+
+  // Redirected Admin login content is rejected, never fulfilled behind the original browser URL.
+  for (const destinationRole of ['landing', 'api']) {
+    for (const status of [302, 307, 308]) {
+      const adminLoginUrl = `${roles.admin}/login`;
+      const destinationUrl = `${roles[destinationRole]}/login`;
+      const { route, calls } = createSyntheticRoute();
+      const { context, calls: fetches } = createSyntheticRequestContext((url) =>
+        url === adminLoginUrl
+          ? syntheticResponse(status, { location: destinationUrl })
+          : syntheticResponse(200, { 'content-type': 'text/html' })
+      );
+      await accessModule.createAccessRouteHandler(config, context)(
+        route,
+        createSyntheticRequest(adminLoginUrl)
+      );
+      assert.equal(fetches.length, 1, 'redirected Admin login must not fetch another origin');
+      assert.equal(calls.abort.length, 1);
+      assert.equal(calls.fulfill.length, 0);
+      assert.equal(calls.continue.length, 0);
+      assert.equal(
+        fetches.some((call) => call.url.startsWith(roles[destinationRole])),
+        false
+      );
+    }
+  }
+
+  // Proven safe same-origin 307/308 redirects preserve method, body and credentials.
+  for (const status of [307, 308]) {
+    const sourceUrl = `${roles.landing}/same-origin-submit`;
+    const nextUrl = `${roles.landing}/same-origin-next`;
+    const body = '{"probe":true}';
+    const finalResponse = syntheticResponse(200, { 'content-type': 'application/json' });
+    const { route, calls } = createSyntheticRoute();
+    const { context, calls: fetches } = createSyntheticRequestContext((url) =>
+      url === sourceUrl ? syntheticResponse(status, { location: nextUrl }) : finalResponse
+    );
+    await accessModule.createAccessRouteHandler(config, context)(
+      route,
+      createSyntheticRequest(sourceUrl, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer synthetic-app-token',
+          'content-type': 'application/json',
+        },
+        body: Buffer.from(body),
+      })
+    );
+    assert.equal(fetches.length, 2);
+    assert.equal(
+      fetches.every((call) => new URL(call.url).origin === roles.landing),
+      true
+    );
+    assert.equal(
+      fetches.every((call) => call.options.method === 'POST'),
+      true
+    );
+    assert.equal(
+      fetches.every((call) => Buffer.from(call.options.data).toString('utf8') === body),
+      true
+    );
+    assert.equal(
+      fetches.every(
+        (call) =>
+          syntheticHeaderValue(call.options.headers, 'authorization') ===
+          'Bearer synthetic-app-token'
+      ),
+      true
+    );
+    assert.equal(calls.fulfill.length, 1);
+    assert.equal(calls.abort.length, 0);
+  }
+});
+
 test('attachAccessServiceToken installs the safe handler only with credentials and credential-free contexts block service workers', async () => {
   const accessModule = await import('../../e2e/smoke/access.ts');
   let registered = null;
@@ -2619,10 +2865,10 @@ test('approved navigation guard validates every hop and rejects foreign or loopi
     };
   };
 
-  // Approved -> approved -> foreign rejects and never requests the foreign target.
+  // Same-origin -> foreign rejects and never requests the foreign target.
   {
     const { request, calls } = makeGuardRequest([
-      { status: 302, headers: { location: `${api}/next` } },
+      { status: 302, headers: { location: `${landing}/next` } },
       { status: 302, headers: { location: `${foreign}/target` } },
     ]);
     await assert.rejects(
@@ -2637,7 +2883,7 @@ test('approved navigation guard validates every hop and rejects foreign or loopi
     );
     assert.deepEqual(
       calls.map((call) => call.url),
-      [`${landing}/start`, `${api}/next`]
+      [`${landing}/start`, `${landing}/next`]
     );
     for (const call of calls) {
       assert.equal(call.options.maxRedirects, 0);
@@ -2652,11 +2898,11 @@ test('approved navigation guard validates every hop and rejects foreign or loopi
     }
   }
 
-  // Approved -> approved -> 200 returns the final approved URL after validating every hop.
+  // Same-origin redirect chain -> 200 returns the final approved URL after validating every hop.
   {
     const { request, calls } = makeGuardRequest([
-      { status: 302, headers: { location: `${api}/next` } },
-      { status: 302, headers: { location: `${landing}/final?x=1` } },
+      { status: 302, headers: { location: `${landing}/next` } },
+      { status: 307, headers: { location: `${landing}/final?x=1` } },
       { status: 200 },
     ]);
     const finalUrl = await accessModule.guardApprovedNavigation(
@@ -2668,7 +2914,7 @@ test('approved navigation guard validates every hop and rejects foreign or loopi
     assert.equal(finalUrl, `${landing}/final?x=1`);
     assert.deepEqual(
       calls.map((call) => call.url),
-      [`${landing}/start`, `${api}/next`, `${landing}/final?x=1`]
+      [`${landing}/start`, `${landing}/next`, `${landing}/final?x=1`]
     );
     for (const call of calls) {
       assert.equal(call.options.maxRedirects, 0);
@@ -2677,6 +2923,24 @@ test('approved navigation guard validates every hop and rejects foreign or loopi
         'synthetic-client-id'
       );
     }
+  }
+
+  // Cross-origin redirects to another approved origin are rejected before a second probe.
+  for (const status of [302, 307, 308]) {
+    const { request, calls } = makeGuardRequest([{ status, headers: { location: `${api}/next` } }]);
+    await assert.rejects(
+      () =>
+        accessModule.guardApprovedNavigation(
+          request,
+          config,
+          `${landing}/start`,
+          'synthetic guard'
+        ),
+      /untrusted redirect/
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, `${landing}/start`);
+    assert.equal(calls[0].options.maxRedirects, 0);
   }
 
   // Self-loop rejects after one probe.
@@ -2805,6 +3069,28 @@ test('production smoke verifies the Admin origin before credentials and validate
     betweenGotoAndCredentials,
     /isExactHttpsUrlOnOrigin\(\s*page\.url\(\),\s*config\.adminUrl,\s*'\/login'\s*\)/,
     'the Admin origin and login path must be verified before credentials are entered'
+  );
+  const preflightIndex = signInBlock.indexOf('requestWithAccess(request, config,');
+  assert.equal(
+    preflightIndex !== -1 && preflightIndex < gotoIndex,
+    true,
+    'the Admin login page must be probed with a no-follow API request before browser navigation'
+  );
+  const preflightBlock = signInBlock.slice(preflightIndex, gotoIndex);
+  assert.match(
+    preflightBlock,
+    /config\.adminUrl[\s\S]*?\/login/,
+    'the Admin login preflight must target the exact Admin login URL'
+  );
+  assert.match(
+    preflightBlock,
+    /\.status\(\)[\s\S]*?\.toBe\(200\)/,
+    'the Admin login preflight must require a direct 200 without redirects'
+  );
+  assert.match(
+    betweenGotoAndCredentials,
+    /\.status\(\)[\s\S]*?\.toBe\(200\)/,
+    'the Admin login browser navigation must require status 200'
   );
   assert.match(
     signInBlock,
