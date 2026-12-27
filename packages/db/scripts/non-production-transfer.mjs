@@ -52,6 +52,7 @@ import {
   computeContentSnapshotDigest,
   NON_PRODUCTION_DATABASE_CONTENT_ACTION,
   NON_PRODUCTION_DATABASE_SCHEMA_ACTION,
+  readNonProductionTargetCatalogCounts,
   validateNonProductionDirection,
   validateNonProductionGateRecord,
 } from '../dist/non-production-transfer.js';
@@ -68,12 +69,12 @@ import {
 import {
   clientOptionsFor,
   createReadOnlySourceClient,
+  insertTableRows,
   isLoopbackHost,
   parseExplicitConnection,
-  quoteIdent,
   readJournal,
+  readTableRowsText,
   SafeError,
-  tableExists,
   wrapReadOnlyTransactionClient,
 } from './v1-db-carry.mjs';
 
@@ -468,80 +469,6 @@ function canonicalRow(row) {
   );
 }
 
-async function tableColumnDefs(client, table) {
-  const rows = await client.unsafe(
-    `select a.attname as column_name, format_type(a.atttypid, a.atttypmod) as type_sql
-       from pg_attribute a
-       join pg_class c on c.oid = a.attrelid
-       join pg_namespace n on n.oid = c.relnamespace
-      where c.relname = $1
-        and c.relkind = 'r'
-        and n.nspname = 'public'
-        and a.attnum > 0
-        and not a.attisdropped
-      order by a.attnum`,
-    [table]
-  );
-  return rows
-    .map((row) => ({
-      name: row.column_name,
-      typeSql: typeof row.type_sql === 'string' ? row.type_sql : '',
-    }))
-    .filter(
-      (column) =>
-        typeof column.name === 'string' &&
-        /^[a-z_][a-z0-9_]*$/.test(column.name) &&
-        /^[A-Za-z0-9_ "().[\]]+$/.test(column.typeSql)
-    );
-}
-
-async function readTableRowsText(client, table) {
-  if (!(await tableExists(client, table))) return null;
-  const columns = await tableColumnDefs(client, table);
-  if (columns.length === 0) return [];
-  const selectList = columns
-    .map((column) => `${quoteIdent(column.name)}::text as ${quoteIdent(column.name)}`)
-    .join(', ');
-  const rows = await client.unsafe(`select ${selectList} from ${quoteIdent(table)}`);
-  return rows.map((row) => {
-    const shaped = {};
-    for (const column of columns) {
-      shaped[column.name] = row[column.name] === undefined ? null : row[column.name];
-    }
-    return shaped;
-  });
-}
-
-async function insertTableRows(tx, table, rows) {
-  if (!Array.isArray(rows) || rows.length === 0) return 0;
-  const columnDefs = await tableColumnDefs(tx, table);
-  const typeByColumn = new Map(columnDefs.map((column) => [column.name, column.typeSql]));
-  const columns = Object.keys(rows[0]);
-  if (columns.length === 0) return 0;
-  for (const row of rows) {
-    const rowColumns = Object.keys(row);
-    if (rowColumns.length !== columns.length || columns.some((col) => !(col in row))) {
-      throw new SafeError('row_shape_mismatch');
-    }
-  }
-  const columnList = columns.map((col) => quoteIdent(col)).join(', ');
-  const placeholders = columns
-    .map((col, index) => {
-      const typeSql = typeByColumn.get(col);
-      if (!typeSql) throw new SafeError('table_column_metadata_missing');
-      return `$${index + 1}::text::${typeSql}`;
-    })
-    .join(', ');
-  const statement = `insert into ${quoteIdent(table)} (${columnList}) values (${placeholders})`;
-  for (const row of rows) {
-    await tx.unsafe(
-      statement,
-      columns.map((col) => (row[col] === undefined ? null : row[col]))
-    );
-  }
-  return rows.length;
-}
-
 function summarizeJournal(journal) {
   const entries = Array.isArray(journal) ? journal.length : 0;
   const result = acceptJournalMatrix({ source: null, target: journal });
@@ -637,25 +564,10 @@ function countImportedPrivateRows(sourcePrivate, targetPrivate) {
 
 async function defaultInspectTargetInventory(client) {
   const journal = await readJournal(client);
-  const counts = await client.unsafe(`
-    select
-      (select count(*)::int
-         from pg_class c
-         join pg_namespace n on n.oid = c.relnamespace
-        where n.nspname = 'public') as relation_count,
-      (select count(*)::int
-         from pg_proc p
-         join pg_namespace n on n.oid = p.pronamespace
-        where n.nspname = 'public') as function_count,
-      (select count(*)::int
-         from pg_type t
-         join pg_namespace n on n.oid = t.typnamespace
-        where n.nspname = 'public'
-          and t.typtype in ('e', 'd', 'c', 'r', 'm')) as type_count
-  `);
-  const relationCount = Number(counts[0]?.relation_count ?? 0);
-  const functionCount = Number(counts[0]?.function_count ?? 0);
-  const typeCount = Number(counts[0]?.type_count ?? 0);
+  const counts = await readNonProductionTargetCatalogCounts(client);
+  const relationCount = Number(counts.relationCount ?? 0);
+  const functionCount = Number(counts.functionCount ?? 0);
+  const typeCount = Number(counts.typeCount ?? 0);
   return {
     journal,
     journalPresent: journal !== null,
@@ -942,6 +854,10 @@ function validateGate(config, gateRecord, now, digest) {
   });
 }
 
+function validateFreshGate(config, deps, digest) {
+  return validateGate(config, readGateSafely(deps.readGateFile, config.gateFile), deps.now, digest);
+}
+
 async function runDryRun(config, deps) {
   const counts = emptyCounts();
   let sourceClient = null;
@@ -1057,6 +973,20 @@ async function runUpgradeTarget(config, deps) {
         sourceAgain.contentDigest
       );
       if (!gateAgain.valid) recheckBlockers.push(...gateAgain.blockers);
+      if (recheckBlockers.length === 0) {
+        // Refresh destination emptiness after the potentially lengthy source
+        // re-read, then revalidate the gate/clock at the pre-migration boundary.
+        targetClient = await openTargetReadClient(config, deps);
+        const inventoryAgain = await inspectTargetInventory(targetClient, deps);
+        counts.targetJournalEntries = inventoryAgain.journalEntries;
+        if (inventoryAgain.journalEntries !== 0 || inventoryAgain.objectCount !== 0) {
+          recheckBlockers.push({ code: 'destination_changed_before_write' });
+        }
+        await closeClient(targetClient);
+        targetClient = null;
+        const finalGate = validateFreshGate(config, deps, sourceAgain.contentDigest);
+        if (!finalGate.valid) recheckBlockers.push(...finalGate.blockers);
+      }
       if (recheckBlockers.length > 0) {
         return {
           exitCode: 1,
@@ -1294,8 +1224,14 @@ async function runApply(config, deps) {
     targetClient = null;
     targetWriteClient = await openTargetWriteClient(config, deps);
     let copiedRows = 0;
+    let boundaryBlockers = null;
     try {
       await targetWriteClient.begin(async (tx) => {
+        const mutationGate = validateFreshGate(config, deps, sourceAgain.contentDigest);
+        if (!mutationGate.valid) {
+          boundaryBlockers = dedupeBlockers(mutationGate.blockers);
+          throw new SafeError('gate_revalidation_failed');
+        }
         const txJournal = await readJournal(tx);
         const txMatrix = acceptJournalMatrix({
           source: sourceAgain.journal,
@@ -1309,6 +1245,11 @@ async function runApply(config, deps) {
           if (existingRows === null) throw new SafeError('table_absent_target');
           if (existingRows.length !== 0) throw new SafeError('destination_changed_before_write');
         }
+        const writeGate = validateFreshGate(config, deps, sourceAgain.contentDigest);
+        if (!writeGate.valid) {
+          boundaryBlockers = dedupeBlockers(writeGate.blockers);
+          throw new SafeError('gate_revalidation_failed');
+        }
         for (const table of V1_DB_MIGRATION_TABLES) {
           copiedRows += await insertTableRows(tx, table, sourceAgain.content.snapshot[table] ?? []);
         }
@@ -1320,11 +1261,24 @@ async function runApply(config, deps) {
         if (txContent.missingTables.length > 0 || !txComparison.ok) {
           throw new SafeError('post_apply_parity_failed');
         }
+        const commitGate = validateFreshGate(config, deps, sourceAgain.contentDigest);
+        if (!commitGate.valid) {
+          boundaryBlockers = dedupeBlockers(commitGate.blockers);
+          throw new SafeError('gate_revalidation_failed');
+        }
       });
       committed = true;
       counts.copiedRows = copiedRows;
       counts.copiedPrivateRows = 0;
     } catch (error) {
+      if (boundaryBlockers !== null) {
+        return {
+          exitCode: 1,
+          result: blockedResult('apply', counts, boundaryBlockers, {
+            digest: sourceAgain.contentDigest,
+          }),
+        };
+      }
       const safe = error instanceof SafeError ? error : null;
       const cause = safeCauseCode(error);
       return {

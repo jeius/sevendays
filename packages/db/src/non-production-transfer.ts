@@ -1,9 +1,12 @@
 // Non-production transfer policy (Task 5 media reconciliation; Task 6 extends
-// it for the Staging content carry). Pure policy: no database connections, no
-// environment reads, no I/O. Every input is a structured snapshot supplied by
-// the caller; every result contains blockers only (never keys, project refs,
-// account IDs, buckets, credentials or other operational values).
+// it for the Staging content carry) plus the typed system-catalog census used
+// by the guarded transfer CLI. Policy inputs are structured snapshots and
+// outputs contain blockers only (never keys, project refs, account IDs,
+// buckets, credentials or other operational values).
 import { createHash } from 'node:crypto';
+import { and, count, eq, inArray } from 'drizzle-orm';
+import { char, integer, pgSchema, text } from 'drizzle-orm/pg-core';
+import { drizzle } from 'drizzle-orm/postgres-js';
 import type { V1DbMigrationTable } from './v1-db-migration-plan.js';
 import {
   type DatabaseIdentityPin,
@@ -88,6 +91,77 @@ export const NON_PRODUCTION_MEDIA_BUCKET_ALLOWLIST = {
 
 export const NON_PRODUCTION_MEDIA_DEFAULT_CONTENT_TYPE = 'image/jpeg';
 export const NON_PRODUCTION_MEDIA_DEFAULT_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+
+const systemCatalog = pgSchema('pg_catalog');
+const systemNamespace = systemCatalog.table('pg_namespace', {
+  oid: integer('oid').notNull(),
+  nspname: text('nspname').notNull(),
+});
+const systemClass = systemCatalog.table('pg_class', {
+  oid: integer('oid').notNull(),
+  relnamespace: integer('relnamespace').notNull(),
+});
+const systemProc = systemCatalog.table('pg_proc', {
+  oid: integer('oid').notNull(),
+  pronamespace: integer('pronamespace').notNull(),
+});
+const systemType = systemCatalog.table('pg_type', {
+  oid: integer('oid').notNull(),
+  typnamespace: integer('typnamespace').notNull(),
+  typtype: char('typtype').notNull(),
+});
+const systemCatalogDb = drizzle.mock();
+const publicNamespaceFilter = eq(systemNamespace.nspname, 'public');
+
+export type NonProductionCatalogQueryClient = {
+  readonly unsafe: (query: string, params?: readonly unknown[]) => Promise<unknown[]>;
+};
+
+export type NonProductionTargetCatalogCounts = {
+  readonly relationCount: number;
+  readonly functionCount: number;
+  readonly typeCount: number;
+};
+
+function rowCount(rows: readonly unknown[]): number {
+  const first = rows[0];
+  if (!first || typeof first !== 'object' || !('count' in first)) return 0;
+  return Number(first.count);
+}
+
+// Typed Drizzle-built system-catalog query over the already-verified target
+// client. No SQL is written here: the query builder emits the statement and
+// the caller's read-only wrapper executes it.
+export async function readNonProductionTargetCatalogCounts(
+  client: NonProductionCatalogQueryClient
+): Promise<NonProductionTargetCatalogCounts> {
+  const relationQuery = systemCatalogDb
+    .select({ count: count() })
+    .from(systemClass)
+    .innerJoin(systemNamespace, eq(systemClass.relnamespace, systemNamespace.oid))
+    .where(publicNamespaceFilter)
+    .toSQL();
+  const functionQuery = systemCatalogDb
+    .select({ count: count() })
+    .from(systemProc)
+    .innerJoin(systemNamespace, eq(systemProc.pronamespace, systemNamespace.oid))
+    .where(publicNamespaceFilter)
+    .toSQL();
+  const typeQuery = systemCatalogDb
+    .select({ count: count() })
+    .from(systemType)
+    .innerJoin(systemNamespace, eq(systemType.typnamespace, systemNamespace.oid))
+    .where(and(publicNamespaceFilter, inArray(systemType.typtype, ['e', 'd', 'c', 'r', 'm'])))
+    .toSQL();
+  const relationRows = await client.unsafe(relationQuery.sql, relationQuery.params);
+  const functionRows = await client.unsafe(functionQuery.sql, functionQuery.params);
+  const typeRows = await client.unsafe(typeQuery.sql, typeQuery.params);
+  return {
+    relationCount: rowCount(relationRows),
+    functionCount: rowCount(functionRows),
+    typeCount: rowCount(typeRows),
+  };
+}
 
 export type NonProductionInventoryIdentity = {
   readonly id: string;

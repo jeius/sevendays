@@ -989,6 +989,41 @@ async function readJournalRows(
   );
 }
 
+async function readInventoryForTest(client: unknown) {
+  const typedClient = client as PgClient;
+  const journal = await readJournalRows(typedClient);
+  const signatures = await schemaObjectSignature(typedClient);
+  return {
+    journal,
+    journalPresent: journal.length > 0,
+    journalEntries: journal.length,
+    objectCount: signatures.length,
+    relationCount: signatures.filter((signature) => signature.startsWith('relation:')).length,
+    functionCount: signatures.filter((signature) => signature.startsWith('function:')).length,
+    typeCount: signatures.filter((signature) => signature.startsWith('type:')).length,
+  };
+}
+
+function wrappedTargetWriter(targetClient: PgClient, onUnsafe?: (query: string) => void) {
+  return {
+    async begin(
+      callback: (tx: { unsafe: (...args: unknown[]) => Promise<unknown> }) => Promise<unknown>
+    ) {
+      return targetClient.begin(async (tx) => {
+        const wrapped = {
+          unsafe: async (...args: unknown[]) => {
+            const query = typeof args[0] === 'string' ? args[0] : '';
+            onUnsafe?.(query);
+            return (tx.unsafe as (...inner: unknown[]) => Promise<unknown>)(...args);
+          },
+        };
+        return callback(wrapped);
+      });
+    },
+    async end() {},
+  };
+}
+
 function expectJournalPinned(
   rows: Array<{ id: number; hash: string; created_at: string }>,
   count: number
@@ -1550,6 +1585,104 @@ describeCarry(
       }
     });
 
+    it('revalidates the gate and injected clock at the apply mutation boundary before any write', async () => {
+      const { sourceClient, targetClient, digest, applyEnv } = await prepareApprovedImport();
+      const script = await loadTransferModule();
+      try {
+        const targetBefore = await snapshotTables(targetClient, ALL_PUBLIC_TABLES);
+        const validGate = contentGateRecord(digest);
+        const unauthorizedGate = contentGateRecord(digest, {
+          approval: {
+            ...(validGate.approval as Record<string, unknown>),
+            status: 'revoked',
+          },
+        });
+        const expiresAtMs = Date.parse((validGate.approval as { expiresAt: string }).expiresAt);
+        let currentGate = validGate;
+        let currentTime = new Date(expiresAtMs - 60_000);
+        let boundaryMutation: () => void = () => {};
+        let boundaryPrimed = false;
+        let inserts = 0;
+
+        const runAtBoundary = () =>
+          script.runCli(['--apply'], {
+            env: applyEnv,
+            now: () => currentTime,
+            readGateFile: () => currentGate,
+            createTargetWriteClient: async () =>
+              wrappedTargetWriter(targetClient, (query) => {
+                if (!boundaryPrimed) {
+                  boundaryPrimed = true;
+                  boundaryMutation();
+                }
+                if (query.trimStart().toLowerCase().startsWith('insert ')) inserts += 1;
+              }),
+          });
+
+        boundaryMutation = () => {
+          currentGate = unauthorizedGate;
+        };
+        const revoked = await runAtBoundary();
+        expect(revoked.exitCode).toBe(1);
+        expect(revoked.result.status).toBe('blocked');
+        expect(blockerCodes(revoked.result)).toContain('gate_not_approved');
+        expect(inserts).toBe(0);
+        expect(await snapshotTables(targetClient, ALL_PUBLIC_TABLES)).toEqual(targetBefore);
+
+        currentGate = validGate;
+        currentTime = new Date(expiresAtMs - 60_000);
+        boundaryPrimed = false;
+        boundaryMutation = () => {
+          currentTime = new Date(expiresAtMs);
+        };
+        const expired = await runAtBoundary();
+        expect(expired.exitCode).toBe(1);
+        expect(expired.result.status).toBe('blocked');
+        expect(blockerCodes(expired.result)).toContain('approval_expired');
+        expect(inserts).toBe(0);
+        expect(await snapshotTables(targetClient, ALL_PUBLIC_TABLES)).toEqual(targetBefore);
+      } finally {
+        await sourceClient.end({ timeout: 5 });
+        await targetClient.end({ timeout: 5 });
+      }
+    });
+
+    it('rechecks a revoked gate before commit and rolls back the transaction writes', async () => {
+      const { sourceClient, targetClient, digest, applyEnv } = await prepareApprovedImport();
+      const script = await loadTransferModule();
+      try {
+        const targetBefore = await snapshotTables(targetClient, ALL_PUBLIC_TABLES);
+        const validGate = contentGateRecord(digest);
+        const revokedGate = contentGateRecord(digest, {
+          approval: {
+            ...(validGate.approval as Record<string, unknown>),
+            status: 'revoked',
+          },
+        });
+        let currentGate = validGate;
+        let inserts = 0;
+        const outcome = await script.runCli(['--apply'], {
+          env: applyEnv,
+          readGateFile: () => currentGate,
+          createTargetWriteClient: async () =>
+            wrappedTargetWriter(targetClient, (query) => {
+              if (!query.trimStart().toLowerCase().startsWith('insert ')) return;
+              inserts += 1;
+              if (inserts === 1) currentGate = revokedGate;
+            }),
+        });
+        expect(inserts).toBeGreaterThan(0);
+        expect(outcome.exitCode).toBe(1);
+        expect(outcome.result.status).toBe('blocked');
+        expect(blockerCodes(outcome.result)).toContain('gate_not_approved');
+        expect(outcome.result.counts?.copiedRows).toBe(0);
+        expect(await snapshotTables(targetClient, ALL_PUBLIC_TABLES)).toEqual(targetBefore);
+      } finally {
+        await sourceClient.end({ timeout: 5 });
+        await targetClient.end({ timeout: 5 });
+      }
+    });
+
     it('aborts a stale apply after a source edit and requires a fresh plan and gate', async () => {
       const { source, target, sourceClient, targetClient, digest, gateFile } =
         await prepareApprovedImport();
@@ -1936,6 +2069,93 @@ describeCarry(
           await snapshotTables(sourceClient, V1_DB_MIGRATION_TABLES)
         );
         expect(await snapshotTables(targetClient, PRIVATE_TABLES)).toEqual(localBefore);
+      } finally {
+        await sourceClient.end({ timeout: 5 });
+        await targetClient.end({ timeout: 5 });
+      }
+    });
+
+    it('refreshes bootstrap destination emptiness immediately before migration', async () => {
+      const { source, target } = await createPair('none');
+      const sourceClient = await openPlain(source.url);
+      const targetClient = await openPlain(target.url);
+      try {
+        await insertApprovedContent(sourceClient);
+        await insertSourcePrivateData(sourceClient);
+        const { digest } = await getDryRunDigest(source.url, target.url);
+        const gate = await writeGateRecord('bootstrap-refresh', schemaGateRecord(digest));
+        const env = baseDbEnv(source.url, target.url, { NON_PROD_GATE_FILE: gate });
+        const script = await loadTransferModule();
+        let inspections = 0;
+        let migrations = 0;
+        const outcome = await script.runCli(['--upgrade-target'], {
+          env,
+          inspectTargetInventory: async (client: unknown) => {
+            inspections += 1;
+            const inventory = await readInventoryForTest(client);
+            if (inspections === 1) {
+              await targetClient.unsafe('create table public.np_carry_bootstrap_race (id int)');
+            }
+            return inventory;
+          },
+          migrateTarget: async () => {
+            migrations += 1;
+          },
+        });
+        expect(inspections).toBeGreaterThanOrEqual(2);
+        expect(migrations).toBe(0);
+        expect(outcome.exitCode).toBe(1);
+        expect(outcome.result.status).toBe('blocked');
+        expect(blockerCodes(outcome.result)).toContain('destination_changed_before_write');
+        expect(await readJournalRows(targetClient)).toEqual([]);
+        const signatures = await schemaObjectSignature(targetClient);
+        expect(signatures.some((signature) => signature.includes('np_carry_bootstrap_race'))).toBe(
+          true
+        );
+        expect(
+          signatures.filter((signature) => !signature.includes('np_carry_bootstrap_race'))
+        ).toEqual([]);
+      } finally {
+        await sourceClient.end({ timeout: 5 });
+        await targetClient.end({ timeout: 5 });
+      }
+    });
+
+    it('revalidates the gate with an injected fresh clock immediately before bootstrap migration', async () => {
+      const { source, target } = await createPair('none');
+      const sourceClient = await openPlain(source.url);
+      const targetClient = await openPlain(target.url);
+      try {
+        await insertApprovedContent(sourceClient);
+        await insertSourcePrivateData(sourceClient);
+        const { digest } = await getDryRunDigest(source.url, target.url);
+        const gateRecord = schemaGateRecord(digest);
+        const gate = await writeGateRecord('bootstrap-clock', gateRecord);
+        const env = baseDbEnv(source.url, target.url, { NON_PROD_GATE_FILE: gate });
+        const expiresAtMs = Date.parse((gateRecord.approval as { expiresAt: string }).expiresAt);
+        let currentTime = new Date(expiresAtMs - 60_000);
+        let inspections = 0;
+        let migrations = 0;
+        const script = await loadTransferModule();
+        const outcome = await script.runCli(['--upgrade-target'], {
+          env,
+          now: () => currentTime,
+          inspectTargetInventory: async (client: unknown) => {
+            inspections += 1;
+            if (inspections === 2) currentTime = new Date(expiresAtMs + 1);
+            return readInventoryForTest(client);
+          },
+          migrateTarget: async () => {
+            migrations += 1;
+          },
+        });
+        expect(inspections).toBeGreaterThanOrEqual(2);
+        expect(migrations).toBe(0);
+        expect(outcome.exitCode).toBe(1);
+        expect(outcome.result.status).toBe('blocked');
+        expect(blockerCodes(outcome.result)).toContain('approval_expired');
+        expect(await readJournalRows(targetClient)).toEqual([]);
+        expect(await schemaObjectSignature(targetClient)).toEqual([]);
       } finally {
         await sourceClient.end({ timeout: 5 });
         await targetClient.end({ timeout: 5 });

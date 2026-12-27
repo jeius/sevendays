@@ -557,7 +557,7 @@ async function readStaffSelection(client, selector) {
   return { matchedUsers, credentialsByUserId };
 }
 
-async function tableColumnDefs(client, table) {
+export async function tableColumnDefs(client, table) {
   const rows = await client.unsafe(
     `select a.attname as column_name, format_type(a.atttypid, a.atttypmod) as type_sql
        from pg_attribute a
@@ -583,7 +583,7 @@ async function tableColumnDefs(client, table) {
     );
 }
 
-async function readTableRowsText(client, table) {
+export async function readTableRowsText(client, table) {
   if (!(await tableExists(client, table))) return null;
   const columns = await tableColumnDefs(client, table);
   if (columns.length === 0) return [];
@@ -634,7 +634,7 @@ async function readRowsByTextWhere(client, table, column, value) {
   });
 }
 
-async function insertTableRows(tx, table, rows) {
+export async function insertTableRows(tx, table, rows) {
   if (!Array.isArray(rows) || rows.length === 0) return 0;
   const columnDefs = await tableColumnDefs(tx, table);
   const typeByColumn = new Map(columnDefs.map((column) => [column.name, column.typeSql]));
