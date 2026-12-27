@@ -68,7 +68,10 @@ const KEYS = {
 
 const BUCKET_OBJECTS: Record<string, BucketObject> = {
   [KEYS.logo]: { bytes: bytesOf('LOGO-BYTES'), contentType: 'image/png' },
-  [KEYS.galleryPublic]: { bytes: bytesOf('GALLERY-PUBLIC-BYTES'), contentType: 'image/x-gallery-marker' },
+  [KEYS.galleryPublic]: {
+    bytes: bytesOf('GALLERY-PUBLIC-BYTES'),
+    contentType: 'image/x-gallery-marker',
+  },
   [KEYS.galleryInactive]: { bytes: bytesOf('GALLERY-INACTIVE-BYTES'), contentType: 'image/jpeg' },
   [KEYS.branchPublic]: { bytes: bytesOf('BRANCH-PUBLIC-BYTES'), contentType: 'image/jpeg' },
   [KEYS.branchInactive]: { bytes: bytesOf('BRANCH-INACTIVE-BYTES'), contentType: 'image/jpeg' },
@@ -190,12 +193,7 @@ async function setupFixtures(): Promise<Fixtures> {
     throw new Error('reel fixtures missing');
   }
 
-  const pkg = async (
-    name: string,
-    slug: string,
-    coverImageKey: string,
-    isActive = true
-  ) => {
+  const pkg = async (name: string, slug: string, coverImageKey: string, isActive = true) => {
     const [row] = await db
       .insert(servicePackages)
       .values({
@@ -235,7 +233,11 @@ async function setupFixtures(): Promise<Fixtures> {
       { key: KEYS.pkg2048, format: 'webp', width: 2048, height: 1536 },
     ],
   });
-  const pkgNoOriginal = await pkg('Media No Original', 'media-no-original', 'covers/pkg-no-orig.jpg');
+  const pkgNoOriginal = await pkg(
+    'Media No Original',
+    'media-no-original',
+    'covers/pkg-no-orig.jpg'
+  );
   await db.insert(images).values({
     imageKey: 'covers/pkg-no-orig.jpg',
     purpose: 'package-cover',
@@ -289,9 +291,10 @@ describe('private-environment read serialization (#445 Task 2)', () => {
     ).json()) as { logoImageUrl: string | null };
     expect(settings.logoImageUrl).toBe(`${DEV_SITE_ORIGIN}/media/site-logo`);
 
-    const branchesBody = (await (
-      await app.request('/api/v1/branches', undefined, env)
-    ).json()) as { id: string; coverImageUrl: string | null }[];
+    const branchesBody = (await (await app.request('/api/v1/branches', undefined, env)).json()) as {
+      id: string;
+      coverImageUrl: string | null;
+    }[];
     expect(branchesBody.find((b) => b.id === fx.branchPublic)?.coverImageUrl).toBe(
       `${DEV_SITE_ORIGIN}/media/branch-cover/${fx.branchPublic}`
     );
@@ -304,17 +307,17 @@ describe('private-environment read serialization (#445 Task 2)', () => {
       `${DEV_SITE_ORIGIN}/media/service-cover/${fx.servicePublic}`
     );
 
-    const galleryBody = (await (
-      await app.request('/api/v1/gallery', undefined, env)
-    ).json()) as { photos: { id: string; photoUrl: string }[] };
+    const galleryBody = (await (await app.request('/api/v1/gallery', undefined, env)).json()) as {
+      photos: { id: string; photoUrl: string }[];
+    };
     expect(galleryBody.photos.find((p) => p.id === fx.galleryPublic)?.photoUrl).toBe(
       `${DEV_SITE_ORIGIN}/media/gallery-photo/${fx.galleryPublic}`
     );
     expect(galleryBody.photos.some((p) => p.id === fx.galleryInactive)).toBe(false);
 
-    const reelBody = (await (
-      await app.request('/api/v1/home-reel', undefined, env)
-    ).json()) as { frames: { id: string; photoUrl: string }[] };
+    const reelBody = (await (await app.request('/api/v1/home-reel', undefined, env)).json()) as {
+      frames: { id: string; photoUrl: string }[];
+    };
     expect(reelBody.frames.find((f) => f.id === fx.reelGalleryFrame)?.photoUrl).toBe(
       `${DEV_SITE_ORIGIN}/media/home-reel-frame/${fx.reelGalleryFrame}`
     );
@@ -358,9 +361,7 @@ describe('private-environment read serialization (#445 Task 2)', () => {
       `${DEV_SITE_ORIGIN}/media/package-cover/${fx.pkgNoOriginal}?width=1600`
     );
     const legacy = packagesBody.find((p) => p.id === fx.pkgLegacy);
-    expect(legacy?.coverImageUrl).toBe(
-      `${DEV_SITE_ORIGIN}/media/package-cover/${fx.pkgLegacy}`
-    );
+    expect(legacy?.coverImageUrl).toBe(`${DEV_SITE_ORIGIN}/media/package-cover/${fx.pkgLegacy}`);
     expect(legacy?.coverImage).toBeNull();
     expect(JSON.stringify(packagesBody)).not.toContain(KEYS.pkg800);
     expect(JSON.stringify(packagesBody)).not.toContain(KEYS.pkgLegacy);
@@ -421,10 +422,18 @@ describe('public and staff media routes (#445 Task 2)', () => {
   it('serves the singleton logo, both reel sources, every cover width and missing-original renditions with unchanged bytes/content type and no public caching', async () => {
     const cases: [string, string, string][] = [
       ['/api/v1/media/site-logo', 'LOGO-BYTES', 'image/png'],
-      [`/api/v1/media/gallery-photo/${fx.galleryPublic}`, 'GALLERY-PUBLIC-BYTES', 'image/x-gallery-marker'],
+      [
+        `/api/v1/media/gallery-photo/${fx.galleryPublic}`,
+        'GALLERY-PUBLIC-BYTES',
+        'image/x-gallery-marker',
+      ],
       [`/api/v1/media/branch-cover/${fx.branchPublic}`, 'BRANCH-PUBLIC-BYTES', 'image/jpeg'],
       [`/api/v1/media/service-cover/${fx.servicePublic}`, 'SERVICE-PUBLIC-BYTES', 'image/jpeg'],
-      [`/api/v1/media/home-reel-frame/${fx.reelGalleryFrame}`, 'GALLERY-PUBLIC-BYTES', 'image/x-gallery-marker'],
+      [
+        `/api/v1/media/home-reel-frame/${fx.reelGalleryFrame}`,
+        'GALLERY-PUBLIC-BYTES',
+        'image/x-gallery-marker',
+      ],
       [`/api/v1/media/home-reel-frame/${fx.reelOnlyFrame}`, 'REEL-ONLY-BYTES', 'image/jpeg'],
       [`/api/v1/media/package-cover/${fx.pkgLegacy}`, 'PKG-LEGACY-BYTES', 'image/jpeg'],
       [`/api/v1/media/package-cover/${fx.pkgUnderived}`, 'PKG-UNDERIVED-BYTES', 'image/jpeg'],
@@ -432,9 +441,21 @@ describe('public and staff media routes (#445 Task 2)', () => {
       [`/api/v1/media/package-cover/${fx.pkgDerived}?width=800`, 'PKG-800-BYTES', 'image/webp'],
       [`/api/v1/media/package-cover/${fx.pkgDerived}?width=1600`, 'PKG-1600-BYTES', 'image/webp'],
       [`/api/v1/media/package-cover/${fx.pkgDerived}?width=2048`, 'PKG-2048-BYTES', 'image/webp'],
-      [`/api/v1/media/package-cover/${fx.pkgNoOriginal}?width=800`, 'NO-ORIG-800-BYTES', 'image/webp'],
-      [`/api/v1/media/package-cover/${fx.pkgNoOriginal}?width=1600`, 'NO-ORIG-1600-BYTES', 'image/webp'],
-      [`/api/v1/media/package-cover/${fx.pkgNoOriginal}?width=2048`, 'NO-ORIG-2048-BYTES', 'image/webp'],
+      [
+        `/api/v1/media/package-cover/${fx.pkgNoOriginal}?width=800`,
+        'NO-ORIG-800-BYTES',
+        'image/webp',
+      ],
+      [
+        `/api/v1/media/package-cover/${fx.pkgNoOriginal}?width=1600`,
+        'NO-ORIG-1600-BYTES',
+        'image/webp',
+      ],
+      [
+        `/api/v1/media/package-cover/${fx.pkgNoOriginal}?width=2048`,
+        'NO-ORIG-2048-BYTES',
+        'image/webp',
+      ],
     ];
     for (const [path, body, contentType] of cases) {
       const res = await media(path);
@@ -501,24 +522,30 @@ describe('public and staff media routes (#445 Task 2)', () => {
       });
       expect(otp.status, path).toBe(401);
     }
-    const staff = await media(`/api/v1/admin/media/gallery-photo/${fx.galleryInactive}`, privateEnv(), {
-      ...bearer(token),
-    });
+    const staff = await media(
+      `/api/v1/admin/media/gallery-photo/${fx.galleryInactive}`,
+      privateEnv(),
+      {
+        ...bearer(token),
+      }
+    );
     expect(staff.status).toBe(200);
     expect(await staff.text()).toBe('GALLERY-INACTIVE-BYTES');
-    const inactiveBranch = await media(`/api/v1/admin/media/branch-cover/${fx.branchInactive}`, privateEnv(), {
-      ...bearer(token),
-    });
+    const inactiveBranch = await media(
+      `/api/v1/admin/media/branch-cover/${fx.branchInactive}`,
+      privateEnv(),
+      {
+        ...bearer(token),
+      }
+    );
     expect(inactiveBranch.status).toBe(200);
     expect(await inactiveBranch.text()).toBe('BRANCH-INACTIVE-BYTES');
   });
 
   it('a forged Host cannot alter media output or introduce a redirect', async () => {
-    const res = await media(
-      `/api/v1/media/gallery-photo/${fx.galleryPublic}`,
-      privateEnv(),
-      { host: 'attacker.example' }
-    );
+    const res = await media(`/api/v1/media/gallery-photo/${fx.galleryPublic}`, privateEnv(), {
+      host: 'attacker.example',
+    });
     expect(res.status).toBe(200);
     expect(res.headers.get('location')).toBeNull();
     expect(await res.text()).toBe('GALLERY-PUBLIC-BYTES');
