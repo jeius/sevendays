@@ -33,15 +33,15 @@ import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { readV1CarriedMediaRows } from '@sevendays/db/v1-db-media-source';
-import { buildDirectionBinding, parsePoolerProjectRef } from '@sevendays/db/v1-db-migration-plan';
-import { createReadOnlySourceClient } from '../../../packages/db/scripts/v1-db-carry.mjs';
 import {
   computeMediaInventoryDigest,
   NON_PRODUCTION_MEDIA_ACTION,
   validateNonProductionDirection,
   validateNonProductionGateRecord,
-} from '../../../packages/db/src/non-production-transfer.ts';
+} from '@sevendays/db/non-production-transfer';
+import { readV1CarriedMediaRows } from '@sevendays/db/v1-db-media-source';
+import { buildDirectionBinding, parsePoolerProjectRef } from '@sevendays/db/v1-db-migration-plan';
+import { createReadOnlySourceClient } from '../../../packages/db/scripts/v1-db-carry.mjs';
 import {
   buildMediaInventoryFromRows,
   createDestinationStore,

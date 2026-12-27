@@ -4,41 +4,36 @@
 // the caller; every result contains blockers only (never keys, project refs,
 // account IDs, buckets, credentials or other operational values).
 import { createHash } from 'node:crypto';
-import type {
-  DatabaseIdentityPin,
-  MediaIdentity,
-  MigrationDirectionBinding,
-  ObservedDatabaseIdentities,
-  ObservedMediaIdentities,
-  V1DbMigrationBlockerCode,
+import type { V1DbMigrationTable } from './v1-db-migration-plan.js';
+import {
+  type DatabaseIdentityPin,
+  type MediaIdentity,
+  type MigrationDirectionBinding,
+  type ObservedDatabaseIdentities,
+  type ObservedMediaIdentities,
+  parsePoolerProjectRef,
+  V1_DB_MIGRATION_TABLES,
+  type V1DbMigrationBlockerCode,
+  validateDatabaseIdentityPin,
+  validateMediaIdentityPin,
 } from './v1-db-migration-plan.js';
-
-// Node 24 runs this erasable TypeScript source directly; the built package
-// keeps the normal .js relative specifier. Both resolve the same predecessor
-// guard module without changing the repository tsconfig.
-type PlanModule = typeof import('./v1-db-migration-plan.js');
-async function loadPlanModule(): Promise<PlanModule> {
-  const candidates = import.meta.url.endsWith('.ts')
-    ? ['./v1-db-migration-plan.ts', './v1-db-migration-plan.js']
-    : ['./v1-db-migration-plan.js', './v1-db-migration-plan.ts'];
-  let lastError: unknown = null;
-  for (const relative of candidates) {
-    try {
-      const url = new URL(relative, import.meta.url);
-      return (await import(/* @vite-ignore */ url.href)) as PlanModule;
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  throw lastError;
-}
-const plan = await loadPlanModule();
 
 export const NON_PRODUCTION_GATE_KIND = 'non_production_transfer' as const;
 export const NON_PRODUCTION_MEDIA_ACTION = 'media-reconcile' as const;
+export const NON_PRODUCTION_DATABASE_SCHEMA_ACTION = 'database-schema-upgrade' as const;
+export const NON_PRODUCTION_DATABASE_CONTENT_ACTION = 'database-content-import' as const;
 export const NON_PRODUCTION_ENVIRONMENTS = ['development', 'v1-staging'] as const;
+export const NON_PRODUCTION_DATABASE_ACTIONS = [
+  NON_PRODUCTION_DATABASE_SCHEMA_ACTION,
+  NON_PRODUCTION_DATABASE_CONTENT_ACTION,
+] as const;
+export const NON_PRODUCTION_TRANSFER_ACTIONS = [
+  NON_PRODUCTION_MEDIA_ACTION,
+  ...NON_PRODUCTION_DATABASE_ACTIONS,
+] as const;
 
 export type NonProductionEnvironment = (typeof NON_PRODUCTION_ENVIRONMENTS)[number];
+export type NonProductionTransferAction = (typeof NON_PRODUCTION_TRANSFER_ACTIONS)[number];
 
 export type NonProductionBlockerCode =
   | V1DbMigrationBlockerCode
@@ -55,7 +50,17 @@ export type NonProductionBlockerCode =
   | 'development_database_destination_rejected'
   | 'development_schema_apply_rejected'
   | 'unsupported_action'
-  | 'project_identity_incomplete';
+  | 'project_identity_incomplete'
+  | 'database_identity_missing'
+  | 'schema_action_mismatch'
+  | 'target_inventory_unreadable'
+  | 'target_schema_without_journal'
+  | 'target_schema_not_initialized'
+  | 'journal_target_unexpected_prefix'
+  | 'table_content_mismatch'
+  | 'unknown_destination_data'
+  | 'prior_handoff_detected'
+  | 'imported_private_rows';
 
 export type NonProductionBlocker = {
   readonly code: NonProductionBlockerCode;
@@ -183,6 +188,82 @@ export function computeMediaInventoryDigest(keys: readonly string[]): string {
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
+export type NonProductionContentRow = Readonly<Record<string, string | null>>;
+export type NonProductionContentSnapshot = Readonly<
+  Partial<Record<V1DbMigrationTable, readonly NonProductionContentRow[]>>
+>;
+
+export type NonProductionContentComparison = {
+  readonly ok: boolean;
+  readonly sourceTableCounts: Readonly<Record<string, number>>;
+  readonly targetTableCounts: Readonly<Record<string, number>>;
+  readonly sourceTotalRows: number;
+  readonly targetTotalRows: number;
+  readonly sourceDigest: string;
+  readonly targetDigest: string;
+  readonly mismatchedTables: readonly V1DbMigrationTable[];
+  readonly blockers: readonly NonProductionBlocker[];
+};
+
+function canonicalContentRow(row: NonProductionContentRow | undefined): string {
+  if (!isRecord(row)) return '[]';
+  return JSON.stringify(
+    Object.keys(row)
+      .sort()
+      .map((key) => [key, row[key] === undefined ? null : row[key]])
+  );
+}
+
+function canonicalContentRows(rows: readonly NonProductionContentRow[] | undefined): string[] {
+  return (Array.isArray(rows) ? rows : []).map(canonicalContentRow).sort();
+}
+
+export function computeContentSnapshotDigest(snapshot: NonProductionContentSnapshot): string {
+  const canonical = V1_DB_MIGRATION_TABLES.map((table) => [
+    table,
+    canonicalContentRows(snapshot?.[table]),
+  ]);
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
+export function compareContentSnapshots(input: {
+  readonly source: NonProductionContentSnapshot;
+  readonly target: NonProductionContentSnapshot;
+}): NonProductionContentComparison {
+  const sourceTableCounts: Record<string, number> = {};
+  const targetTableCounts: Record<string, number> = {};
+  const mismatchedTables: V1DbMigrationTable[] = [];
+  const blockers: NonProductionBlocker[] = [];
+  let sourceTotalRows = 0;
+  let targetTotalRows = 0;
+  for (const table of V1_DB_MIGRATION_TABLES) {
+    const sourceRows = canonicalContentRows(input.source?.[table]);
+    const targetRows = canonicalContentRows(input.target?.[table]);
+    sourceTableCounts[table] = sourceRows.length;
+    targetTableCounts[table] = targetRows.length;
+    sourceTotalRows += sourceRows.length;
+    targetTotalRows += targetRows.length;
+    if (
+      sourceRows.length !== targetRows.length ||
+      sourceRows.some((row, index) => row !== targetRows[index])
+    ) {
+      mismatchedTables.push(table);
+      blockers.push({ code: 'table_content_mismatch', table });
+    }
+  }
+  return {
+    ok: mismatchedTables.length === 0,
+    sourceTableCounts,
+    targetTableCounts,
+    sourceTotalRows,
+    targetTotalRows,
+    sourceDigest: computeContentSnapshotDigest(input.source),
+    targetDigest: computeContentSnapshotDigest(input.target),
+    mismatchedTables,
+    blockers,
+  };
+}
+
 export function validateNonProductionDirection(
   input: NonProductionDirectionInput
 ): NonProductionValidationResult {
@@ -194,6 +275,10 @@ export function validateNonProductionDirection(
     typeof direction.sourceProjectRef === 'string' ? direction.sourceProjectRef : '';
   const destinationProjectRef =
     typeof direction.destinationProjectRef === 'string' ? direction.destinationProjectRef : '';
+  const hasObservedDatabase =
+    isRecord(input?.observedDatabase) &&
+    isRecord(input.observedDatabase.source) &&
+    isRecord(input.observedDatabase.destination);
 
   if (environment === 'development') {
     if (action !== NON_PRODUCTION_MEDIA_ACTION) {
@@ -215,10 +300,10 @@ export function validateNonProductionDirection(
     if (input?.observedDatabase) {
       const sourceObserved = input.observedDatabase.source;
       const destinationObserved = input.observedDatabase.destination;
-      const sourcePooler = plan.parsePoolerProjectRef(
+      const sourcePooler = parsePoolerProjectRef(
         typeof sourceObserved?.poolerUsername === 'string' ? sourceObserved.poolerUsername : ''
       );
-      const destinationPooler = plan.parsePoolerProjectRef(
+      const destinationPooler = parsePoolerProjectRef(
         typeof destinationObserved?.poolerUsername === 'string'
           ? destinationObserved.poolerUsername
           : ''
@@ -240,37 +325,55 @@ export function validateNonProductionDirection(
       }
     }
   } else if (environment === 'v1-staging') {
-    if (action !== NON_PRODUCTION_MEDIA_ACTION) {
-      blockers.push({ code: 'unsupported_action' });
-    }
-    if (input?.request?.databaseDestination || input?.request?.schemaApply) {
+    if (action === NON_PRODUCTION_MEDIA_ACTION) {
+      if (input?.request?.databaseDestination || input?.request?.schemaApply) {
+        blockers.push({ code: 'unsupported_action' });
+      }
+    } else if (action === NON_PRODUCTION_DATABASE_SCHEMA_ACTION) {
+      // Schema bootstrap may target the destination database; it never
+      // authorizes content transfer (distinct gate action below).
+    } else if (action === NON_PRODUCTION_DATABASE_CONTENT_ACTION) {
+      if (input?.request?.schemaApply) {
+        blockers.push({ code: 'schema_action_mismatch' });
+      }
+    } else {
       blockers.push({ code: 'unsupported_action' });
     }
     // Keep the predecessor two-project guard for Staging: same-project and
     // reversed observations remain blocked by validateDatabaseIdentityPin.
-    const databasePin = { sourceProjectRef, destinationProjectRef };
-    const observedDatabase = input?.observedDatabase ?? {
-      source: {
-        poolerUsername: `postgres.${sourceProjectRef}`,
-        providerProjectRef: sourceProjectRef,
-      },
-      destination: {
-        poolerUsername: `postgres.${destinationProjectRef}`,
-        providerProjectRef: destinationProjectRef,
-      },
-    };
-    const databaseResult = plan.validateDatabaseIdentityPin({
-      pin: databasePin as DatabaseIdentityPin,
-      observed: observedDatabase,
-    });
-    blockers.push(...databaseResult.blockers);
+    // Database transfer actions require observed database identities (never
+    // synthesized) so a caller cannot pass the pin check without an observed
+    // connection; the media-only path keeps the Task 5 compatibility default.
+    const requiresObservedDatabase =
+      action === NON_PRODUCTION_DATABASE_SCHEMA_ACTION ||
+      action === NON_PRODUCTION_DATABASE_CONTENT_ACTION;
+    if (requiresObservedDatabase && !hasObservedDatabase) {
+      blockers.push({ code: 'database_identity_missing' });
+    } else {
+      const databasePin = { sourceProjectRef, destinationProjectRef };
+      const observedDatabase = input?.observedDatabase ?? {
+        source: {
+          poolerUsername: `postgres.${sourceProjectRef}`,
+          providerProjectRef: sourceProjectRef,
+        },
+        destination: {
+          poolerUsername: `postgres.${destinationProjectRef}`,
+          providerProjectRef: destinationProjectRef,
+        },
+      };
+      const databaseResult = validateDatabaseIdentityPin({
+        pin: databasePin as DatabaseIdentityPin,
+        observed: observedDatabase,
+      });
+      blockers.push(...databaseResult.blockers);
+    }
   } else {
     blockers.push({ code: 'gate_environment_mismatch' });
   }
 
   const pinSource = direction.sourceMedia as MediaIdentity | undefined;
   const pinDestination = direction.destinationMedia as MediaIdentity | undefined;
-  const mediaResult = plan.validateMediaIdentityPin({
+  const mediaResult = validateMediaIdentityPin({
     pin: { source: pinSource as MediaIdentity, destination: pinDestination as MediaIdentity },
     observed: (input?.observedMedia ?? {}) as ObservedMediaIdentities,
   });
@@ -317,6 +420,11 @@ export function validateNonProductionGateRecord(
     blockers.push({ code: 'gate_field_invalid' });
   } else if (context.environment === 'development' && action !== NON_PRODUCTION_MEDIA_ACTION) {
     blockers.push({ code: 'development_database_action_rejected' });
+  } else if (
+    context.environment === 'development' &&
+    context.action !== NON_PRODUCTION_MEDIA_ACTION
+  ) {
+    blockers.push({ code: 'development_database_action_rejected' });
   } else if (action !== context.action) {
     blockers.push({
       code:
@@ -324,6 +432,11 @@ export function validateNonProductionGateRecord(
           ? 'development_database_action_rejected'
           : 'gate_action_mismatch',
     });
+  } else if (
+    context.environment === 'v1-staging' &&
+    !(NON_PRODUCTION_TRANSFER_ACTIONS as readonly string[]).includes(action)
+  ) {
+    blockers.push({ code: 'unsupported_action' });
   }
 
   if (record.environment === undefined || record.environment === null) {

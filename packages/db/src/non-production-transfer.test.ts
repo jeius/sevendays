@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  compareContentSnapshots,
+  computeContentSnapshotDigest,
   computeMediaInventoryDigest,
+  NON_PRODUCTION_DATABASE_CONTENT_ACTION,
+  NON_PRODUCTION_DATABASE_SCHEMA_ACTION,
   NON_PRODUCTION_GATE_KIND,
   NON_PRODUCTION_MEDIA_ACTION,
+  NON_PRODUCTION_TRANSFER_ACTIONS,
+  type NonProductionContentSnapshot,
   type NonProductionDirectionInput,
   type NonProductionEnvironment,
   validateNonProductionDirection,
@@ -41,6 +47,30 @@ function observedMedia() {
   };
 }
 
+function observedDevelopmentDatabase() {
+  return {
+    source: { poolerUsername: `postgres.${SOURCE_PROJECT}`, providerProjectRef: SOURCE_PROJECT },
+    destination: {
+      poolerUsername: `postgres.${SOURCE_PROJECT}`,
+      providerProjectRef: SOURCE_PROJECT,
+    },
+  };
+}
+
+function observedStagingDatabase() {
+  return {
+    source: { poolerUsername: `postgres.${SOURCE_PROJECT}`, providerProjectRef: SOURCE_PROJECT },
+    destination: {
+      poolerUsername: `postgres.${DESTINATION_PROJECT}`,
+      providerProjectRef: DESTINATION_PROJECT,
+    },
+  };
+}
+
+function observedDatabase(environment: NonProductionEnvironment) {
+  return environment === 'development' ? observedDevelopmentDatabase() : observedStagingDatabase();
+}
+
 function directionInput(
   environment: NonProductionEnvironment,
   overrides: Partial<NonProductionDirectionInput> = {}
@@ -50,6 +80,7 @@ function directionInput(
     action: NON_PRODUCTION_MEDIA_ACTION,
     direction: environment === 'development' ? developmentDirection() : stagingDirection(),
     observedMedia: observedMedia(),
+    observedDatabase: observedDatabase(environment),
     ...overrides,
   };
 }
@@ -433,5 +464,198 @@ describe('non-production gate record', () => {
       inventoryDigest: undefined,
     });
     expect(result.valid).toBe(true);
+  });
+});
+
+describe('non-production database transfer policy', () => {
+  it('exposes distinct schema and content actions and rejects them for Development', () => {
+    expect(NON_PRODUCTION_MEDIA_ACTION).toBe('media-reconcile');
+    expect(NON_PRODUCTION_DATABASE_SCHEMA_ACTION).toBe('database-schema-upgrade');
+    expect(NON_PRODUCTION_DATABASE_CONTENT_ACTION).toBe('database-content-import');
+    expect(new Set(NON_PRODUCTION_TRANSFER_ACTIONS).size).toBe(3);
+
+    for (const action of [
+      NON_PRODUCTION_DATABASE_SCHEMA_ACTION,
+      NON_PRODUCTION_DATABASE_CONTENT_ACTION,
+    ]) {
+      const dev = directionInput('development', { action });
+      expect(codes(validateNonProductionDirection(dev))).toContain(
+        'development_database_action_rejected'
+      );
+    }
+
+    const contentInDev = directionInput('development', {
+      action: NON_PRODUCTION_DATABASE_CONTENT_ACTION,
+      request: { databaseDestination: true },
+    });
+    expect(codes(validateNonProductionDirection(contentInDev))).toContain(
+      'development_database_destination_rejected'
+    );
+  });
+
+  it('accepts Staging database actions with observed identities and rejects schema state mixing', () => {
+    const schema = validateNonProductionDirection(
+      directionInput('v1-staging', {
+        action: NON_PRODUCTION_DATABASE_SCHEMA_ACTION,
+        request: { databaseDestination: true, schemaApply: true },
+      })
+    );
+    expect(schema).toEqual({ valid: true, blockers: [] });
+
+    const content = validateNonProductionDirection(
+      directionInput('v1-staging', {
+        action: NON_PRODUCTION_DATABASE_CONTENT_ACTION,
+        request: { databaseDestination: true },
+      })
+    );
+    expect(content).toEqual({ valid: true, blockers: [] });
+
+    const contentWithSchema = directionInput('v1-staging', {
+      action: NON_PRODUCTION_DATABASE_CONTENT_ACTION,
+      request: { schemaApply: true },
+    });
+    expect(codes(validateNonProductionDirection(contentWithSchema))).toContain(
+      'schema_action_mismatch'
+    );
+
+    const mediaWithDatabase = directionInput('v1-staging', {
+      request: { databaseDestination: true },
+    });
+    expect(codes(validateNonProductionDirection(mediaWithDatabase))).toContain(
+      'unsupported_action'
+    );
+
+    const unknown = directionInput('v1-staging', { action: 'carry-content' });
+    expect(codes(validateNonProductionDirection(unknown))).toContain('unsupported_action');
+  });
+
+  it('requires observed database identities for Staging and keeps same/reversed guards', () => {
+    const missingObserved = {
+      environment: 'v1-staging' as const,
+      action: NON_PRODUCTION_DATABASE_CONTENT_ACTION,
+      direction: stagingDirection(),
+      observedMedia: observedMedia(),
+      request: { databaseDestination: true },
+    };
+    expect(codes(validateNonProductionDirection(missingObserved))).toContain(
+      'database_identity_missing'
+    );
+
+    const same = directionInput('v1-staging', {
+      action: NON_PRODUCTION_DATABASE_CONTENT_ACTION,
+      direction: { ...stagingDirection(), destinationProjectRef: SOURCE_PROJECT },
+    });
+    expect(codes(validateNonProductionDirection(same))).toContain('database_same_project');
+
+    const reversed = directionInput('v1-staging', {
+      action: NON_PRODUCTION_DATABASE_CONTENT_ACTION,
+      observedDatabase: {
+        source: {
+          poolerUsername: `postgres.${DESTINATION_PROJECT}`,
+          providerProjectRef: DESTINATION_PROJECT,
+        },
+        destination: {
+          poolerUsername: `postgres.${SOURCE_PROJECT}`,
+          providerProjectRef: SOURCE_PROJECT,
+        },
+      },
+    });
+    expect(codes(validateNonProductionDirection(reversed))).toContain(
+      'database_direction_reversed'
+    );
+  });
+
+  it('binds schema and content gates to their own actions', () => {
+    const schemaGate = gateRecord('v1-staging', {
+      action: NON_PRODUCTION_DATABASE_SCHEMA_ACTION,
+    });
+    const contentGate = gateRecord('v1-staging', {
+      action: NON_PRODUCTION_DATABASE_CONTENT_ACTION,
+    });
+    const schemaContext = gateContext('v1-staging', {
+      action: NON_PRODUCTION_DATABASE_SCHEMA_ACTION,
+    });
+    const contentContext = gateContext('v1-staging', {
+      action: NON_PRODUCTION_DATABASE_CONTENT_ACTION,
+    });
+
+    expect(validateNonProductionGateRecord(schemaGate, schemaContext)).toEqual({
+      valid: true,
+      blockers: [],
+    });
+    expect(validateNonProductionGateRecord(contentGate, contentContext)).toEqual({
+      valid: true,
+      blockers: [],
+    });
+    expect(codes(validateNonProductionGateRecord(schemaGate, contentContext))).toContain(
+      'gate_action_mismatch'
+    );
+    expect(codes(validateNonProductionGateRecord(contentGate, schemaContext))).toContain(
+      'gate_action_mismatch'
+    );
+    expect(
+      codes(
+        validateNonProductionGateRecord(
+          gateRecord('v1-staging', { action: 'unknown-mode' }),
+          gateContext('v1-staging', { action: 'unknown-mode' })
+        )
+      )
+    ).toContain('unsupported_action');
+  });
+
+  it('computes a deterministic content snapshot digest and reports exact row drift', () => {
+    const snapshot: NonProductionContentSnapshot = {
+      branches: [
+        { id: 'branch-1', name: 'A', is_active: 'true', cover_image_key: 'covers/a.jpg' },
+        { id: 'branch-2', name: 'B', is_active: 'false', cover_image_key: null },
+      ],
+      gallery_photos: [
+        { id: 'photo-1', r2_key: 'gallery/a.jpg', category_id: null, is_active: 'true' },
+      ],
+    };
+    const reordered: NonProductionContentSnapshot = {
+      branches: [...(snapshot.branches ?? [])].reverse(),
+      gallery_photos: [
+        { is_active: 'true', category_id: null, r2_key: 'gallery/a.jpg', id: 'photo-1' },
+      ],
+    };
+    const modified: NonProductionContentSnapshot = {
+      ...snapshot,
+      branches: [
+        { id: 'branch-1', name: 'A-changed', is_active: 'true', cover_image_key: 'covers/a.jpg' },
+        { id: 'branch-2', name: 'B', is_active: 'false', cover_image_key: null },
+      ],
+    };
+    const extra: NonProductionContentSnapshot = {
+      ...snapshot,
+      gallery_photos: [
+        ...(snapshot.gallery_photos ?? []),
+        { id: 'photo-2', r2_key: 'gallery/extra.jpg', category_id: null, is_active: 'false' },
+      ],
+    };
+
+    const digest = computeContentSnapshotDigest(snapshot);
+    expect(digest).toBe(computeContentSnapshotDigest(reordered));
+    expect(digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(digest).not.toBe(computeContentSnapshotDigest(modified));
+    expect(digest).not.toBe(computeContentSnapshotDigest(extra));
+
+    expect(compareContentSnapshots({ source: snapshot, target: reordered })).toMatchObject({
+      ok: true,
+      sourceTotalRows: 3,
+      targetTotalRows: 3,
+      mismatchedTables: [],
+      blockers: [],
+    });
+
+    const drift = compareContentSnapshots({ source: snapshot, target: modified });
+    expect(drift.ok).toBe(false);
+    expect(drift.mismatchedTables).toEqual(['branches']);
+    expect(drift.blockers.map((blocker) => blocker.code)).toContain('table_content_mismatch');
+
+    const unexpected = compareContentSnapshots({ source: snapshot, target: extra });
+    expect(unexpected.ok).toBe(false);
+    expect(unexpected.mismatchedTables).toEqual(['gallery_photos']);
+    expect(unexpected.targetTotalRows).toBe(4);
   });
 });
