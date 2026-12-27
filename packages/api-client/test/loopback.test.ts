@@ -3,7 +3,12 @@ import { branchSchema, galleryPhotoPageSchema } from '@sevendays/types';
 import { expect, it } from 'vitest';
 import { ZodError } from 'zod';
 import { ApiClientError } from '../src/error.js';
-import { createApiClient } from '../src/index.js';
+import {
+  createApiClient,
+  mediaProxyClientErrorResponse,
+  mediaProxyErrorResponse,
+  mediaProxyStreamResponse,
+} from '../src/index.js';
 import { toLoopbackFetch } from '../src/loopback.js';
 import { unwrap } from '../src/unwrap.js';
 import type { MockApi } from './mock-api.js';
@@ -761,4 +766,39 @@ it('admin.media.mediaResponse streams the staff binary endpoint and surfaces err
   expect(err).toBeInstanceOf(ApiClientError);
   expect((err as ApiClientError).status).toBe(404);
   expect((err as ApiClientError).details).toEqual({ error: 'Media not found.' });
+});
+
+it('media proxy response helpers preserve error envelopes and private no-store streaming (#445 Task 2 fix)', async () => {
+  const errorRes = mediaProxyErrorResponse(404, 'Media not found.');
+  expect(errorRes.status).toBe(404);
+  expect(errorRes.headers.get('content-type')).toBe('application/json');
+  expect(errorRes.headers.get('cache-control')).toBe('private, no-store');
+  expect(await errorRes.json()).toEqual({ error: 'Media not found.' });
+
+  const streamed = mediaProxyStreamResponse(
+    new Response('STREAM-BYTES', {
+      status: 206,
+      headers: { 'content-type': 'image/x-marker', 'cache-control': 'public, max-age=60' },
+    })
+  );
+  expect(streamed.status).toBe(206);
+  expect(streamed.headers.get('content-type')).toBe('image/x-marker');
+  expect(streamed.headers.get('cache-control')).toBe('private, no-store');
+  expect(await streamed.text()).toBe('STREAM-BYTES');
+
+  const noTypeUpstream = new Response('NO-TYPE', { status: 200 });
+  noTypeUpstream.headers.delete('content-type');
+  const fallback = mediaProxyStreamResponse(noTypeUpstream);
+  expect(fallback.headers.get('content-type')).toBe('application/octet-stream');
+  expect(fallback.headers.get('cache-control')).toBe('private, no-store');
+
+  const apiError = new ApiClientError(400, { error: 'Invalid request payload.' });
+  const mapped = mediaProxyClientErrorResponse(apiError);
+  expect(mapped.status).toBe(400);
+  expect(mapped.headers.get('cache-control')).toBe('private, no-store');
+  expect(await mapped.json()).toEqual({ error: 'Invalid request payload.' });
+  const fallbackDetails = mediaProxyClientErrorResponse(new ApiClientError(502));
+  expect(await fallbackDetails.json()).toEqual({
+    error: 'API 502: API request failed with status 502',
+  });
 });

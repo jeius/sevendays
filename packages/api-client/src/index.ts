@@ -96,4 +96,9 @@ export type {
   UpdateTestimonialArgs,
 } from './routes/admin.js';
 export type { CreateAppointmentArgs } from './routes/appointments.js';
+export {
+  mediaProxyClientErrorResponse,
+  mediaProxyErrorResponse,
+  mediaProxyStreamResponse,
+} from './routes/media-read.js';
 export type { CreateTestimonialSubmissionArgs } from './routes/testimonial-submissions.js';

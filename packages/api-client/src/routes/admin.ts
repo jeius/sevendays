@@ -45,7 +45,7 @@ import {
 import type { InferRequestType } from 'hono/client';
 import type { RpcClient } from '../client.js';
 import { unwrap, unwrapError } from '../unwrap.js';
-import { adminMediaResponse } from './media-read.js';
+import { mediaResponse } from './media-read.js';
 
 // Type-flow law (pinned): every path rides the admin subtree of the built
 // AppType, a route rename in the API breaks THIS file's compile (the
@@ -605,7 +605,7 @@ export function adminMedia(raw: RpcClient) {
     },
     /** GET /api/v1/admin/media/{site-logo|<kind>/<id>[?width=N]}, the staff-session binary read (#445). */
     async mediaResponse(input: MediaRead): Promise<Response> {
-      return adminMediaResponse(raw, input);
+      return mediaResponse(raw.api.v1.admin.media, input);
     },
   };
 }
