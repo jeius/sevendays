@@ -6,6 +6,7 @@ import {
   expect,
   type Page,
   type Response as PageResponse,
+  type Request as PlaywrightRequest,
   test,
 } from '@playwright/test';
 
@@ -16,12 +17,25 @@ import {
 // and every required identity/denial input is present. No Production or
 // default target exists anywhere here.
 //
-// Read-only posture: GET reads, Better Auth sign-in (session rows only),
-// the guard-blocked password-reset POST (no write when correctly disabled),
-// and one presign request that mints a signed URL without uploading. No
-// content Save, upload PUT, booking POST, release, replay or cleanup is
-// performed here; AC5/AC6/AC7 and the other granted operator steps are
-// listed as explicitly skipped manual scenarios at the bottom.
+// Read-only posture: all automated requests are GET reads and browser page
+// loads plus same-origin Admin reads; no sign-in POST, password-reset
+// request, presign/upload, content Save, booking POST, release, replay,
+// session creation/revocation or cleanup is performed here. Per-role session
+// state is supplied as an already-approved cookie value through protected
+// inputs and injected ONLY for the exact Admin origin (host-only cookie), so
+// no persistent session rows are created and the cookie never reaches other
+// origins. Side-effect-prone auth/upload/booking checks are explicitly
+// manual operator scenarios with separate grants at the bottom.
+//
+// Sentry: private frontend builds intentionally initialize the browser SDK
+// with VITE_SENTRY_DSN/RELEASE/ENVIRONMENT. The SDK default browserSession
+// integration sends a session envelope on idle and route changes. The
+// request observer allows ONLY a POST to the independently pinned inventory
+// Sentry origin/project/key whose envelope contains a single session item
+// with zero errors, the pinned environment and a full release SHA. It never
+// blanket-trusts foreign hosts, other Sentry projects, error events or
+// unexpected paths; PostHog and credential leaks remain hard failures. Real
+// Sentry project/event correlation stays manual operator evidence.
 //
 // Secret hygiene: never log or assert on raw URLs, hostnames, keys, DSNs,
 // cookies, response bodies or error messages containing them. Failure
@@ -61,22 +75,36 @@ const APP_BODY_MARKERS = [
   'Sign in to the Sevendays studio console',
   'Audit Log',
 ] as const;
+const ACCESS_CHALLENGE_PATTERN = /cloudflareaccess\.com|\/cdn-cgi\/access\/|cloudflare access/i;
 
 type DenyTargetKind = 'preview-alias' | 'old-media';
 type DenyTarget = { kind: DenyTargetKind; url: string };
-type PrivateIdentity = { email: string; password: string };
+type SentryTarget = { origin: string; projectId: string; publicKey: string };
 type PrivateConfig = {
   smoke: SmokeConfig & { accessClientId: string; accessClientSecret: string };
-  inventory: { accountId: string; bucket: string; projectRef: string };
+  inventory: { accountId: string; bucket: string; projectRef: string; sentry: SentryTarget };
   reviewerAccess: { clientId: string; clientSecret: string };
-  staff: PrivateIdentity;
-  owner: PrivateIdentity;
+  staffSession: string;
+  ownerSession: string;
   denyTargets: DenyTarget[];
 };
 type AccessConfig = {
   allowedOrigins: string[];
   accessClientId?: string;
   accessClientSecret?: string;
+};
+type PrivateRole = 'staff' | 'owner';
+type SameOriginGetSummary = {
+  status: number;
+  contentType: string;
+  cacheControl: string;
+  cfCacheStatus: string;
+  byteLength: number;
+  jsonError: string | null;
+};
+type CacheObservation = {
+  sharedCacheViolations: number;
+  unprovenCacheResponses: number;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -206,30 +234,68 @@ function readPrivateConfig(): PrivateConfig {
   const accountId = typeof inventoryValue.accountId === 'string' ? inventoryValue.accountId : '';
   const bucket = typeof inventoryValue.bucket === 'string' ? inventoryValue.bucket : '';
   const projectRef = typeof inventoryValue.projectRef === 'string' ? inventoryValue.projectRef : '';
-  if (!/^[0-9a-f]{32}$/.test(accountId) || bucket === '' || !/^[a-z0-9]{20}$/.test(projectRef)) {
+  const sentryDsn = typeof inventoryValue.sentryDsn === 'string' ? inventoryValue.sentryDsn : '';
+  const sentryProjectId =
+    typeof inventoryValue.sentryProjectId === 'string' ? inventoryValue.sentryProjectId : '';
+  let sentryUrl: URL | null = null;
+  try {
+    sentryUrl = new URL(sentryDsn);
+  } catch {
+    sentryUrl = null;
+  }
+  if (
+    !/^[0-9a-f]{32}$/.test(accountId) ||
+    bucket === '' ||
+    !/^[a-z0-9]{20}$/.test(projectRef) ||
+    sentryUrl === null ||
+    sentryProjectId === '' ||
+    sentryUrl.username === ''
+  ) {
     throw new Error(
-      'E2E_INVENTORY_JSON is missing the pinned account, bucket or project identity.'
+      'E2E_INVENTORY_JSON is missing the pinned account, bucket, project or Sentry identity.'
     );
   }
+  if (!/^o[0-9]+\.ingest(?:\.[a-z]{2})?\.sentry\.io$/.test(sentryUrl.hostname)) {
+    throw new Error('E2E_INVENTORY_JSON Sentry DSN is not on the pinned Sentry ingest host.');
+  }
+  if (smoke.allowedOrigins.includes(sentryUrl.origin)) {
+    throw new Error('the pinned Sentry origin must be distinct from the approved app origins.');
+  }
+  const sentry: SentryTarget = {
+    origin: sentryUrl.origin,
+    projectId: sentryProjectId,
+    publicKey: sentryUrl.username,
+  };
+  const sentryHeaders = accessHeadersForRequest(
+    { url: `${sentry.origin}/api/${sentry.projectId}/envelope/`, method: 'POST', headers: {} },
+    smoke
+  ) as Record<string, string> | null;
+  if (sentryHeaders !== null) {
+    throw new Error('the pinned Sentry ingest origin must never qualify for Access headers.');
+  }
 
-  const staff: PrivateIdentity = {
-    email: requireEnvValue('E2E_SMOKE_STAFF_EMAIL'),
-    password: requireEnvValue('E2E_SMOKE_STAFF_PASSWORD'),
-  };
-  const owner: PrivateIdentity = {
-    email: requireEnvValue('E2E_SMOKE_OWNER_EMAIL'),
-    password: requireEnvValue('E2E_SMOKE_OWNER_PASSWORD'),
-  };
-  if (owner.email === staff.email) {
-    throw new Error('E2E_SMOKE_OWNER_EMAIL must differ from E2E_SMOKE_STAFF_EMAIL.');
+  const staffSession = requireEnvValue('E2E_SMOKE_STAFF_SESSION_COOKIE');
+  const ownerSession = requireEnvValue('E2E_SMOKE_OWNER_SESSION_COOKIE');
+  for (const [name, value] of [
+    ['E2E_SMOKE_STAFF_SESSION_COOKIE', staffSession],
+    ['E2E_SMOKE_OWNER_SESSION_COOKIE', ownerSession],
+  ] as const) {
+    if (/[\s;]/.test(value)) {
+      throw new Error(
+        `${name} must contain only the approved session cookie value, without whitespace or separators.`
+      );
+    }
+  }
+  if (staffSession === ownerSession) {
+    throw new Error('staff and owner session state must be distinct identities.');
   }
 
   return {
     smoke,
-    inventory: { accountId, bucket, projectRef },
+    inventory: { accountId, bucket, projectRef, sentry },
     reviewerAccess: { clientId: reviewerClientId, clientSecret: reviewerClientSecret },
-    staff,
-    owner,
+    staffSession,
+    ownerSession,
     denyTargets: parseDenyTargets(smoke),
   };
 }
@@ -380,8 +446,19 @@ async function assertAccessDenied(
   if (status === 401 || status === 403) {
     const body = await response.text().catch(() => '');
     expect(
+      !contentType.includes('application/json') && !body.trim().startsWith('{'),
+      `${options.label}: a JSON application denial is not an acceptable edge denial.`
+    ).toBe(true);
+    expect(
       !hasAppBodyMarker(body),
       `${options.label}: an application body was exposed on a denial response.`
+    ).toBe(true);
+    if (allowNotFound) {
+      return;
+    }
+    expect(
+      contentType.includes('text/html') && ACCESS_CHALLENGE_PATTERN.test(body),
+      `${options.label}: 401/403 must be a positively identified Cloudflare Access denial.`
     ).toBe(true);
     return;
   }
@@ -393,7 +470,7 @@ async function assertAccessDenied(
     ).toBe(true);
     const body = await response.text().catch(() => '');
     expect(
-      /cloudflareaccess\.com|\/cdn-cgi\/access\//i.test(body),
+      ACCESS_CHALLENGE_PATTERN.test(body),
       `${options.label}: a 200 response is not an Access challenge.`
     ).toBe(true);
     expect(
@@ -406,8 +483,10 @@ async function assertAccessDenied(
   if (allowNotFound && (status === 404 || status === 410)) {
     const body = await response.text().catch(() => '');
     expect(
-      !hasAppBodyMarker(body),
-      `${options.label}: an absence response exposed application content.`
+      !contentType.includes('application/json') &&
+        !body.trim().startsWith('{') &&
+        !hasAppBodyMarker(body),
+      `${options.label}: an alternate/retired origin absence must not return an application JSON/body envelope.`
     ).toBe(true);
     return;
   }
@@ -581,8 +660,31 @@ async function expectNoAccessChallenge(page: Page, label: string): Promise<void>
   ).toBe(false);
 }
 
-function trackAdminResponseCaching(page: Page, adminOrigin: string): () => number {
-  let violations = 0;
+function cacheDirectiveState(cacheControl: string): 'shared' | 'explicit-private' | 'unproven' {
+  const trimmed = cacheControl.trim();
+  if (trimmed === '') return 'unproven';
+  if (isSharedCacheable(trimmed)) return 'shared';
+  const directives = trimmed
+    .split(',')
+    .map((directive) => directive.trim().toLowerCase())
+    .filter((directive) => directive !== '');
+  if (directives.includes('private') || directives.includes('no-store')) {
+    return 'explicit-private';
+  }
+  return 'unproven';
+}
+
+function trackAdminResponseCaching(
+  page: Page,
+  adminOrigin: string
+): {
+  sharedViolations: () => number;
+  unprovenResponses: () => number;
+} {
+  const observation: CacheObservation = {
+    sharedCacheViolations: 0,
+    unprovenCacheResponses: 0,
+  };
   page.on('response', (response) => {
     try {
       const url = new URL(response.url());
@@ -593,39 +695,138 @@ function trackAdminResponseCaching(page: Page, adminOrigin: string): () => numbe
         contentType.includes('application/json') ||
         contentType.includes('text/x-component');
       if (!isHtmlOrJson) return;
-      const cacheControl = headerValue(response.headers(), 'cache-control');
-      if (isSharedCacheable(cacheControl)) violations += 1;
+      const cacheStatus = headerValue(response.headers(), 'cf-cache-status').toLowerCase();
+      if (
+        cacheStatus === 'hit' ||
+        cacheStatus === 'stale' ||
+        cacheStatus === 'updating' ||
+        cacheStatus === 'revalidated'
+      ) {
+        observation.sharedCacheViolations += 1;
+      }
+      const state = cacheDirectiveState(headerValue(response.headers(), 'cache-control'));
+      if (state === 'shared') observation.sharedCacheViolations += 1;
+      if (state === 'unproven') observation.unprovenCacheResponses += 1;
     } catch {
       // Unparseable URLs are not application document/server-fn responses.
     }
   });
-  return () => violations;
+  return {
+    sharedViolations: () => observation.sharedCacheViolations,
+    unprovenResponses: () => observation.unprovenCacheResponses,
+  };
 }
 
-function isAnalyticsOrErrorHost(hostname: string): boolean {
+function isPostHogHostname(hostname: string): boolean {
   const host = hostname.toLowerCase();
-  if (host === 'posthog.com' || host.endsWith('.posthog.com')) return true;
-  return /(?:^|\.)ingest(?:\.[a-z]{2})?\.sentry\.io$/.test(host);
+  return host === 'posthog.com' || host.endsWith('.posthog.com');
+}
+
+function isSentryHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === 'sentry.io' || host.endsWith('.sentry.io');
+}
+
+function requestCarriesSensitiveHeaders(headers: Record<string, string>): boolean {
+  return Object.keys(headers).some((key) => {
+    const lower = key.toLowerCase();
+    return (
+      lower === 'cf-access-client-id' ||
+      lower === 'cf-access-client-secret' ||
+      lower === 'authorization' ||
+      lower === 'cookie'
+    );
+  });
+}
+
+function isExpectedSentrySessionRequest(
+  request: PlaywrightRequest,
+  url: URL,
+  sentry: SentryTarget,
+  environment: SmokeConfig['environment']
+): boolean {
+  if (request.method() !== 'POST') return false;
+  if (url.origin !== sentry.origin) return false;
+  if (
+    url.pathname !== `/api/${sentry.projectId}/envelope/` &&
+    url.pathname !== `/api/${sentry.projectId}/envelope`
+  ) {
+    return false;
+  }
+  if (url.searchParams.get('sentry_version') !== '7') return false;
+  if (url.searchParams.get('sentry_key') !== sentry.publicKey) return false;
+  const body = request.postData();
+  if (typeof body !== 'string' || body === '') return false;
+  const lines = body.split('\n');
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  if (lines.length !== 3) return false;
+  let header: unknown;
+  let itemHeader: unknown;
+  let payload: unknown;
+  try {
+    header = JSON.parse(lines[0] ?? '');
+    itemHeader = JSON.parse(lines[1] ?? '');
+    payload = JSON.parse(lines[2] ?? '');
+  } catch {
+    return false;
+  }
+  if (!isRecord(header) || typeof header.sent_at !== 'string') return false;
+  if (!isRecord(itemHeader) || itemHeader.type !== 'session') return false;
+  if (!isRecord(payload)) return false;
+  if (typeof payload.sid !== 'string' || payload.sid === '') return false;
+  if (typeof payload.status !== 'string' || payload.errors !== 0) return false;
+  const attrs = isRecord(payload.attrs) ? payload.attrs : null;
+  if (!attrs) return false;
+  if (attrs.environment !== environment) return false;
+  if (typeof attrs.release !== 'string' || !/^[0-9a-f]{40}$/.test(attrs.release)) return false;
+  return true;
 }
 
 type RequestObservation = {
   foreignRequests: number;
-  analyticsOrErrorRequests: number;
+  posthogRequests: number;
+  unexpectedSentryOrErrorRequests: number;
+  expectedSentrySessionRequests: number;
+  accessCredentialLeaks: number;
   protectedRequests: number;
 };
 
-function observeRequests(page: Page, allowedOrigins: readonly string[]): RequestObservation {
+function observeRequests(
+  page: Page,
+  allowedOrigins: readonly string[],
+  sentry: SentryTarget,
+  environment: SmokeConfig['environment']
+): RequestObservation {
   const state: RequestObservation = {
     foreignRequests: 0,
-    analyticsOrErrorRequests: 0,
+    posthogRequests: 0,
+    unexpectedSentryOrErrorRequests: 0,
+    expectedSentrySessionRequests: 0,
+    accessCredentialLeaks: 0,
     protectedRequests: 0,
   };
   page.on('request', (request) => {
     try {
       const url = new URL(request.url());
       if (url.protocol !== 'https:' && url.protocol !== 'http:') return;
-      if (!allowedOrigins.includes(url.origin)) state.foreignRequests += 1;
-      if (isAnalyticsOrErrorHost(url.hostname)) state.analyticsOrErrorRequests += 1;
+      const approved = allowedOrigins.includes(url.origin);
+      if (!approved && requestCarriesSensitiveHeaders(request.headers())) {
+        state.accessCredentialLeaks += 1;
+      }
+      if (isPostHogHostname(url.hostname)) {
+        state.posthogRequests += 1;
+        return;
+      }
+      if (isSentryHostname(url.hostname)) {
+        if (isExpectedSentrySessionRequest(request, url, sentry, environment)) {
+          state.expectedSentrySessionRequests += 1;
+        } else {
+          state.unexpectedSentryOrErrorRequests += 1;
+          if (!approved) state.foreignRequests += 1;
+        }
+        return;
+      }
+      if (!approved) state.foreignRequests += 1;
       if (
         url.pathname.startsWith('/media/') ||
         url.pathname.startsWith('/api/v1/admin/') ||
@@ -640,72 +841,234 @@ function observeRequests(page: Page, allowedOrigins: readonly string[]): Request
   return state;
 }
 
-async function signInAdmin(
-  page: Page,
-  request: APIRequestContext,
-  accessConfig: AccessConfig,
-  config: PrivateConfig,
-  identity: PrivateIdentity
-): Promise<string> {
-  const response = await gotoApproved(
-    page,
-    request,
-    accessConfig,
-    `${config.smoke.adminUrl}/login`,
-    'admin login'
+function expectNoUnexpectedTraffic(observed: RequestObservation, label: string): void {
+  expect(observed.posthogRequests === 0, `${label}: PostHog analytics traffic must be zero.`).toBe(
+    true
   );
-  expect(response.status(), 'admin login must answer 200 after Access.').toBe(200);
-  await expect(page.locator('#login-email')).toBeVisible();
-  const signInResponse = page.waitForResponse((candidate) => {
-    try {
-      const url = new URL(candidate.url());
-      return (
-        url.origin === config.smoke.adminUrl &&
-        url.pathname === '/api/auth/sign-in/email' &&
-        candidate.request().method() === 'POST'
-      );
-    } catch {
-      return false;
-    }
-  });
-  await page.locator('#login-email').fill(identity.email);
-  await page.locator('#login-password').fill(identity.password);
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  expect((await signInResponse).status(), 'staff sign-in must answer 200.').toBe(200);
-  await expect
-    .poll(
-      () => {
-        try {
-          const url = new URL(page.url());
-          return url.origin === config.smoke.adminUrl && url.pathname === '/';
-        } catch {
-          return false;
-        }
-      },
-      { message: 'sign-in did not reach the Admin dashboard.' }
-    )
-    .toBe(true);
-  await expect(page.getByRole('heading', { name: 'Analytics', exact: true })).toBeVisible();
-  return sessionTokenFrom(page.context(), config.smoke.adminUrl);
+  expect(
+    observed.unexpectedSentryOrErrorRequests === 0,
+    `${label}: unexpected Sentry/error traffic, error events or wrong project/environment must be zero.`
+  ).toBe(true);
+  expect(
+    observed.accessCredentialLeaks === 0,
+    `${label}: no Access or app-session credentials may leak to unapproved origins.`
+  ).toBe(true);
+  expect(
+    observed.foreignRequests === 0,
+    `${label}: no unexpected foreign requests are allowed.`
+  ).toBe(true);
 }
 
-async function sessionTokenFrom(context: BrowserContext, adminUrl: string): Promise<string> {
-  const cookies = await context.cookies(adminUrl);
-  const cookie = cookies.find((candidate) => candidate.name === SESSION_COOKIE_NAME);
-  if (!cookie || cookie.value === '') {
-    throw new Error('sign-in did not establish the Better Auth session cookie.');
+function sessionCookieFor(config: PrivateConfig, role: PrivateRole): string {
+  return role === 'staff' ? config.staffSession : config.ownerSession;
+}
+
+async function withRoleSessionContext<T>(
+  browser: Browser,
+  config: PrivateConfig,
+  accessConfig: AccessConfig,
+  role: PrivateRole,
+  run: (context: BrowserContext) => Promise<T>
+): Promise<T> {
+  const sessionValue = sessionCookieFor(config, role);
+  return withAccessContext(browser, accessConfig, async (context) => {
+    await context.addCookies([
+      {
+        name: SESSION_COOKIE_NAME,
+        value: sessionValue,
+        url: `${config.smoke.adminUrl}/`,
+        httpOnly: true,
+        secure: true,
+        sameSite: 'Lax',
+      },
+    ]);
+    const adminCookies = await context.cookies(`${config.smoke.adminUrl}/`);
+    const landingCookies = await context.cookies(`${config.smoke.landingUrl}/`);
+    const apiCookies = await context.cookies(`${config.smoke.apiUrl}/`);
+    expect(
+      adminCookies.some(
+        (cookie) => cookie.name === SESSION_COOKIE_NAME && cookie.value === sessionValue
+      ),
+      `${role} session cookie must be scoped to the exact Admin origin.`
+    ).toBe(true);
+    expect(
+      landingCookies.some((cookie) => cookie.name === SESSION_COOKIE_NAME),
+      `${role} session cookie must not be scoped to the Landing origin.`
+    ).toBe(false);
+    expect(
+      apiCookies.some((cookie) => cookie.name === SESSION_COOKIE_NAME),
+      `${role} session cookie must not be scoped to the API origin.`
+    ).toBe(false);
+    return run(context);
+  });
+}
+
+async function sameOriginGet(
+  page: Page,
+  adminOrigin: string,
+  path: string
+): Promise<SameOriginGetSummary> {
+  let currentOrigin = '';
+  try {
+    currentOrigin = new URL(page.url()).origin;
+  } catch {
+    currentOrigin = '';
   }
-  return cookie.value;
+  expect(
+    currentOrigin === adminOrigin,
+    'same-origin Admin read must run from the exact Admin origin.'
+  ).toBe(true);
+  expect(
+    path.startsWith('/') && !path.startsWith('//'),
+    'same-origin Admin read path must be a root-relative path.'
+  ).toBe(true);
+  return page.evaluate(async (targetPath) => {
+    let response: Response;
+    try {
+      response = await fetch(targetPath, {
+        credentials: 'same-origin',
+        redirect: 'error',
+      });
+    } catch {
+      return {
+        status: 0,
+        contentType: '',
+        cacheControl: '',
+        cfCacheStatus: '',
+        byteLength: 0,
+        jsonError: null,
+      };
+    }
+    const contentType = response.headers.get('content-type') ?? '';
+    const cacheControl = response.headers.get('cache-control') ?? '';
+    const cfCacheStatus = response.headers.get('cf-cache-status') ?? '';
+    const buffer = await response.arrayBuffer();
+    let jsonError: string | null = null;
+    if (contentType.toLowerCase().includes('application/json')) {
+      try {
+        const parsed: unknown = JSON.parse(new TextDecoder().decode(buffer));
+        if (
+          parsed !== null &&
+          typeof parsed === 'object' &&
+          'error' in parsed &&
+          typeof (parsed as { error?: unknown }).error === 'string'
+        ) {
+          jsonError = (parsed as { error: string }).error;
+        }
+      } catch {
+        jsonError = null;
+      }
+    }
+    return {
+      status: response.status,
+      contentType,
+      cacheControl,
+      cfCacheStatus,
+      byteLength: buffer.byteLength,
+      jsonError,
+    };
+  }, path);
+}
+
+async function readApprovedJson(
+  request: APIRequestContext,
+  accessConfig: AccessConfig,
+  url: string,
+  label: string
+): Promise<unknown> {
+  const response = await fetchApproved(request, accessConfig, url);
+  expect(response.status(), `${label}: approved read must answer 200.`).toBe(200);
+  return jsonBody(response, label);
+}
+
+function expectSummaryPrivateNoStore(summary: SameOriginGetSummary, label: string): void {
+  const cacheControl = summary.cacheControl.toLowerCase();
+  expect(
+    cacheControl.includes('private') && cacheControl.includes('no-store'),
+    `${label}: response must carry private, no-store caching.`
+  ).toBe(true);
+  const cacheStatus = summary.cfCacheStatus.toLowerCase();
+  expect(
+    cacheStatus !== 'hit' &&
+      cacheStatus !== 'stale' &&
+      cacheStatus !== 'updating' &&
+      cacheStatus !== 'revalidated',
+    `${label}: response must not be served from a shared cache.`
+  ).toBe(true);
+}
+
+function expectAdminMediaSummary(
+  summary: SameOriginGetSummary,
+  label: string,
+  allowNotFound = false
+): void {
+  if (allowNotFound && (summary.status === 404 || summary.status === 410)) {
+    expect(
+      summary.contentType.toLowerCase().includes('application/json') &&
+        summary.jsonError === 'Media not found.' &&
+        summary.byteLength > 0,
+      `${label}: missing eligible media must answer the JSON not-found envelope.`
+    ).toBe(true);
+    expectSummaryPrivateNoStore(summary, label);
+    return;
+  }
+  expect(summary.status === 200, `${label}: expected a 200 image response.`).toBe(true);
+  expect(
+    summary.contentType.toLowerCase().startsWith('image/'),
+    `${label}: response must stream an image.`
+  ).toBe(true);
+  expect(summary.byteLength > 0, `${label}: image response must not be empty.`).toBe(true);
+  expectSummaryPrivateNoStore(summary, label);
+}
+
+async function collectRenderedImageUrls(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const urls = new Set<string>();
+    for (const img of Array.from(document.images)) {
+      const src = img.currentSrc || img.src;
+      if (src.startsWith('http://') || src.startsWith('https://')) urls.add(src);
+      for (const part of img.srcset.split(',')) {
+        const candidate = part.trim().split(/\s+/)[0] ?? '';
+        if (candidate.startsWith('http://') || candidate.startsWith('https://')) {
+          urls.add(candidate);
+        }
+      }
+    }
+    return [...urls];
+  });
+}
+
+function expectAdminImageOrigins(
+  urls: readonly string[],
+  adminOrigin: string,
+  label: string
+): void {
+  for (const raw of urls) {
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      throw new Error(`${label}: an Admin-rendered image URL was malformed.`);
+    }
+    expect(
+      parsed.origin === adminOrigin && parsed.username === '' && parsed.password === '',
+      `${label}: every Admin-rendered image must use the exact Admin origin.`
+    ).toBe(true);
+  }
 }
 
 function sameOriginMediaPath(url: string, origin: string): boolean {
+  return sameOriginMediaSelector(url, origin, '/media/');
+}
+
+function sameOriginMediaSelector(url: string, origin: string, prefix: string): boolean {
   try {
     const parsed = new URL(url);
     return (
       parsed.origin === origin &&
       parsed.username === '' &&
       parsed.password === '' &&
-      parsed.pathname.startsWith('/media/')
+      parsed.pathname.startsWith(prefix)
     );
   } catch {
     return false;
@@ -798,6 +1161,17 @@ test.describe('private environment proof (opt-in)', () => {
       ) === null,
       'a foreign origin must never receive Access service token headers.'
     ).toBe(true);
+    expect(
+      accessHeadersForRequest(
+        {
+          url: `${config.inventory.sentry.origin}/api/${config.inventory.sentry.projectId}/envelope/`,
+          method: 'POST',
+          headers: {},
+        },
+        smoke
+      ) === null,
+      'the pinned Sentry ingest origin must never receive Access service token headers.'
+    ).toBe(true);
 
     const syntheticR2Config: AccessConfig = {
       allowedOrigins: [SYNTHETIC_R2_ORIGIN],
@@ -869,6 +1243,311 @@ test.describe('private environment proof (opt-in)', () => {
       hasCfAccessHeaders(new Headers(requestInit?.headers as HeadersInit | undefined)),
       'an allowed-host API request must carry the Access service token headers.'
     ).toBe(true);
+  });
+
+  test('the navigation guard rejects a synthetic approved-host redirect to a foreign origin without following it', async () => {
+    const config = currentConfig();
+    const smoke = config.smoke;
+    const access = accessConfigFor(config, smoke.allowedOrigins);
+    const allowedUrl = `${smoke.landingUrl}/redirect-probe`;
+    let fetchCalls = 0;
+    let gotoCalls = 0;
+    const capturedUrls: string[] = [];
+    let capturedInit: Record<string, unknown> | undefined;
+    const fakeRequest = {
+      fetch: async (url: string, init?: Record<string, unknown>) => {
+        fetchCalls += 1;
+        capturedUrls.push(url);
+        capturedInit = init;
+        return {
+          status: () => 302,
+          headers: () => ({ location: `${FOREIGN_ORIGIN}/foreign-target` }),
+        } as unknown as APIResponse;
+      },
+    };
+    const fakePage = {
+      goto: async () => {
+        gotoCalls += 1;
+        return null;
+      },
+    } as unknown as Page;
+
+    let guardRejected = false;
+    try {
+      await guardNoForeignRedirect(
+        fakeRequest as unknown as APIRequestContext,
+        access,
+        allowedUrl,
+        'synthetic untrusted redirect guard'
+      );
+    } catch (error) {
+      guardRejected = error instanceof Error && error.message.includes('untrusted redirect');
+    }
+    expect(guardRejected, 'the navigation guard must reject a foreign redirect target.').toBe(true);
+    expect(fetchCalls === 1, 'the guard must issue exactly one no-follow probe.').toBe(true);
+    expect(
+      capturedUrls.length === 1 && capturedUrls.every((url) => url === allowedUrl),
+      'the guard must only probe the exact approved URL and never a foreign target.'
+    ).toBe(true);
+    expect(capturedInit?.maxRedirects === 0, 'the guard probe must use maxRedirects: 0.').toBe(
+      true
+    );
+    expect(
+      hasCfAccessHeaders(new Headers(capturedInit?.headers as HeadersInit | undefined)),
+      'the guard probe may carry Access headers only to the approved origin.'
+    ).toBe(true);
+
+    let gotoRejected = false;
+    try {
+      await gotoApproved(
+        fakePage,
+        fakeRequest as unknown as APIRequestContext,
+        access,
+        allowedUrl,
+        'synthetic untrusted redirect navigation'
+      );
+    } catch (error) {
+      gotoRejected = error instanceof Error && error.message.includes('untrusted redirect');
+    }
+    expect(gotoRejected, 'gotoApproved must reject before navigating on a foreign redirect.').toBe(
+      true
+    );
+    expect(gotoCalls === 0, 'gotoApproved must not call page.goto after a rejected redirect.').toBe(
+      true
+    );
+    expect(fetchCalls === 2, 'navigation preflight must stop without any foreign request.').toBe(
+      true
+    );
+    expect(
+      capturedUrls.length === 2 && capturedUrls.every((url) => url === allowedUrl),
+      'navigation preflight must never issue a request to the foreign redirect target.'
+    ).toBe(true);
+  });
+
+  test('Sentry session observer accepts only the pinned origin/project/environment session envelope', async () => {
+    const config = currentConfig();
+    const smoke = config.smoke;
+    const sentry = config.inventory.sentry;
+    const expectedUrl = new URL(
+      `${sentry.origin}/api/${sentry.projectId}/envelope/?sentry_version=7&sentry_key=${sentry.publicKey}`
+    );
+    const makeBody = (
+      itemType: string,
+      payload: Record<string, unknown>,
+      sentAt = '2026-01-01T00:00:00.000Z'
+    ) =>
+      `${JSON.stringify({ sent_at: sentAt, sdk: { name: 'synthetic', version: '1.0.0' } })}\n${JSON.stringify({ type: itemType })}\n${JSON.stringify(payload)}`;
+    const validPayload = {
+      sid: 'a'.repeat(32),
+      init: true,
+      status: 'ok',
+      errors: 0,
+      attrs: { environment: smoke.environment, release: 'a'.repeat(40) },
+    };
+    const fakeRequest = (method: string, body: string | null) =>
+      ({
+        method: () => method,
+        postData: () => body,
+      }) as unknown as PlaywrightRequest;
+
+    expect(
+      isExpectedSentrySessionRequest(
+        fakeRequest('POST', makeBody('session', validPayload)),
+        expectedUrl,
+        sentry,
+        smoke.environment
+      ),
+      'a minimal pinned session envelope must be allowed.'
+    ).toBe(true);
+
+    const wrongProjectUrl = new URL(
+      `${sentry.origin}/api/${sentry.projectId}1/envelope/?sentry_version=7&sentry_key=${sentry.publicKey}`
+    );
+    expect(
+      isExpectedSentrySessionRequest(
+        fakeRequest('POST', makeBody('session', validPayload)),
+        wrongProjectUrl,
+        sentry,
+        smoke.environment
+      ),
+      'a different Sentry project must be rejected.'
+    ).toBe(false);
+
+    const wrongKeyUrl = new URL(
+      `${sentry.origin}/api/${sentry.projectId}/envelope/?sentry_version=7&sentry_key=other-public-key`
+    );
+    expect(
+      isExpectedSentrySessionRequest(
+        fakeRequest('POST', makeBody('session', validPayload)),
+        wrongKeyUrl,
+        sentry,
+        smoke.environment
+      ),
+      'a different Sentry public key must be rejected.'
+    ).toBe(false);
+
+    expect(
+      isExpectedSentrySessionRequest(
+        fakeRequest(
+          'POST',
+          makeBody('session', {
+            ...validPayload,
+            attrs: { environment: 'v1-production', release: 'a'.repeat(40) },
+          })
+        ),
+        expectedUrl,
+        sentry,
+        smoke.environment
+      ),
+      'a session tagged with another environment must be rejected.'
+    ).toBe(false);
+
+    const errorItemPayload = {
+      event_id: 'a'.repeat(32),
+      message: 'synthetic error event',
+      environment: smoke.environment,
+      release: 'a'.repeat(40),
+    };
+    expect(
+      isExpectedSentrySessionRequest(
+        fakeRequest('POST', makeBody('event', errorItemPayload)),
+        expectedUrl,
+        sentry,
+        smoke.environment
+      ),
+      'an error event on normal load must be rejected even on the pinned endpoint.'
+    ).toBe(false);
+
+    expect(
+      isExpectedSentrySessionRequest(
+        fakeRequest(
+          'POST',
+          makeBody('session', {
+            ...validPayload,
+            errors: 1,
+          })
+        ),
+        expectedUrl,
+        sentry,
+        smoke.environment
+      ),
+      'a session recording errors must be rejected.'
+    ).toBe(false);
+
+    expect(
+      isExpectedSentrySessionRequest(
+        fakeRequest(
+          'POST',
+          makeBody('session', {
+            ...validPayload,
+            attrs: { environment: smoke.environment, release: 'not-a-release-sha' },
+          })
+        ),
+        expectedUrl,
+        sentry,
+        smoke.environment
+      ),
+      'a session with a malformed release identity must be rejected.'
+    ).toBe(false);
+
+    expect(
+      isExpectedSentrySessionRequest(
+        fakeRequest('POST', makeBody('session', validPayload)),
+        expectedUrl,
+        sentry,
+        'v1-staging' === smoke.environment ? 'development' : 'v1-staging'
+      ),
+      'the pinned environment mismatch must reject the session envelope.'
+    ).toBe(false);
+  });
+
+  test('credential-free checks distinguish Access-shaped denials from application JSON and untrusted redirects', async () => {
+    const config = currentConfig();
+    const smoke = config.smoke;
+    const probeUrl = `${smoke.landingUrl}/denial-classifier-probe`;
+    const makeResponse = (
+      status: number,
+      headers: Record<string, string>,
+      body: string
+    ): APIResponse =>
+      ({
+        status: () => status,
+        headers: () => headers,
+        text: async () => body,
+      }) as unknown as APIResponse;
+
+    let appJsonRejected = false;
+    try {
+      await assertAccessDenied(
+        makeResponse(
+          401,
+          { 'content-type': 'application/json' },
+          '{"error":"Authentication required."}'
+        ),
+        { requestUrl: probeUrl, label: 'application JSON 401' }
+      );
+    } catch {
+      appJsonRejected = true;
+    }
+    expect(
+      appJsonRejected,
+      'an application JSON 401 must not be accepted as an Access denial.'
+    ).toBe(true);
+
+    let foreignRedirectRejected = false;
+    try {
+      await assertAccessDenied(makeResponse(302, { location: `${FOREIGN_ORIGIN}/login` }, ''), {
+        requestUrl: probeUrl,
+        label: 'foreign redirect',
+      });
+    } catch {
+      foreignRedirectRejected = true;
+    }
+    expect(
+      foreignRedirectRejected,
+      'a redirect to a foreign origin must not be accepted as an Access login redirect.'
+    ).toBe(true);
+
+    let accessHtmlAccepted = false;
+    try {
+      await assertAccessDenied(
+        makeResponse(403, { 'content-type': 'text/html' }, '<html>Cloudflare Access</html>'),
+        { requestUrl: probeUrl, label: 'Access-shaped 403' }
+      );
+      accessHtmlAccepted = true;
+    } catch {
+      accessHtmlAccepted = false;
+    }
+    expect(accessHtmlAccepted, 'a positively identified Access-shaped 403 must be accepted.').toBe(
+      true
+    );
+
+    let retiredAbsenceAccepted = false;
+    try {
+      await assertAccessDenied(
+        makeResponse(404, { 'content-type': 'application/xml' }, '<Error>NoSuchKey</Error>'),
+        { requestUrl: FOREIGN_ORIGIN, label: 'retired origin absence', allowNotFound: true }
+      );
+      retiredAbsenceAccepted = true;
+    } catch {
+      retiredAbsenceAccepted = false;
+    }
+    expect(
+      retiredAbsenceAccepted,
+      'an alternate/retired origin explicit non-application 404 absence must be accepted.'
+    ).toBe(true);
+  });
+
+  test('Admin cache classification treats missing headers as unproven and shared directives as violations', async () => {
+    expect(cacheDirectiveState(''), 'missing Cache-Control must be unproven, never a pass.').toBe(
+      'unproven'
+    );
+    expect(cacheDirectiveState('private, no-store')).toBe('explicit-private');
+    expect(cacheDirectiveState('no-store')).toBe('explicit-private');
+    expect(cacheDirectiveState('public, max-age=60')).toBe('shared');
+    expect(cacheDirectiveState('max-age=60')).toBe('shared');
+    expect(cacheDirectiveState('s-maxage=30')).toBe('shared');
+    expect(cacheDirectiveState('no-cache')).toBe('unproven');
   });
 
   test('credential-free context cannot read private pages or static content', async ({
@@ -1046,7 +1725,12 @@ test.describe('private environment proof (opt-in)', () => {
 
     await withAccessContext(browser, access, async (context) => {
       const page = await context.newPage();
-      const observed = observeRequests(page, smoke.allowedOrigins);
+      const observed = observeRequests(
+        page,
+        smoke.allowedOrigins,
+        config.inventory.sentry,
+        smoke.environment
+      );
       const response = await gotoApproved(
         page,
         request,
@@ -1063,9 +1747,7 @@ test.describe('private environment proof (opt-in)', () => {
         observed.protectedRequests === 0,
         'Admin login after Access, before staff authentication, must not request protected media or admin APIs.'
       ).toBe(true);
-      expect(observed.foreignRequests === 0, 'Admin login must not request foreign origins.').toBe(
-        true
-      );
+      expectNoUnexpectedTraffic(observed, 'Admin login without staff session');
     });
   });
 
@@ -1166,7 +1848,12 @@ test.describe('private environment proof (opt-in)', () => {
 
     await withAccessContext(browser, reviewerLanding, async (context) => {
       const page = await context.newPage();
-      const observed = observeRequests(page, [smoke.landingUrl]);
+      const observed = observeRequests(
+        page,
+        [smoke.landingUrl],
+        config.inventory.sentry,
+        smoke.environment
+      );
       const response = await gotoApproved(
         page,
         request,
@@ -1211,14 +1898,7 @@ test.describe('private environment proof (opt-in)', () => {
       expectPrivateNoStore(asset, 'reviewer protected image');
       const assetBytes = await asset.body();
       expect(assetBytes.length > 0, 'reviewer protected image must not be empty.').toBe(true);
-      expect(
-        observed.analyticsOrErrorRequests === 0,
-        'Landing first visit must make zero analytics or error-reporting requests.'
-      ).toBe(true);
-      expect(
-        observed.foreignRequests === 0,
-        'Landing first visit must not request foreign origins.'
-      ).toBe(true);
+      expectNoUnexpectedTraffic(observed, 'reviewer Landing first visit');
     });
 
     const adminLogin = await fetchApproved(request, reviewerProbe, `${smoke.adminUrl}/login`);
@@ -1230,6 +1910,20 @@ test.describe('private environment proof (opt-in)', () => {
     await assertAccessDenied(adminShell, {
       requestUrl: `${smoke.adminUrl}/`,
       label: 'reviewer token against Admin shell',
+    });
+    const apiHealth = await fetchApproved(request, reviewerProbe, `${smoke.apiUrl}/health`);
+    await assertAccessDenied(apiHealth, {
+      requestUrl: `${smoke.apiUrl}/health`,
+      label: 'reviewer token against unauthenticated-200 API health',
+    });
+    const apiGallery = await fetchApproved(
+      request,
+      reviewerProbe,
+      `${smoke.apiUrl}/api/v1/gallery`
+    );
+    await assertAccessDenied(apiGallery, {
+      requestUrl: `${smoke.apiUrl}/api/v1/gallery`,
+      label: 'reviewer token against unauthenticated-200 API gallery',
     });
     const adminApi = await fetchApproved(
       request,
@@ -1268,6 +1962,10 @@ test.describe('private environment proof (opt-in)', () => {
     ] as const;
     let firstGalleryPhotoUrl = '';
     let firstPackageCoverUrl = '';
+    let firstBranchCoverUrl = '';
+    let firstServiceCoverUrl = '';
+    let firstLogoUrl = '';
+    let firstHomeReelFrameUrl = '';
     for (const [label, path] of readPaths) {
       const response = await fetchApproved(request, access, `${smoke.apiUrl}${path}`);
       expect(response.status(), `${label}: public read must answer 200.`).toBe(200);
@@ -1301,36 +1999,107 @@ test.describe('private environment proof (opt-in)', () => {
           }
         }
       }
+      if (path === '/api/v1/branches') {
+        const branches = Array.isArray(body) ? body : [];
+        for (const item of branches) {
+          if (
+            isRecord(item) &&
+            typeof item.coverImageUrl === 'string' &&
+            item.coverImageUrl !== ''
+          ) {
+            firstBranchCoverUrl = item.coverImageUrl;
+            break;
+          }
+        }
+      }
+      if (path === '/api/v1/studio-services') {
+        const services = Array.isArray(body) ? body : [];
+        for (const item of services) {
+          if (
+            isRecord(item) &&
+            typeof item.coverImageUrl === 'string' &&
+            item.coverImageUrl !== ''
+          ) {
+            firstServiceCoverUrl = item.coverImageUrl;
+            break;
+          }
+        }
+      }
+      if (path === '/api/v1/site-settings') {
+        if (isRecord(body) && typeof body.logoImageUrl === 'string') {
+          firstLogoUrl = body.logoImageUrl;
+        }
+      }
+      if (path === '/api/v1/home-reel') {
+        const frames = isRecord(body) && Array.isArray(body.frames) ? body.frames : [];
+        for (const frame of frames) {
+          if (isRecord(frame) && typeof frame.photoUrl === 'string' && frame.photoUrl !== '') {
+            firstHomeReelFrameUrl = frame.photoUrl;
+            break;
+          }
+        }
+      }
     }
 
-    expect(
-      sameOriginMediaPath(firstGalleryPhotoUrl, smoke.landingUrl),
-      'a public gallery photo URL must be absolute on the Landing origin.'
-    ).toBe(true);
-    const galleryAsset = await fetchApproved(request, access, firstGalleryPhotoUrl);
-    expect(galleryAsset.status(), 'public gallery photo read must answer 200.').toBe(200);
-    expect(
-      headerValue(galleryAsset.headers(), 'content-type').toLowerCase().startsWith('image/'),
-      'public gallery photo read must stream an image.'
-    ).toBe(true);
-    expectPrivateNoStore(galleryAsset, 'public gallery photo read');
-    expect(
-      (await galleryAsset.body()).length > 0,
-      'public gallery photo read must not be empty.'
-    ).toBe(true);
-
-    if (firstPackageCoverUrl !== '') {
+    const publicAssets = [
+      {
+        label: 'public gallery photo',
+        url: firstGalleryPhotoUrl,
+        selector: '/media/gallery-photo/',
+        required: true,
+      },
+      {
+        label: 'public package cover',
+        url: firstPackageCoverUrl,
+        selector: '/media/package-cover/',
+        required: false,
+      },
+      {
+        label: 'public branch cover',
+        url: firstBranchCoverUrl,
+        selector: '/media/branch-cover/',
+        required: false,
+      },
+      {
+        label: 'public service cover',
+        url: firstServiceCoverUrl,
+        selector: '/media/service-cover/',
+        required: false,
+      },
+      {
+        label: 'public site logo',
+        url: firstLogoUrl,
+        selector: '/media/site-logo',
+        required: false,
+      },
+      {
+        label: 'public home reel frame',
+        url: firstHomeReelFrameUrl,
+        selector: '/media/home-reel-frame/',
+        required: false,
+      },
+    ] as const;
+    for (const asset of publicAssets) {
+      if (asset.url === '') {
+        if (asset.required) {
+          throw new Error(`${asset.label}: required public media asset URL is missing.`);
+        }
+        continue;
+      }
       expect(
-        sameOriginMediaPath(firstPackageCoverUrl, smoke.landingUrl),
-        'a public package cover URL must be absolute on the Landing origin.'
+        sameOriginMediaSelector(asset.url, smoke.landingUrl, asset.selector),
+        `${asset.label} URL must be absolute on the Landing origin with the expected selector path.`
       ).toBe(true);
-      const coverAsset = await fetchApproved(request, access, firstPackageCoverUrl);
-      expect(coverAsset.status(), 'public package cover read must answer 200.').toBe(200);
+      const response = await fetchApproved(request, access, asset.url);
+      expect(response.status(), `${asset.label} read must answer 200.`).toBe(200);
       expect(
-        headerValue(coverAsset.headers(), 'content-type').toLowerCase().startsWith('image/'),
-        'public package cover read must stream an image.'
+        headerValue(response.headers(), 'content-type').toLowerCase().startsWith('image/'),
+        `${asset.label} read must stream an image.`
       ).toBe(true);
-      expectPrivateNoStore(coverAsset, 'public package cover read');
+      expectPrivateNoStore(response, `${asset.label} read`);
+      expect((await response.body()).length > 0, `${asset.label} read must not be empty.`).toBe(
+        true
+      );
     }
 
     const invalidSelectors = [
@@ -1466,50 +2235,29 @@ test.describe('private environment proof (opt-in)', () => {
       expect(packagesResponse.status(), 'V1 Staging packages index must answer 200.').toBe(200);
       await expectNoAccessChallenge(page, 'staging packages index');
       await expect(page.locator("a[href^='/book']")).toHaveCount(0);
-
-      const staffToken = await signInAdmin(page, request, access, config, config.staff);
-
-      const withoutSession = await fetchApproved(
-        request,
-        access,
-        `${smoke.apiUrl}/api/v1/appointments`
-      );
-      await expectJsonError(
-        withoutSession,
-        'staging booking list without session',
-        'Not found.',
-        404
-      );
-
-      const withSession = await fetchApproved(
-        request,
-        access,
-        `${smoke.apiUrl}/api/v1/appointments`,
-        { method: 'GET', headers: { authorization: `Bearer ${staffToken}` } }
-      );
-      await expectJsonError(
-        withSession,
-        'staging booking list after staff authentication',
-        'Not found.',
-        404
-      );
-
-      const bookingRecord = await fetchApproved(
-        request,
-        access,
-        `${smoke.apiUrl}/api/v1/appointments/${SYNTHETIC_UUID}`,
-        { method: 'GET', headers: { authorization: `Bearer ${staffToken}` } }
-      );
-      await expectJsonError(
-        bookingRecord,
-        'staging booking detail after staff authentication',
-        'Not found.',
-        404
-      );
     });
+
+    const bookingList = await fetchApproved(request, access, `${smoke.apiUrl}/api/v1/appointments`);
+    await expectJsonError(
+      bookingList,
+      'staging booking list after Access authentication',
+      'Not found.',
+      404
+    );
+    const bookingRecord = await fetchApproved(
+      request,
+      access,
+      `${smoke.apiUrl}/api/v1/appointments/${SYNTHETIC_UUID}`
+    );
+    await expectJsonError(
+      bookingRecord,
+      'staging booking detail after Access authentication',
+      'Not found.',
+      404
+    );
   });
 
-  test('admin login, unavailable recovery, disabled mail copy, and direct reset guards', async ({
+  test('admin login and unavailable recovery copy are disabled; direct reset guards are manual', async ({
     browser,
     request,
   }) => {
@@ -1519,7 +2267,7 @@ test.describe('private environment proof (opt-in)', () => {
 
     await withAccessContext(browser, access, async (context) => {
       const page = await context.newPage();
-      const sharedCacheViolations = trackAdminResponseCaching(page, smoke.adminUrl);
+      const cacheTracker = trackAdminResponseCaching(page, smoke.adminUrl);
       const loginResponse = await gotoApproved(
         page,
         request,
@@ -1555,43 +2303,10 @@ test.describe('private environment proof (opt-in)', () => {
       await expect(page.locator('#reset-password')).toHaveCount(0);
       await expect(page.locator('#reset-confirm')).toHaveCount(0);
       expect(
-        sharedCacheViolations() === 0,
-        'Admin SSR auth pages must not be shared-cacheable.'
+        cacheTracker.sharedViolations() === 0,
+        'Admin SSR auth pages must not carry shared-cache directives; missing Cache-Control requires operator deployed cache proof.'
       ).toBe(true);
     });
-
-    const resetRequest = await fetchApproved(
-      request,
-      access,
-      `${smoke.adminUrl}/api/auth/request-password-reset`,
-      {
-        method: 'POST',
-        data: {
-          email: 'disabled-reset@invalid.example',
-          redirectTo: `${smoke.adminUrl}/login/reset`,
-        },
-      }
-    );
-    await expectJsonError(
-      resetRequest,
-      'direct password reset request with mail off',
-      UNAVAILABLE_RECOVERY_COPY,
-      503
-    );
-    expectPrivateNoStore(resetRequest, 'direct password reset request with mail off');
-
-    const resetLink = await fetchApproved(
-      request,
-      access,
-      `${smoke.adminUrl}/api/auth/reset-password/not-a-real-token`
-    );
-    await expectJsonError(
-      resetLink,
-      'direct reset link visit with mail off',
-      UNAVAILABLE_RECOVERY_COPY,
-      503
-    );
-    expectPrivateNoStore(resetLink, 'direct reset link visit with mail off');
   });
 
   test('ordinary staff and owner roles are separated: staff cannot read Audit Log while owner can', async ({
@@ -1602,11 +2317,18 @@ test.describe('private environment proof (opt-in)', () => {
     const smoke = config.smoke;
     const access = accessConfigFor(config, smoke.allowedOrigins);
 
-    let staffToken = '';
-    await withAccessContext(browser, access, async (context) => {
+    await withRoleSessionContext(browser, config, access, 'staff', async (context) => {
       const page = await context.newPage();
-      const sharedCacheViolations = trackAdminResponseCaching(page, smoke.adminUrl);
-      staffToken = await signInAdmin(page, request, access, config, config.staff);
+      const cacheTracker = trackAdminResponseCaching(page, smoke.adminUrl);
+      const dashboardResponse = await gotoApproved(
+        page,
+        request,
+        access,
+        `${smoke.adminUrl}/`,
+        'staff dashboard'
+      );
+      expect(dashboardResponse.status(), 'staff dashboard must answer 200.').toBe(200);
+      await expect(page.getByRole('heading', { name: 'Analytics', exact: true })).toBeVisible();
       await expect(page.getByRole('link', { name: 'Audit Log', exact: true })).toHaveCount(0);
       const auditResponse = await gotoApproved(
         page,
@@ -1623,19 +2345,23 @@ test.describe('private environment proof (opt-in)', () => {
       expectPagePath(page, '/', 'staff audit-log visit');
       await expect(page.getByRole('heading', { name: 'Audit Log', exact: true })).toHaveCount(0);
       expect(
-        sharedCacheViolations() === 0,
-        'Admin SSR/server-fn responses must not be shared-cacheable.'
+        cacheTracker.sharedViolations() === 0,
+        'Admin SSR/server-fn responses must not carry shared-cache directives; missing Cache-Control requires operator proof.'
       ).toBe(true);
     });
 
-    await withAccessContext(browser, access, async (context) => {
+    await withRoleSessionContext(browser, config, access, 'owner', async (context) => {
       const page = await context.newPage();
-      const sharedCacheViolations = trackAdminResponseCaching(page, smoke.adminUrl);
-      const ownerToken = await signInAdmin(page, request, access, config, config.owner);
-      expect(
-        ownerToken !== staffToken,
-        'owner and staff identities must hold separate signed sessions.'
-      ).toBe(true);
+      const cacheTracker = trackAdminResponseCaching(page, smoke.adminUrl);
+      const dashboardResponse = await gotoApproved(
+        page,
+        request,
+        access,
+        `${smoke.adminUrl}/`,
+        'owner dashboard'
+      );
+      expect(dashboardResponse.status(), 'owner dashboard must answer 200.').toBe(200);
+      await expect(page.getByRole('heading', { name: 'Analytics', exact: true })).toBeVisible();
       await expect(page.getByRole('link', { name: 'Audit Log', exact: true })).toBeVisible();
       const auditResponse = await gotoApproved(
         page,
@@ -1649,13 +2375,13 @@ test.describe('private environment proof (opt-in)', () => {
       await expect(page.getByRole('heading', { name: 'Audit Log', exact: true })).toBeVisible();
       expectPagePath(page, '/audit-log', 'owner audit-log visit');
       expect(
-        sharedCacheViolations() === 0,
-        'Admin SSR/server-fn responses must not be shared-cacheable.'
+        cacheTracker.sharedViolations() === 0,
+        'Admin SSR/server-fn responses must not carry shared-cache directives; missing Cache-Control requires operator proof.'
       ).toBe(true);
     });
   });
 
-  test('staff session reads Admin content, media, thumbnails, presign origin and private cache headers', async ({
+  test('staff session reads Admin content, media origins, thumbnails and cache directives without session writes', async ({
     browser,
     request,
   }) => {
@@ -1663,10 +2389,122 @@ test.describe('private environment proof (opt-in)', () => {
     const smoke = config.smoke;
     const access = accessConfigFor(config, smoke.allowedOrigins);
 
-    await withAccessContext(browser, access, async (context) => {
+    const publicGallery = await readApprovedJson(
+      request,
+      access,
+      `${smoke.apiUrl}/api/v1/gallery`,
+      'public gallery for Admin proof'
+    );
+    const publicPhotos =
+      isRecord(publicGallery) && Array.isArray(publicGallery.photos) ? publicGallery.photos : [];
+    expect(
+      publicPhotos.length > 0,
+      'public gallery must contain at least one eligible photo for the Admin proof.'
+    ).toBe(true);
+    const firstPublicPhoto = isRecord(publicPhotos[0]) ? publicPhotos[0] : null;
+    const publicPhotoId =
+      firstPublicPhoto !== null && typeof firstPublicPhoto.id === 'string'
+        ? firstPublicPhoto.id
+        : '';
+    expect(
+      publicPhotoId !== '' &&
+        sameOriginMediaSelector(
+          firstPublicPhoto !== null && typeof firstPublicPhoto.photoUrl === 'string'
+            ? firstPublicPhoto.photoUrl
+            : '',
+          smoke.landingUrl,
+          '/media/gallery-photo/'
+        ),
+      'public gallery photo id and Landing-origin URL are required.'
+    ).toBe(true);
+
+    const publicPackages = await readApprovedJson(
+      request,
+      access,
+      `${smoke.apiUrl}/api/v1/service-packages`,
+      'public packages for Admin proof'
+    );
+    const packagesList = Array.isArray(publicPackages) ? publicPackages : [];
+    expect(
+      packagesList.length > 0,
+      'public catalog must contain at least one active Service Package for the Admin proof.'
+    ).toBe(true);
+
+    const publicBranches = await readApprovedJson(
+      request,
+      access,
+      `${smoke.apiUrl}/api/v1/branches`,
+      'public branches for Admin proof'
+    );
+    const branchesList = Array.isArray(publicBranches) ? publicBranches : [];
+    let publicBranchId = '';
+    for (const item of branchesList) {
+      if (
+        isRecord(item) &&
+        typeof item.id === 'string' &&
+        typeof item.coverImageUrl === 'string' &&
+        sameOriginMediaSelector(item.coverImageUrl, smoke.landingUrl, '/media/branch-cover/')
+      ) {
+        publicBranchId = item.id;
+        break;
+      }
+    }
+
+    const publicServices = await readApprovedJson(
+      request,
+      access,
+      `${smoke.apiUrl}/api/v1/studio-services`,
+      'public studio services for Admin proof'
+    );
+    const servicesList = Array.isArray(publicServices) ? publicServices : [];
+    let publicServiceId = '';
+    for (const item of servicesList) {
+      if (
+        isRecord(item) &&
+        typeof item.id === 'string' &&
+        typeof item.coverImageUrl === 'string' &&
+        sameOriginMediaSelector(item.coverImageUrl, smoke.landingUrl, '/media/service-cover/')
+      ) {
+        publicServiceId = item.id;
+        break;
+      }
+    }
+
+    const publicSettings = await readApprovedJson(
+      request,
+      access,
+      `${smoke.apiUrl}/api/v1/site-settings`,
+      'public site settings for Admin proof'
+    );
+    const publicLogoUrl =
+      isRecord(publicSettings) && typeof publicSettings.logoImageUrl === 'string'
+        ? publicSettings.logoImageUrl
+        : '';
+
+    const publicReel = await readApprovedJson(
+      request,
+      access,
+      `${smoke.apiUrl}/api/v1/home-reel`,
+      'public home reel for Admin proof'
+    );
+    const reelFrames =
+      isRecord(publicReel) && Array.isArray(publicReel.frames) ? publicReel.frames : [];
+    let publicHomeReelFrameId = '';
+    for (const frame of reelFrames) {
+      if (
+        isRecord(frame) &&
+        typeof frame.id === 'string' &&
+        typeof frame.photoUrl === 'string' &&
+        sameOriginMediaSelector(frame.photoUrl, smoke.landingUrl, '/media/home-reel-frame/')
+      ) {
+        publicHomeReelFrameId = frame.id;
+        break;
+      }
+    }
+
+    await withRoleSessionContext(browser, config, access, 'staff', async (context) => {
       const page = await context.newPage();
-      const sharedCacheViolations = trackAdminResponseCaching(page, smoke.adminUrl);
-      const staffToken = await signInAdmin(page, request, access, config, config.staff);
+      const cacheTracker = trackAdminResponseCaching(page, smoke.adminUrl);
 
       const packagesResponse = await gotoApproved(
         page,
@@ -1679,16 +2517,35 @@ test.describe('private environment proof (opt-in)', () => {
       expectPagePath(page, '/packages', 'admin packages index');
       await expectNoAccessChallenge(page, 'admin packages index');
       await expect(page.getByRole('heading', { name: 'Packages', exact: true })).toBeVisible();
-      const editLinks = page.locator("a[aria-label='Edit']");
+      const tableRows = page.locator('tbody tr[data-row-id]');
+      await expect(tableRows.first()).toBeVisible({ timeout: 30_000 });
+      const editLinks = tableRows.locator("a[aria-label='Edit']");
+      await expect(editLinks.first()).toBeVisible({ timeout: 30_000 });
       expect(
         (await editLinks.count()) > 0,
         'the Admin packages table must render at least one real package row.'
       ).toBe(true);
-      const editHref = await editLinks.first().getAttribute('href');
+      const coveredRow = tableRows.filter({ has: page.locator('img') }).first();
+      const hasCoveredRow = (await coveredRow.count()) > 0;
+      const chosenEditLink = hasCoveredRow
+        ? coveredRow.locator("a[aria-label='Edit']").first()
+        : editLinks.first();
+      await expect(chosenEditLink).toBeVisible();
+      const editHref = await chosenEditLink.getAttribute('href');
       expect(
         typeof editHref === 'string' && /^\/packages\/[0-9a-f-]+\/edit$/.test(editHref),
-        'the first package edit link must be a real package editor route.'
+        'the selected package edit link must be a real package editor route.'
       ).toBe(true);
+      const packageId =
+        typeof editHref === 'string'
+          ? (editHref.match(/\/packages\/([^/]+)\/edit/)?.[1] ?? '')
+          : '';
+      expect(packageId !== '', 'the package editor route must carry a package id.').toBe(true);
+      expectAdminImageOrigins(
+        await collectRenderedImageUrls(page),
+        smoke.adminUrl,
+        'Admin packages index'
+      );
 
       const editResponse = await gotoApproved(
         page,
@@ -1699,171 +2556,277 @@ test.describe('private environment proof (opt-in)', () => {
       );
       expect(editResponse.status(), 'admin package editor must answer 200.').toBe(200);
       await expectNoAccessChallenge(page, 'admin package editor');
-      await expect(page.getByLabel('Name', { exact: true })).toBeVisible();
-      await expect(page.getByLabel('Description', { exact: true })).toBeVisible();
+      const coreCard = page
+        .locator('[data-slot="card"]')
+        .filter({ has: page.locator('[data-slot="card-title"]', { hasText: 'Core' }) });
+      await expect(coreCard).toHaveCount(1);
+      const nameField = coreCard.getByLabel('Name', { exact: true });
+      const descriptionField = coreCard.getByLabel('Description', { exact: true });
+      await expect(nameField).toHaveCount(1);
+      await expect(nameField).toBeVisible();
+      await expect(descriptionField).toHaveCount(1);
+      await expect(descriptionField).toBeVisible();
+      expect(
+        await descriptionField.evaluate((field) => field.tagName),
+        'the Core package description field must be the single package textarea, not an inclusion-row input.'
+      ).toBe('TEXTAREA');
       const saveButton = page.getByRole('button', { name: 'Save changes', exact: true });
       await expect(saveButton).toBeVisible();
       await expect(saveButton).toBeDisabled();
       await expect(page.getByRole('button', { name: 'Upload cover', exact: true })).toBeVisible();
       await expect(page.getByText('Cover ready: save to bind it.', { exact: true })).toHaveCount(0);
+      const coverCard = page
+        .locator('[data-slot="card"]')
+        .filter({ has: page.locator('[data-slot="card-title"]', { hasText: 'Cover' }) });
+      const coverImage = coverCard.locator('img[alt$=" cover"]');
+      if (hasCoveredRow) {
+        await expect(coverImage).toHaveCount(1);
+        const coverSrc = await coverImage.first().getAttribute('src');
+        expect(
+          typeof coverSrc === 'string' &&
+            sameOriginMediaSelector(coverSrc, smoke.adminUrl, `/media/package-cover/${packageId}`),
+          'the Admin package cover preview must be an Admin-origin /media/package-cover/ URL.'
+        ).toBe(true);
+        const coverSummary = await sameOriginGet(
+          page,
+          smoke.adminUrl,
+          `/media/package-cover/${packageId}`
+        );
+        expectAdminMediaSummary(coverSummary, 'Admin package cover media');
+      } else {
+        const missingCover = await sameOriginGet(
+          page,
+          smoke.adminUrl,
+          `/media/package-cover/${packageId}`
+        );
+        expectAdminMediaSummary(
+          missingCover,
+          'Admin package cover media without a covered package',
+          true
+        );
+      }
+      expectAdminImageOrigins(
+        await collectRenderedImageUrls(page),
+        smoke.adminUrl,
+        'Admin package editor'
+      );
 
-      const galleryApi = await fetchApproved(
+      const galleryResponse = await gotoApproved(
+        page,
         request,
         access,
-        `${smoke.apiUrl}/api/v1/admin/gallery-photos`,
-        { method: 'GET', headers: { authorization: `Bearer ${staffToken}` } }
+        `${smoke.adminUrl}/gallery`,
+        'admin gallery'
       );
-      expect(galleryApi.status(), 'authorized admin gallery read must answer 200.').toBe(200);
-      expectPrivateNoStore(galleryApi, 'authorized admin gallery read');
-      const galleryBody = await jsonBody(galleryApi, 'authorized admin gallery read');
-      const photos = Array.isArray(galleryBody) ? galleryBody : [];
+      expect(galleryResponse.status(), 'admin gallery must answer 200.').toBe(200);
+      await expectNoAccessChallenge(page, 'admin gallery');
+      await expect(page.getByRole('heading', { name: 'Gallery', exact: true })).toBeVisible();
+      const galleryCards = page.locator('[data-row-id]');
+      await expect(galleryCards.first()).toBeVisible({ timeout: 30_000 });
+      const adminPhotoId = await galleryCards.first().getAttribute('data-row-id');
       expect(
-        photos.length > 0,
-        'the Admin gallery read must contain at least one real photo row.'
+        typeof adminPhotoId === 'string' && /^[0-9a-f-]{36}$/.test(adminPhotoId),
+        'the Admin gallery must expose a real photo row id.'
       ).toBe(true);
-      const firstPhoto = isRecord(photos[0]) ? photos[0] : null;
-      const photoId = firstPhoto !== null && typeof firstPhoto.id === 'string' ? firstPhoto.id : '';
-      const photoUrl =
-        firstPhoto !== null && typeof firstPhoto.photoUrl === 'string' ? firstPhoto.photoUrl : '';
+      const galleryPhotoId = typeof adminPhotoId === 'string' ? adminPhotoId : '';
+      const thumbImage = page
+        .locator(`img[src*="/api/admin/gallery-photos/${galleryPhotoId}/thumb"]`)
+        .first();
+      await expect(thumbImage).toHaveCount(1);
+      const thumbSrc = await thumbImage.getAttribute('src');
       expect(
-        photoId !== '' && sameOriginMediaPath(photoUrl, smoke.adminUrl),
-        'an Admin gallery photo URL must be an absolute Admin-origin /media/ URL.'
+        typeof thumbSrc === 'string' &&
+          thumbSrc.startsWith(`/api/admin/gallery-photos/${galleryPhotoId}/thumb`),
+        'the Admin gallery thumbnail must render through the same-origin thumb proxy.'
       ).toBe(true);
-
-      const adminMedia = await fetchApproved(request, access, photoUrl, {
-        method: 'GET',
-        headers: { cookie: `${SESSION_COOKIE_NAME}=${staffToken}` },
-      });
-      expect(adminMedia.status(), 'staff Admin media read must answer 200.').toBe(200);
-      expect(
-        headerValue(adminMedia.headers(), 'content-type').toLowerCase().startsWith('image/'),
-        'staff Admin media read must stream an image.'
-      ).toBe(true);
-      expectPrivateNoStore(adminMedia, 'staff Admin media read');
-      expect(
-        (await adminMedia.body()).length > 0,
-        'staff Admin media read must not be empty.'
-      ).toBe(true);
-
-      const directAdminMedia = await fetchApproved(
-        request,
-        access,
-        `${smoke.apiUrl}/api/v1/admin/media/gallery-photo/${photoId}`,
-        { method: 'GET', headers: { authorization: `Bearer ${staffToken}` } }
+      const thumbSummary = await sameOriginGet(
+        page,
+        smoke.adminUrl,
+        `/api/admin/gallery-photos/${galleryPhotoId}/thumb?v=1`
       );
-      expect(directAdminMedia.status(), 'direct admin media read must answer 200.').toBe(200);
+      expect(thumbSummary.status === 200, 'staff gallery thumbnail must answer 200.').toBe(true);
       expect(
-        headerValue(directAdminMedia.headers(), 'content-type').toLowerCase().startsWith('image/'),
-        'direct admin media read must stream an image.'
-      ).toBe(true);
-      expectPrivateNoStore(directAdminMedia, 'direct admin media read');
-
-      const thumbnail = await fetchApproved(
-        request,
-        access,
-        `${smoke.adminUrl}/api/admin/gallery-photos/${photoId}/thumb?v=1`,
-        {
-          method: 'GET',
-          headers: { cookie: `${SESSION_COOKIE_NAME}=${staffToken}` },
-        }
-      );
-      expect(thumbnail.status(), 'staff gallery thumbnail must answer 200.').toBe(200);
-      expect(
-        headerValue(thumbnail.headers(), 'content-type').toLowerCase().startsWith('image/'),
+        thumbSummary.contentType.toLowerCase().startsWith('image/'),
         'staff gallery thumbnail must stream an image.'
       ).toBe(true);
-      const thumbCache = headerValue(thumbnail.headers(), 'cache-control').toLowerCase();
+      expect(thumbSummary.byteLength > 0, 'staff gallery thumbnail must not be empty.').toBe(true);
+      const thumbCache = thumbSummary.cacheControl.toLowerCase();
       expect(
         thumbCache.includes('private') && !thumbCache.includes('public'),
         'staff gallery thumbnail must be private, never shared-cacheable.'
       ).toBe(true);
-      expect(
-        (await thumbnail.body()).length > 0,
-        'staff gallery thumbnail must not be empty.'
-      ).toBe(true);
+      expectAdminImageOrigins(
+        await collectRenderedImageUrls(page),
+        smoke.adminUrl,
+        'Admin gallery'
+      );
+      const adminGalleryMedia = await sameOriginGet(
+        page,
+        smoke.adminUrl,
+        `/media/gallery-photo/${galleryPhotoId}`
+      );
+      expectAdminMediaSummary(adminGalleryMedia, 'Admin gallery-photo media');
+
+      if (publicBranchId !== '') {
+        const branchesResponse = await gotoApproved(
+          page,
+          request,
+          access,
+          `${smoke.adminUrl}/branches`,
+          'admin branches'
+        );
+        expect(branchesResponse.status(), 'admin branches must answer 200.').toBe(200);
+        await expectNoAccessChallenge(page, 'admin branches');
+        await expect(page.getByRole('heading', { name: 'Branches', exact: true })).toBeVisible();
+        const branchRow = page.locator(`tr[data-row-id="${publicBranchId}"]`);
+        await expect(branchRow).toHaveCount(1);
+        await branchRow.locator("button[aria-label='Edit']").first().click();
+        const branchCover = page.locator('img[alt$=" cover"]').first();
+        await expect(branchCover).toBeVisible({ timeout: 30_000 });
+        const branchSrc = await branchCover.getAttribute('src');
+        expect(
+          typeof branchSrc === 'string' &&
+            sameOriginMediaSelector(
+              branchSrc,
+              smoke.adminUrl,
+              `/media/branch-cover/${publicBranchId}`
+            ),
+          'the Admin branch cover preview must be an Admin-origin /media/branch-cover/ URL.'
+        ).toBe(true);
+        expectAdminImageOrigins(
+          await collectRenderedImageUrls(page),
+          smoke.adminUrl,
+          'Admin branch editor'
+        );
+        const branchMedia = await sameOriginGet(
+          page,
+          smoke.adminUrl,
+          `/media/branch-cover/${publicBranchId}`
+        );
+        expectAdminMediaSummary(branchMedia, 'Admin branch-cover media');
+      }
+
+      if (publicServiceId !== '') {
+        const servicesResponse = await gotoApproved(
+          page,
+          request,
+          access,
+          `${smoke.adminUrl}/studio-services`,
+          'admin studio services'
+        );
+        expect(servicesResponse.status(), 'admin studio services must answer 200.').toBe(200);
+        await expectNoAccessChallenge(page, 'admin studio services');
+        await expect(
+          page.getByRole('heading', { name: 'Studio services', exact: true })
+        ).toBeVisible();
+        const serviceRow = page.locator(`tr[data-row-id="${publicServiceId}"]`);
+        await expect(serviceRow).toHaveCount(1);
+        await serviceRow.locator("button[aria-label='Edit']").first().click();
+        const serviceCover = page.locator('img[alt$=" cover"]').first();
+        await expect(serviceCover).toBeVisible({ timeout: 30_000 });
+        const serviceSrc = await serviceCover.getAttribute('src');
+        expect(
+          typeof serviceSrc === 'string' &&
+            sameOriginMediaSelector(
+              serviceSrc,
+              smoke.adminUrl,
+              `/media/service-cover/${publicServiceId}`
+            ),
+          'the Admin studio-service cover preview must be an Admin-origin /media/service-cover/ URL.'
+        ).toBe(true);
+        expectAdminImageOrigins(
+          await collectRenderedImageUrls(page),
+          smoke.adminUrl,
+          'Admin studio-service editor'
+        );
+        const serviceMedia = await sameOriginGet(
+          page,
+          smoke.adminUrl,
+          `/media/service-cover/${publicServiceId}`
+        );
+        expectAdminMediaSummary(serviceMedia, 'Admin service-cover media');
+      }
+
+      const settingsResponse = await gotoApproved(
+        page,
+        request,
+        access,
+        `${smoke.adminUrl}/settings`,
+        'admin settings'
+      );
+      expect(settingsResponse.status(), 'admin settings must answer 200.').toBe(200);
+      await expectNoAccessChallenge(page, 'admin settings');
+      await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+      await page.getByRole('button', { name: 'Site', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Brand', exact: true })).toBeVisible();
+      await expect(page.getByText('Homepage Reel', { exact: true }).first()).toBeVisible({
+        timeout: 30_000,
+      });
+      expectAdminImageOrigins(
+        await collectRenderedImageUrls(page),
+        smoke.adminUrl,
+        'Admin settings Site tab'
+      );
+      const logoSummary = await sameOriginGet(page, smoke.adminUrl, '/media/site-logo');
+      expectAdminMediaSummary(logoSummary, 'Admin site-logo media', publicLogoUrl === '');
+      if (publicLogoUrl !== '') {
+        const logoImage = page.locator('img[alt$=" logo"]').first();
+        await expect(logoImage).toBeVisible();
+        const logoSrc = await logoImage.getAttribute('src');
+        expect(
+          typeof logoSrc === 'string' &&
+            sameOriginMediaSelector(logoSrc, smoke.adminUrl, '/media/site-logo'),
+          'the Admin Site logo preview must be an Admin-origin /media/site-logo URL.'
+        ).toBe(true);
+      }
+      if (publicHomeReelFrameId !== '') {
+        const reelMedia = await sameOriginGet(
+          page,
+          smoke.adminUrl,
+          `/media/home-reel-frame/${publicHomeReelFrameId}`
+        );
+        expectAdminMediaSummary(reelMedia, 'Admin home-reel-frame media');
+      }
 
       const invalidAdminMedia = [
         {
           label: 'admin media object-key query',
-          url: `${smoke.adminUrl}/media/site-logo?key=foreign`,
+          path: '/media/site-logo?key=foreign',
           status: 400,
           error: 'Invalid request payload.',
         },
         {
           label: 'admin media invalid package id',
-          url: `${smoke.adminUrl}/media/package-cover/not-a-uuid`,
+          path: '/media/package-cover/not-a-uuid',
           status: 400,
           error: 'Invalid request payload.',
         },
         {
           label: 'admin media missing package cover',
-          url: `${smoke.adminUrl}/media/package-cover/${SYNTHETIC_UUID}`,
+          path: `/media/package-cover/${SYNTHETIC_UUID}`,
           status: 404,
           error: 'Media not found.',
         },
       ];
       for (const probe of invalidAdminMedia) {
-        const response = await fetchApproved(request, access, probe.url, {
-          method: 'GET',
-          headers: { cookie: `${SESSION_COOKIE_NAME}=${staffToken}` },
-        });
-        await expectJsonError(response, probe.label, probe.error, probe.status);
-        expectPrivateNoStore(response, probe.label);
+        const summary = await sameOriginGet(page, smoke.adminUrl, probe.path);
+        expect(
+          summary.status === probe.status &&
+            summary.contentType.toLowerCase().includes('application/json') &&
+            summary.jsonError === probe.error,
+          `${probe.label}: unexpected status or JSON error envelope.`
+        ).toBe(true);
+        expectSummaryPrivateNoStore(summary, probe.label);
       }
 
-      // Presign only: mints a server-assigned staging key/URL; no PUT is
-      // attempted here and signed PUT success is never treated as attach.
-      const presign = await fetchApproved(
-        request,
-        access,
-        `${smoke.apiUrl}/api/v1/admin/media/presign`,
-        {
-          method: 'POST',
-          headers: { authorization: `Bearer ${staffToken}` },
-          data: { purpose: 'package-cover', contentType: 'image/jpeg' },
-        }
-      );
-      expect(presign.status(), 'staff presign must answer 200.').toBe(200);
-      expectPrivateNoStore(presign, 'staff presign');
-      const presignBody = await jsonBody(presign, 'staff presign');
-      const stagingKey =
-        isRecord(presignBody) && typeof presignBody.key === 'string' ? presignBody.key : '';
-      const uploadUrl =
-        isRecord(presignBody) && typeof presignBody.uploadUrl === 'string'
-          ? presignBody.uploadUrl
-          : '';
       expect(
-        /^tmp\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jpg$/.test(stagingKey),
-        'presign must assign a server-generated tmp JPEG staging key.'
-      ).toBe(true);
-      let parsedUpload: URL | null = null;
-      try {
-        parsedUpload = new URL(uploadUrl);
-      } catch {
-        parsedUpload = null;
-      }
-      expect(
-        parsedUpload !== null &&
-          parsedUpload.protocol === 'https:' &&
-          parsedUpload.origin ===
-            `https://${config.inventory.accountId}.r2.cloudflarestorage.com` &&
-          parsedUpload.pathname.startsWith(`/${config.inventory.bucket}/tmp/`) &&
-          parsedUpload.searchParams.get('X-Amz-Expires') === '900',
-        'presign must target the inventory account and bucket with a 900-second signed URL.'
-      ).toBe(true);
-      expect(
-        accessHeadersForRequest({ url: uploadUrl, method: 'PUT', headers: {} }, smoke) === null,
-        'the presigned R2 PUT URL must never qualify for Access service-token headers.'
-      ).toBe(true);
-
-      expect(
-        sharedCacheViolations() === 0,
-        'Admin SSR/server-fn responses must not be shared-cacheable.'
+        cacheTracker.sharedViolations() === 0,
+        'Admin SSR/server-fn responses must not carry shared-cache directives; missing Cache-Control/cf-cache-status requires operator deployed cache proof.'
       ).toBe(true);
     });
   });
 
-  test('no analytics traffic and no incidental error beacons on private reads; metrics stay off', async ({
+  test('no PostHog analytics traffic; only expected private Sentry session transport on normal reads; metrics stay off', async ({
     browser,
     request,
   }) => {
@@ -1873,7 +2836,12 @@ test.describe('private environment proof (opt-in)', () => {
 
     await withAccessContext(browser, access, async (context) => {
       const page = await context.newPage();
-      const observed = observeRequests(page, smoke.allowedOrigins);
+      const observed = observeRequests(
+        page,
+        smoke.allowedOrigins,
+        config.inventory.sentry,
+        smoke.environment
+      );
 
       const home = await gotoApproved(
         page,
@@ -1895,18 +2863,28 @@ test.describe('private environment proof (opt-in)', () => {
       );
       expect(login.status(), 'Admin login must answer 200 for the analytics check.').toBe(200);
       await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeVisible();
+      expectNoUnexpectedTraffic(observed, 'Landing home and Admin login');
+    });
 
-      await signInAdmin(page, request, access, config, config.staff);
+    await withRoleSessionContext(browser, config, access, 'staff', async (context) => {
+      const page = await context.newPage();
+      const observed = observeRequests(
+        page,
+        smoke.allowedOrigins,
+        config.inventory.sentry,
+        smoke.environment
+      );
+      const dashboard = await gotoApproved(
+        page,
+        request,
+        access,
+        `${smoke.adminUrl}/`,
+        'staff dashboard analytics check'
+      );
+      expect(dashboard.status(), 'staff dashboard must answer 200.').toBe(200);
+      await expect(page.getByRole('heading', { name: 'Analytics', exact: true })).toBeVisible();
       await expect(page.getByText('Analytics source not configured.').first()).toBeVisible();
-
-      expect(
-        observed.analyticsOrErrorRequests === 0,
-        'private reads must make zero PostHog analytics or Sentry error-beacon requests.'
-      ).toBe(true);
-      expect(
-        observed.foreignRequests === 0,
-        'private reads must not request foreign origins.'
-      ).toBe(true);
+      expectNoUnexpectedTraffic(observed, 'staff dashboard');
     });
   });
 });
@@ -1945,11 +2923,27 @@ test.describe('private environment manual operator scenarios (never automated)',
     /* Requires an approved booking write or relies on Task 2 local suite plus delivery-absence evidence. */
   });
 
-  test('Sentry per-environment error reporting identity and controlled event/read evidence', async () => {
-    /* Automated smoke asserts zero analytics traffic and no incidental beacons; Sentry separation is operator/owner read evidence. */
+  test('direct password-reset POST/GET guards and zero deliveries in the deployed environment', async () => {
+    /* Side-effect-prone auth guard checks require separate approval; automated smoke only checks page copy/form state. */
   });
 
-  test('upload PUT origin/CORS and direct public-media/r2.dev denials with approved test objects', async () => {
-    /* Automated smoke checks presign origin only; actual PUT/CORS/old-media-object evidence needs a separate grant. */
+  test('Sentry per-environment error reporting identity, controlled event/read and correlation evidence', async () => {
+    /* Automated smoke validates only pinned session-envelope transport and rejects unexpected/error traffic; real project/event correlation is manual. */
+  });
+
+  test('upload presign origin, actual PUT origin/CORS and direct public-media/r2.dev denials with approved test objects', async () => {
+    /* Requires session-scoped presign/approved object under a separate grant; automated smoke keeps session state on the Admin origin only. */
+  });
+
+  test('Admin SSR/server-function deployed cache proof when Cache-Control or cf-cache-status is absent', async () => {
+    /* Automated smoke rejects explicit shared-cache directives; operator captures deployed headers/cf-cache-status read-only evidence for unproven responses. */
+  });
+
+  test('Task 2 both-theme and narrow-layout walkthrough including booking confirmation, disabled recovery and login', async () => {
+    /* Manual visual walkthrough; confirmation requires an approved booking record under separate authority. */
+  });
+
+  test('Admin logo/package-cover/home-reel rendered-origin visual check when catalog content is absent', async () => {
+    /* Automated smoke checks rendered Admin media origins and routes when content exists; operator records manual content evidence otherwise. */
   });
 });
