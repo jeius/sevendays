@@ -1,6 +1,7 @@
 import { expect, type Page, test } from '@playwright/test';
 
-import { requiredEnv } from '../smoke/env';
+import { accessHeadersForRequest, attachAccessServiceToken } from '../smoke/access';
+import { readSmokeConfig, requiredEnvironment } from '../smoke/env';
 
 // ADR-0022's flagship consumer (#225): the redesigned public surfaces
 // (the #223/#224 redesign), teaser edition, light + dark, 8 surfaces x
@@ -167,7 +168,7 @@ const MASK_SELECTORS: Record<Surface, readonly string[]> = {
 // conventions (the #256 packages-pages harness counts plates as
 // a[href^='/packages/']; nav links are exactly '/packages', so the
 // trailing-slash prefix never matches chrome).
-const SENTINELS: Record<(typeof SURFACES)[number][0], () => string | null> = {
+const SENTINELS: Record<(typeof SURFACES)[number][0], (environment: string) => string | null> = {
   home: () => {
     if (!document.querySelector("[data-strip='featured']")) {
       return "the featured plates strip is absent ([data-strip='featured']): the packages read never rendered";
@@ -180,8 +181,8 @@ const SENTINELS: Record<(typeof SURFACES)[number][0], () => string | null> = {
     document.querySelector("a[href^='/packages/']")
       ? null
       : "the plates grid rendered no detail-linked plate (a[href^='/packages/']): the packages read never rendered",
-  'package-detail': () => {
-    if (!document.querySelector("a[href^='/book?package=']")) {
+  'package-detail': (environment) => {
+    if (environment === 'development' && !document.querySelector("a[href^='/book?package=']")) {
       return "the book CTA is absent (a[href^='/book?package=']): the package read never rendered";
     }
     return Array.from(document.querySelectorAll('h2')).some((h) =>
@@ -190,14 +191,26 @@ const SENTINELS: Record<(typeof SURFACES)[number][0], () => string | null> = {
       ? null
       : "the inclusions section is absent (the What's included h2): the detail rendered without its spec sheet";
   },
-  services: () =>
-    document.querySelector("a[href^='/book?service=']")
+  services: (environment) => {
+    if (environment === 'development') {
+      return document.querySelector("a[href^='/book?service=']")
+        ? null
+        : "the services grid rendered no service row (a[href^='/book?service=']): the services read never rendered";
+    }
+    return document.querySelector('main article')
       ? null
-      : "the services grid rendered no service row (a[href^='/book?service=']): the services read never rendered",
-  branches: () =>
-    document.querySelector("a[href^='/book?branch=']")
+      : 'the services grid rendered no service article: the services read never rendered';
+  },
+  branches: (environment) => {
+    if (environment === 'development') {
+      return document.querySelector("a[href^='/book?branch=']")
+        ? null
+        : "the branch strip rendered no branch card (a[href^='/book?branch=']): the branches read never rendered";
+    }
+    return document.querySelector('main article')
       ? null
-      : "the branch strip rendered no branch card (a[href^='/book?branch=']): the branches read never rendered",
+      : 'the branch strip rendered no branch article: the branches read never rendered';
+  },
   about: () => {
     if (!document.querySelector('[data-portfolio-grid]')) {
       return 'the portfolio grid is absent ([data-portfolio-grid]): the gallery read never rendered';
@@ -263,10 +276,24 @@ async function sentinelFailureMessage(
 
 test.describe('the redesigned landing, visual baselines', () => {
   let detailPath: string;
+  const visualEnvironment = requiredEnvironment();
+  test.skip(
+    visualEnvironment !== 'development',
+    'booking-specific visual baselines are Development-only until re-enabled for V1 Staging'
+  );
+
+  test.beforeEach(async ({ context }) => {
+    await attachAccessServiceToken(context, readSmokeConfig());
+  });
 
   test.beforeAll(async () => {
-    const apiBase = requiredEnv('E2E_API_URL');
-    const response = await fetch(`${apiBase}/api/v1/service-packages`);
+    const config = readSmokeConfig();
+    const packagesUrl = `${config.apiUrl}/api/v1/service-packages`;
+    const headers = accessHeadersForRequest(
+      { url: packagesUrl, method: 'GET', headers: {} },
+      config
+    );
+    const response = await fetch(packagesUrl, headers ? { headers } : undefined);
     if (!response.ok) {
       throw new Error(
         `E2E_API_URL's /api/v1/service-packages answered ${response.status}: the detail surface derives its slug from the live packages payload`
@@ -344,7 +371,7 @@ test.describe('the redesigned landing, visual baselines', () => {
         // (the dump's scrollHeight then reads the standard-viewport
         // height, which is exactly the Class B signature: a shell-height
         // page where the baseline expects content height).
-        const missingSeam = await page.evaluate(SENTINELS[name]);
+        const missingSeam = await page.evaluate(SENTINELS[name], visualEnvironment);
         if (missingSeam !== null) {
           throw new Error(await sentinelFailureMessage(name, missingSeam, page));
         }

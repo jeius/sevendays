@@ -1,0 +1,1939 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import process from 'node:process';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+// Synthetic fixtures only: these identifiers are test doubles, never inventory values.
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(HERE, '../..');
+const NONPROD_ACCOUNT = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const OTHER_ACCOUNT = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+const DEV_SHA = '1111111111111111111111111111111111111111';
+const STAGING_SHA = '3333333333333333333333333333333333333333';
+const MAIN_WORKFLOW_SHA = '4444444444444444444444444444444444444444';
+const OTHER_SHA = '2222222222222222222222222222222222222222';
+const DEV_PROJECT_REF = 'devprojectref0000001';
+const STAGING_PROJECT_REF = 'stagingproj000000001';
+const DEV_DSN = 'https://synthetic@o123.ingest.us.sentry.io/12345678901234567';
+const STAGING_DSN = 'https://synthetic@o123.ingest.sentry.io/456';
+const NOW = '2026-12-27T12:00:00.000Z';
+const EXPIRES = '2026-12-27T13:00:00.000Z';
+
+const DEV_INVENTORY = {
+  id: 'synthetic-inventory-development-001',
+  environment: 'development',
+  accountId: NONPROD_ACCOUNT,
+  workers: {
+    landing: 'sevendays-dev-landing',
+    admin: 'sevendays-dev-admin',
+    api: 'sevendays-dev-api',
+  },
+  apiBinding: 'sevendays-dev-api',
+  bucket: 'sevendays-dev-media',
+  projectRef: DEV_PROJECT_REF,
+  origins: {
+    landing: 'https://sevendays-dev-landing.sevendays-nonprod.workers.dev',
+    admin: 'https://sevendays-dev-admin.sevendays-nonprod.workers.dev',
+    api: 'https://sevendays-dev-api.sevendays-nonprod.workers.dev',
+  },
+  sentryProject: 'sevendays-dev',
+  sentryOrg: 'example-studio',
+  sentryProjectId: '12345678901234567',
+  sentryDsn: DEV_DSN,
+  rateLimitNamespaces: { development: '2001', 'v1-staging': '2002' },
+};
+
+const STAGING_INVENTORY = {
+  id: 'synthetic-inventory-v1-staging-001',
+  environment: 'v1-staging',
+  accountId: NONPROD_ACCOUNT,
+  workers: {
+    landing: 'sevendays-v1-staging-landing',
+    admin: 'sevendays-v1-staging-admin',
+    api: 'sevendays-v1-staging-api',
+  },
+  apiBinding: 'sevendays-v1-staging-api',
+  bucket: 'sevendays-v1-staging-media',
+  projectRef: STAGING_PROJECT_REF,
+  origins: {
+    landing: 'https://sevendays-v1-staging-landing.sevendays-nonprod.workers.dev',
+    admin: 'https://sevendays-v1-staging-admin.sevendays-nonprod.workers.dev',
+    api: 'https://sevendays-v1-staging-api.sevendays-nonprod.workers.dev',
+  },
+  sentryProject: 'sevendays-v1-staging',
+  sentryOrg: 'example-studio',
+  sentryProjectId: '456',
+  sentryDsn: STAGING_DSN,
+  rateLimitNamespaces: { development: '2001', 'v1-staging': '2002' },
+};
+
+function clone(value) {
+  return structuredClone(value);
+}
+
+function sha256(value) {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function sha256File(path) {
+  return sha256(readFileSync(path));
+}
+
+function listArtifactFiles(artifactDir) {
+  const files = [];
+  function walk(dir) {
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name)
+    )) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile()) files.push(full);
+      else throw new Error(`unexpected non-file artifact entry: ${entry.name}`);
+    }
+  }
+  walk(artifactDir);
+  return files
+    .map((full) => ({
+      path: relative(artifactDir, full).split(sep).join('/'),
+      size: statSync(full).size,
+      sha256: sha256File(full),
+    }))
+    .sort((a, b) => a.path.localeCompare(b.path));
+}
+
+function artifactDigest(files) {
+  return sha256(JSON.stringify(files.map((file) => [file.path, file.sha256, file.size])));
+}
+
+function buildObserved(environment, inventory, sourceSha) {
+  const sha = environment === 'development' ? DEV_SHA : STAGING_SHA;
+  return {
+    environment,
+    sha: sourceSha ?? sha,
+    accountId: inventory.accountId,
+    workers: clone(inventory.workers),
+    apiBindings: {
+      landing: inventory.apiBinding,
+      admin: inventory.apiBinding,
+    },
+    bucket: inventory.bucket,
+    projectRef: inventory.projectRef,
+    origins: clone(inventory.origins),
+    sentryProject: inventory.sentryProject,
+    rateLimitNamespace: inventory.rateLimitNamespaces[environment],
+    sentryOrg: inventory.sentryOrg,
+    sentryProjectId: inventory.sentryProjectId,
+    sentryRelease: sourceSha ?? sha,
+    sentryDsnSha256: sha256(inventory.sentryDsn),
+  };
+}
+
+function expectedApiVars(environment, inventory, sourceSha) {
+  return {
+    ENVIRONMENT: environment,
+    APP_MAIL_ENABLED: 'false',
+    MEDIA_BUCKET_NAME: inventory.bucket,
+    MEDIA_SITE_ORIGIN: inventory.origins.landing,
+    MEDIA_ADMIN_ORIGIN: inventory.origins.admin,
+    CLOUDFLARE_ACCOUNT_ID: inventory.accountId,
+    SENTRY_RELEASE: sourceSha,
+  };
+}
+
+function expectedLandingVars(environment, inventory) {
+  return {
+    API_URL: inventory.origins.api,
+    ENVIRONMENT: environment,
+    APP_MAIL_ENABLED: 'false',
+  };
+}
+
+function expectedAdminVars(environment, inventory) {
+  return {
+    API_URL: inventory.origins.api,
+    BETTER_AUTH_URL: inventory.origins.admin,
+    CLOUDFLARE_ACCOUNT_ID: inventory.accountId,
+    ENVIRONMENT: environment,
+    APP_MAIL_ENABLED: 'false',
+    CF_ANALYTICS_SCRIPT_API: inventory.workers.api,
+    CF_ANALYTICS_SCRIPT_LANDING: inventory.workers.landing,
+    CF_ANALYTICS_SCRIPT_ADMIN: inventory.workers.admin,
+    CF_ANALYTICS_BUCKET: inventory.bucket,
+  };
+}
+
+function apiConfig(environment, inventory, sourceSha) {
+  return {
+    name: inventory.workers.api,
+    account_id: inventory.accountId,
+    main: 'index.js',
+    no_bundle: true,
+    compatibility_date: '2025-01-01',
+    compatibility_flags: ['nodejs_compat'],
+    placement: { region: 'aws:ap-southeast-1' },
+    r2_buckets: [{ binding: 'MEDIA_BUCKET', bucket_name: inventory.bucket }],
+    images: { binding: 'IMAGES' },
+    ratelimits: [
+      {
+        name: 'RATE_LIMITER',
+        namespace_id: inventory.rateLimitNamespaces[environment],
+        simple: { limit: 5, period: 60 },
+      },
+    ],
+    observability: { enabled: true },
+    vars: expectedApiVars(environment, inventory, sourceSha),
+  };
+}
+
+function frontendConfig(role, environment, inventory, sourceSha) {
+  const base = {
+    name: inventory.workers[role],
+    account_id: inventory.accountId,
+    main: 'index.js',
+    no_bundle: true,
+    compatibility_date: '2025-09-02',
+    compatibility_flags: ['nodejs_compat', 'nodejs_compat_populate_process_env'],
+    services: [{ binding: 'API', service: inventory.apiBinding }],
+    vars:
+      role === 'landing'
+        ? expectedLandingVars(environment, inventory)
+        : expectedAdminVars(environment, inventory),
+    assets: { directory: '../client' },
+    rules: [{ type: 'ESModule', globs: ['**/*.js', '**/*.mjs'] }],
+  };
+  if (role === 'admin') base.observability = { enabled: true };
+  if (role === 'landing') {
+    // keep fields identical to the rendered landing config fixture
+  }
+  return base;
+}
+
+function bundleTokens(role, environment, inventory, sourceSha) {
+  const tokens = [inventory.sentryDsn, inventory.sentryProject, sourceSha, environment];
+  if (role === 'admin') tokens.push(inventory.sentryOrg);
+  return `globalThis.__syntheticBundle = ${JSON.stringify(tokens.join('|'))};\n`;
+}
+
+function writeArtifact(dir, { environment, inventory, sourceSha }) {
+  mkdirSync(join(dir, 'api'), { recursive: true });
+  mkdirSync(join(dir, 'landing', 'server'), { recursive: true });
+  mkdirSync(join(dir, 'landing', 'client', 'assets'), { recursive: true });
+  mkdirSync(join(dir, 'admin', 'server'), { recursive: true });
+  mkdirSync(join(dir, 'admin', 'client', 'assets'), { recursive: true });
+  writeFileSync(
+    join(dir, 'api', 'wrangler.json'),
+    `${JSON.stringify(apiConfig(environment, inventory, sourceSha), null, 2)}\n`
+  );
+  writeFileSync(
+    join(dir, 'api', 'index.js'),
+    'export default { fetch() { return new Response("ok"); } };\n'
+  );
+  for (const role of ['landing', 'admin']) {
+    writeFileSync(
+      join(dir, role, 'server', 'wrangler.json'),
+      `${JSON.stringify(frontendConfig(role, environment, inventory, sourceSha), null, 2)}\n`
+    );
+    writeFileSync(
+      join(dir, role, 'server', 'index.js'),
+      bundleTokens(role, environment, inventory, sourceSha)
+    );
+    writeFileSync(
+      join(dir, role, 'client', 'assets', 'app.js'),
+      `/* synthetic ${role} asset for ${sourceSha} */\n`
+    );
+  }
+}
+
+function makeFixture(base = 'development', options = {}) {
+  const environment = base === 'v1-staging' ? 'v1-staging' : 'development';
+  const sourceSha = options.sourceSha ?? (base === 'v1-staging' ? STAGING_SHA : DEV_SHA);
+  const inventory = clone(base === 'v1-staging' ? STAGING_INVENTORY : DEV_INVENTORY);
+  const artifactDir = mkdtempSync(join(tmpdir(), '445-release-fixture-'));
+  if (options.prepareArtifact)
+    options.prepareArtifact({ artifactDir, inventory, sourceSha, environment });
+  else writeArtifact(artifactDir, { environment, inventory, sourceSha });
+
+  const files = listArtifactFiles(artifactDir);
+  const digest = artifactDigest(files);
+  const workflowSha =
+    environment === 'development' ? sourceSha : (options.workflowSha ?? MAIN_WORKFLOW_SHA);
+  const runId = environment === 'development' ? '9001' : '9002';
+  const evidence = {
+    checks: {
+      status: 'success',
+      sha: sourceSha,
+      runId,
+      runAttempt: 1,
+      artifactDigest: digest,
+    },
+  };
+  if (environment === 'v1-staging') {
+    evidence.editionLocks = { status: 'passed', sha: sourceSha, digest };
+    evidence.exportAudit = { status: 'clean', sha: sourceSha, digest, hits: 0 };
+  }
+  const manifest = {
+    schemaVersion: 1,
+    environment,
+    sourceSha,
+    workflowSha,
+    workflowRef: 'refs/heads/main',
+    runId,
+    runAttempt: 1,
+    event: environment === 'development' ? 'push' : 'workflow_dispatch',
+    artifactDigest: digest,
+    artifactFiles: files,
+    accountId: inventory.accountId,
+    workers: clone(inventory.workers),
+    apiBinding: inventory.apiBinding,
+    bucket: inventory.bucket,
+    projectRef: inventory.projectRef,
+    origins: clone(inventory.origins),
+    sentry: {
+      org: inventory.sentryOrg,
+      project: inventory.sentryProject,
+      projectId: inventory.sentryProjectId,
+    },
+    build: buildObserved(environment, inventory, sourceSha),
+    evidence,
+  };
+  const trusted = {
+    environment,
+    now: NOW,
+    run: {
+      repository: 'jeius/sevendays',
+      id: runId,
+      attempt: 1,
+      event: manifest.event,
+      ref: 'refs/heads/main',
+      workflowSha,
+    },
+    source: {
+      sha: sourceSha,
+      checkoutHead: sourceSha,
+      ancestorOfV1: environment === 'v1-staging',
+    },
+    checks: clone(evidence.checks),
+    ...(environment === 'v1-staging'
+      ? {
+          editionLocks: clone(evidence.editionLocks),
+          exportAudit: clone(evidence.exportAudit),
+        }
+      : {}),
+    approval:
+      environment === 'v1-staging'
+        ? {
+            state: 'approved',
+            reviewer: 'jeius',
+            environment: 'v1-staging',
+            sha: sourceSha,
+            artifactDigest: digest,
+            runId,
+            runAttempt: 1,
+            expiresAt: EXPIRES,
+          }
+        : null,
+    environmentProtection:
+      environment === 'v1-staging'
+        ? {
+            name: 'v1-staging',
+            protected: true,
+            requiredReviewers: ['jeius'],
+            allowSelfReview: true,
+          }
+        : { name: 'development', protected: true },
+  };
+
+  function resync() {
+    const nextFiles = listArtifactFiles(artifactDir);
+    const nextDigest = artifactDigest(nextFiles);
+    manifest.artifactFiles = nextFiles;
+    manifest.artifactDigest = nextDigest;
+    manifest.evidence.checks.artifactDigest = nextDigest;
+    trusted.checks.artifactDigest = nextDigest;
+    if (manifest.evidence.editionLocks) {
+      manifest.evidence.editionLocks.digest = nextDigest;
+      trusted.editionLocks.digest = nextDigest;
+    }
+    if (manifest.evidence.exportAudit) {
+      manifest.evidence.exportAudit.digest = nextDigest;
+      trusted.exportAudit.digest = nextDigest;
+    }
+    if (trusted.approval) trusted.approval.artifactDigest = nextDigest;
+  }
+
+  return {
+    environment,
+    sourceSha,
+    inventory,
+    artifactDir,
+    manifest,
+    trusted,
+    resync,
+    writeArtifactFile(relPath, content) {
+      writeFileSync(join(artifactDir, relPath), content);
+    },
+    readArtifactJson(relPath) {
+      return JSON.parse(readFileSync(join(artifactDir, relPath), 'utf8'));
+    },
+    mutateArtifactJson(relPath, mutate) {
+      const value = JSON.parse(readFileSync(join(artifactDir, relPath), 'utf8'));
+      mutate(value);
+      writeFileSync(join(artifactDir, relPath), `${JSON.stringify(value, null, 2)}\n`);
+    },
+    cleanup() {
+      rmSync(artifactDir, { recursive: true, force: true });
+    },
+  };
+}
+
+function createMutationRecorder() {
+  const calls = { deploy: 0, secretSync: 0, createResource: 0 };
+  const deployed = [];
+  return {
+    calls,
+    deployed,
+    adapters: {
+      deploy(result) {
+        calls.deploy += 1;
+        deployed.push(result);
+      },
+      syncSecret() {
+        calls.secretSync += 1;
+      },
+      createResource() {
+        calls.createResource += 1;
+      },
+    },
+  };
+}
+
+let releaseModulePromise;
+function loadRelease() {
+  releaseModulePromise ??= import('./release.mjs');
+  return releaseModulePromise;
+}
+
+async function assertRefused(fixture, pattern, name) {
+  const { executeRelease } = await loadRelease();
+  const recorder = createMutationRecorder();
+  assert.throws(
+    () =>
+      executeRelease({
+        manifest: fixture.manifest,
+        inventory: fixture.inventory,
+        artifactDir: fixture.artifactDir,
+        trusted: fixture.trusted,
+        adapters: recorder.adapters,
+      }),
+    pattern,
+    name
+  );
+  assert.deepEqual(
+    recorder.calls,
+    { deploy: 0, secretSync: 0, createResource: 0 },
+    `${name}: no deploy, secret sync or resource creation`
+  );
+}
+
+test('verifyRelease accepts a good Development push and never invokes mutating adapters from verify', async () => {
+  const { verifyRelease, executeRelease } = await loadRelease();
+  const fixture = makeFixture('development');
+  try {
+    const result = verifyRelease({
+      manifest: fixture.manifest,
+      inventory: fixture.inventory,
+      artifactDir: fixture.artifactDir,
+      trusted: fixture.trusted,
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.environment, 'development');
+    assert.equal(result.sourceSha, DEV_SHA);
+    assert.equal(result.artifactDigest, fixture.manifest.artifactDigest);
+    assert.deepEqual(result.target.workers, fixture.inventory.workers);
+    assert.deepEqual(result.target.origins, fixture.inventory.origins);
+
+    const recorder = createMutationRecorder();
+    executeRelease({
+      manifest: fixture.manifest,
+      inventory: fixture.inventory,
+      artifactDir: fixture.artifactDir,
+      trusted: fixture.trusted,
+      adapters: recorder.adapters,
+    });
+    assert.deepEqual(recorder.calls, { deploy: 1, secretSync: 0, createResource: 0 });
+    assert.equal(recorder.deployed.length, 1);
+    assert.equal(recorder.deployed[0].environment, 'development');
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('verifyRelease accepts a good approved V1 Staging dispatch', async () => {
+  const { verifyRelease } = await loadRelease();
+  const fixture = makeFixture('v1-staging');
+  try {
+    const result = verifyRelease({
+      manifest: fixture.manifest,
+      inventory: fixture.inventory,
+      artifactDir: fixture.artifactDir,
+      trusted: fixture.trusted,
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.environment, 'v1-staging');
+    assert.equal(result.sourceSha, STAGING_SHA);
+    assert.equal(result.artifactDigest, fixture.manifest.artifactDigest);
+    assert.deepEqual(result.target.workers, STAGING_INVENTORY.workers);
+    assert.deepEqual(result.target.origins, STAGING_INVENTORY.origins);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('rejects every manifest, trusted-run, artifact and environment mutation with zero mutations', async () => {
+  const rows = [
+    {
+      name: 'wrong ref',
+      base: 'v1-staging',
+      mutate: (f) => {
+        f.trusted.run.ref = 'refs/heads/v1';
+      },
+      error: /ref/i,
+    },
+    {
+      name: 'wrong workflow ref in manifest',
+      base: 'v1-staging',
+      mutate: (f) => {
+        f.manifest.workflowRef = 'refs/heads/v1';
+      },
+      error: /ref/i,
+    },
+    {
+      name: 'short commit',
+      base: 'v1-staging',
+      mutate: (f) => {
+        f.manifest.sourceSha = '3333';
+        f.trusted.source.sha = '3333';
+        f.trusted.source.checkoutHead = '3333';
+      },
+      error: /sha|commit/i,
+    },
+    {
+      name: 'unrelated commit',
+      base: 'v1-staging',
+      mutate: (f) => {
+        f.trusted.source.checkoutHead = OTHER_SHA;
+      },
+      error: /commit|provenance|head/i,
+    },
+    {
+      name: 'SHA from main',
+      base: 'v1-staging',
+      mutate: (f) => {
+        f.manifest.sourceSha = MAIN_WORKFLOW_SHA;
+        f.manifest.workflowSha = MAIN_WORKFLOW_SHA;
+        f.trusted.source.sha = MAIN_WORKFLOW_SHA;
+        f.trusted.source.checkoutHead = MAIN_WORKFLOW_SHA;
+        f.trusted.source.ancestorOfV1 = false;
+        f.trusted.run.workflowSha = MAIN_WORKFLOW_SHA;
+        f.manifest.build.sha = MAIN_WORKFLOW_SHA;
+        f.manifest.build.sentryRelease = MAIN_WORKFLOW_SHA;
+      },
+      error: /ancestor|provenance|main/i,
+    },
+    {
+      name: 'unaudited build',
+      base: 'v1-staging',
+      mutate: (f) => {
+        delete f.manifest.evidence.exportAudit;
+        delete f.trusted.exportAudit;
+      },
+      error: /audit/i,
+    },
+    {
+      name: 'audit hits',
+      base: 'v1-staging',
+      mutate: (f) => {
+        f.manifest.evidence.exportAudit.hits = 1;
+        f.trusted.exportAudit.hits = 1;
+      },
+      error: /audit/i,
+    },
+    {
+      name: 'stale artifact bytes',
+      mutate: (f) => {
+        f.writeArtifactFile('landing/server/index.js', 'changed after seal\n');
+      },
+      error: /artifact|digest|stale/i,
+    },
+    {
+      name: 'stale artifact missing file',
+      mutate: (f) => {
+        rmSync(join(f.artifactDir, 'landing/client/assets/app.js'));
+      },
+      error: /artifact|file|missing/i,
+    },
+    {
+      name: 'different digest on rerun',
+      base: 'v1-staging',
+      mutate: (f) => {
+        f.trusted.run.attempt = 2;
+        f.trusted.approval.runAttempt = 2;
+      },
+      error: /attempt|rerun/i,
+    },
+    {
+      name: 'checks digest mismatches artifact',
+      mutate: (f) => {
+        f.trusted.checks.artifactDigest = 'f'.repeat(64);
+      },
+      error: /check|digest|artifact/i,
+    },
+    {
+      name: 'failed checks',
+      mutate: (f) => {
+        f.manifest.evidence.checks.status = 'failure';
+        f.trusted.checks.status = 'failure';
+      },
+      error: /check/i,
+    },
+    {
+      name: 'missing checks evidence',
+      mutate: (f) => {
+        delete f.manifest.evidence.checks;
+      },
+      error: /check/i,
+    },
+    {
+      name: 'stale checks sha',
+      mutate: (f) => {
+        f.trusted.checks.sha = OTHER_SHA;
+      },
+      error: /check|sha/i,
+    },
+    {
+      name: 'missing destination inventory origin',
+      mutate: (f) => {
+        f.inventory.origins.landing = '';
+      },
+      error: /origin|destination/i,
+    },
+    {
+      name: 'missing manifest destination',
+      mutate: (f) => {
+        delete f.manifest.origins.landing;
+      },
+      error: /origin|destination/i,
+    },
+    {
+      name: 'missing inventory environment',
+      mutate: (f) => {
+        delete f.inventory.environment;
+      },
+      error: /environment|inventory/i,
+    },
+    {
+      name: 'misbound frontend service target',
+      mutate: (f) => {
+        f.mutateArtifactJson('landing/server/wrangler.json', (config) => {
+          config.services[0].service = 'sevendays-dev-admin';
+        });
+        f.resync();
+      },
+      error: /binding|service|frontend/i,
+    },
+    {
+      name: 'misbound frontend API_URL',
+      mutate: (f) => {
+        f.mutateArtifactJson('admin/server/wrangler.json', (config) => {
+          config.vars.API_URL = 'https://example.invalid';
+        });
+        f.resync();
+      },
+      error: /api|url|origin|frontend/i,
+    },
+    {
+      name: 'old Production Worker name',
+      mutate: (f) => {
+        f.mutateArtifactJson('landing/server/wrangler.json', (config) => {
+          config.name = 'sevendays-v1-landing';
+        });
+        f.resync();
+      },
+      error: /worker|name/i,
+    },
+    {
+      name: 'old Production panel name in manifest',
+      mutate: (f) => {
+        f.manifest.workers.admin = 'sevendays-admin';
+      },
+      error: /worker|name|inventory/i,
+    },
+    {
+      name: 'mixed secret in built config',
+      mutate: (f) => {
+        f.mutateArtifactJson('landing/server/wrangler.json', (config) => {
+          config.vars.DATABASE_URL = 'postgres://user:pass@example.invalid/db';
+        });
+        f.resync();
+      },
+      error: /secret|var|forbidden/i,
+    },
+    {
+      name: 'mixed secret in manifest',
+      mutate: (f) => {
+        f.manifest.apiToken = 'synthetic-secret-token';
+      },
+      error: /secret|unknown|manifest/i,
+    },
+    {
+      name: 'PostHog config present',
+      mutate: (f) => {
+        f.mutateArtifactJson('landing/server/wrangler.json', (config) => {
+          config.vars.POSTHOG_LANDING_HOSTS = 'sevendays-landing.example.workers.dev';
+        });
+        f.resync();
+      },
+      error: /posthog/i,
+    },
+    {
+      name: 'unauthorized reviewer',
+      base: 'v1-staging',
+      mutate: (f) => {
+        f.trusted.approval.reviewer = 'someone-else';
+      },
+      error: /approval|reviewer|identity/i,
+    },
+    {
+      name: 'missing approval',
+      base: 'v1-staging',
+      mutate: (f) => {
+        f.trusted.approval = null;
+      },
+      error: /approval/i,
+    },
+    {
+      name: 'pending approval',
+      base: 'v1-staging',
+      mutate: (f) => {
+        f.trusted.approval.state = 'pending';
+      },
+      error: /approval/i,
+    },
+    {
+      name: 'expired approval',
+      base: 'v1-staging',
+      mutate: (f) => {
+        f.trusted.approval.expiresAt = '2026-12-27T11:59:59.000Z';
+      },
+      error: /expire|approval/i,
+    },
+    {
+      name: 'replayed approval from another run',
+      base: 'v1-staging',
+      mutate: (f) => {
+        f.trusted.approval.runId = '7777';
+      },
+      error: /approval|run|replay/i,
+    },
+    {
+      name: 'replayed approval for another digest',
+      base: 'v1-staging',
+      mutate: (f) => {
+        f.trusted.approval.artifactDigest = 'e'.repeat(64);
+      },
+      error: /approval|digest/i,
+    },
+    {
+      name: 'unready unprotected environment',
+      base: 'v1-staging',
+      mutate: (f) => {
+        f.trusted.environmentProtection.protected = false;
+      },
+      error: /environment|protect|ready/i,
+    },
+    {
+      name: 'unready wrong reviewer environment',
+      base: 'v1-staging',
+      mutate: (f) => {
+        f.trusted.environmentProtection.requiredReviewers = ['jeius', 'someone-else'];
+      },
+      error: /reviewer|environment/i,
+    },
+    {
+      name: 'unready self-review blocked',
+      base: 'v1-staging',
+      mutate: (f) => {
+        f.trusted.environmentProtection.allowSelfReview = false;
+      },
+      error: /self|review|environment/i,
+    },
+    {
+      name: 'wrong environment name',
+      base: 'v1-staging',
+      mutate: (f) => {
+        f.trusted.environmentProtection.name = 'v1';
+      },
+      error: /environment/i,
+    },
+    {
+      name: 'missing sentry project identity',
+      mutate: (f) => {
+        delete f.manifest.build.sentryProjectId;
+      },
+      error: /sentry/i,
+    },
+    {
+      name: 'swapped sentry org',
+      mutate: (f) => {
+        f.manifest.build.sentryOrg = 'other-studio';
+      },
+      error: /sentry/i,
+    },
+    {
+      name: 'swapped sentry DSN digest',
+      mutate: (f) => {
+        f.manifest.build.sentryDsnSha256 = 'd'.repeat(64);
+      },
+      error: /sentry/i,
+    },
+    {
+      name: 'built frontend omits sentry destination',
+      mutate: (f) => {
+        f.writeArtifactFile('landing/server/index.js', 'export default {};\n');
+        f.resync();
+      },
+      error: /sentry/i,
+    },
+    {
+      name: 'API config production rate-limit namespace',
+      mutate: (f) => {
+        f.mutateArtifactJson('api/wrangler.json', (config) => {
+          config.ratelimits[0].namespace_id = '1001';
+        });
+        f.resync();
+      },
+      error: /namespace|rate/i,
+    },
+    {
+      name: 'API config wrong bucket',
+      mutate: (f) => {
+        f.mutateArtifactJson('api/wrangler.json', (config) => {
+          config.r2_buckets[0].bucket_name = 'sevendays-media';
+        });
+        f.resync();
+      },
+      error: /bucket/i,
+    },
+    {
+      name: 'API config wrong account',
+      mutate: (f) => {
+        f.mutateArtifactJson('api/wrangler.json', (config) => {
+          config.account_id = OTHER_ACCOUNT;
+        });
+        f.resync();
+      },
+      error: /account/i,
+    },
+    {
+      name: 'API config missing media origin',
+      mutate: (f) => {
+        f.mutateArtifactJson('api/wrangler.json', (config) => {
+          delete config.vars.MEDIA_SITE_ORIGIN;
+        });
+        f.resync();
+      },
+      error: /origin|media|var/i,
+    },
+    {
+      name: 'API config leaks legacy mail var',
+      mutate: (f) => {
+        f.mutateArtifactJson('api/wrangler.json', (config) => {
+          config.vars.LANDING_ORIGIN = 'https://example.invalid';
+        });
+        f.resync();
+      },
+      error: /secret|var|forbidden/i,
+    },
+    {
+      name: 'custom build command in config',
+      mutate: (f) => {
+        f.mutateArtifactJson('api/wrangler.json', (config) => {
+          config.build = { command: 'echo synthetic-build-hook' };
+        });
+        f.resync();
+      },
+      error: /build/i,
+    },
+    {
+      name: 'unsanitized configPath in artifact config',
+      mutate: (f) => {
+        f.mutateArtifactJson('landing/server/wrangler.json', (config) => {
+          config.configPath = '/tmp/candidate/checkout/wrangler.json';
+        });
+        f.resync();
+      },
+      error: /config|sanitiz/i,
+    },
+    {
+      name: 'missing worker artifact config',
+      mutate: (f) => {
+        rmSync(join(f.artifactDir, 'admin/server/wrangler.json'));
+      },
+      error: /artifact|config|missing/i,
+    },
+    {
+      name: 'schedule event has no release target',
+      mutate: (f) => {
+        f.trusted.run.event = 'schedule';
+      },
+      error: /schedule|event/i,
+    },
+    {
+      name: 'manifest artifact digest mismatch',
+      mutate: (f) => {
+        f.manifest.artifactDigest = '0'.repeat(64);
+      },
+      error: /digest|artifact/i,
+    },
+  ];
+
+  for (const row of rows) {
+    const fixture = makeFixture(row.base ?? 'development');
+    try {
+      row.mutate(fixture);
+      await assertRefused(fixture, row.error, row.name);
+    } finally {
+      fixture.cleanup();
+    }
+  }
+});
+
+test('release.mjs --verify cannot deploy and refuses mutating flags', async () => {
+  await loadRelease();
+  const fixture = makeFixture('development');
+  try {
+    const work = mkdtempSync(join(tmpdir(), '445-release-cli-'));
+    try {
+      const manifestPath = join(work, 'manifest.json');
+      const inventoryPath = join(work, 'inventory.json');
+      const trustedPath = join(work, 'trusted.json');
+      writeFileSync(manifestPath, `${JSON.stringify(fixture.manifest, null, 2)}\n`);
+      writeFileSync(inventoryPath, `${JSON.stringify(fixture.inventory, null, 2)}\n`);
+      writeFileSync(trustedPath, `${JSON.stringify(fixture.trusted, null, 2)}\n`);
+      const fakeBin = join(work, 'bin');
+      mkdirSync(fakeBin);
+      const marker = join(work, 'wrangler-ran');
+      const fakeWrangler = join(fakeBin, 'wrangler');
+      writeFileSync(fakeWrangler, `#!/bin/sh\nprintf ran > ${JSON.stringify(marker)}\nexit 99\n`);
+      chmodSync(fakeWrangler, 0o755);
+      const env = {
+        ...process.env,
+        PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+      };
+      const releasePath = join(HERE, 'release.mjs');
+      const args = [
+        releasePath,
+        '--verify',
+        '--manifest',
+        manifestPath,
+        '--inventory',
+        inventoryPath,
+        '--trusted',
+        trustedPath,
+        '--artifact',
+        fixture.artifactDir,
+      ];
+      const ok = spawnSync(process.execPath, args, { cwd: work, env, encoding: 'utf8' });
+      assert.equal(ok.status, 0, ok.stderr);
+      assert.equal(ok.stderr.includes('synthetic-secret-token'), false);
+      assert.equal(ok.stdout.includes(DEV_SHA), true, 'verify shows the full candidate SHA');
+      assert.equal(
+        ok.stdout.includes(fixture.manifest.artifactDigest),
+        true,
+        'verify shows digest'
+      );
+      assert.equal(ok.stdout.includes('sevendays-dev-landing'), true, 'verify shows workers');
+      assert.equal(
+        ok.stdout.includes(DEV_DSN),
+        false,
+        'verify must not print ingestion configuration'
+      );
+      assert.equal(existsSync(marker), false, 'verifier must not execute wrangler');
+
+      const deploy = spawnSync(process.execPath, [...args, '--deploy'], {
+        cwd: work,
+        env,
+        encoding: 'utf8',
+      });
+      assert.notEqual(deploy.status, 0, '--verify must refuse --deploy');
+      assert.equal(existsSync(marker), false, 'mutating flags must not execute wrangler');
+
+      const refusedFixture = makeFixture('development');
+      try {
+        refusedFixture.manifest.workers.landing = 'sevendays-landing';
+        writeFileSync(manifestPath, JSON.stringify(refusedFixture.manifest));
+        const refused = spawnSync(process.execPath, args, { cwd: work, env, encoding: 'utf8' });
+        assert.notEqual(refused.status, 0);
+        assert.equal(existsSync(marker), false);
+      } finally {
+        refusedFixture.cleanup();
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('renderTargetConfigs renders both targets in isolation without PostHog or secrets', async () => {
+  const { renderTargetConfigs, buildFrontendEnv } = await loadRelease();
+  const repoRoot = '/synthetic/checkout';
+  const devConfigs = renderTargetConfigs({
+    environment: 'development',
+    inventory: clone(DEV_INVENTORY),
+    sourceSha: DEV_SHA,
+    repoRoot,
+  });
+  const expectedApiInput = apiConfig('development', DEV_INVENTORY, DEV_SHA);
+  delete expectedApiInput.no_bundle;
+  expectedApiInput.main = join(repoRoot, 'apps/api/src/worker.ts');
+  assert.deepEqual(devConfigs.api, expectedApiInput);
+  const expectedLandingInput = frontendConfig('landing', 'development', DEV_INVENTORY, DEV_SHA);
+  delete expectedLandingInput.no_bundle;
+  delete expectedLandingInput.assets;
+  delete expectedLandingInput.rules;
+  expectedLandingInput.main = '@tanstack/react-start/server-entry';
+  assert.deepEqual(devConfigs.landing, expectedLandingInput);
+  const expectedAdminInput = frontendConfig('admin', 'development', DEV_INVENTORY, DEV_SHA);
+  delete expectedAdminInput.no_bundle;
+  delete expectedAdminInput.assets;
+  delete expectedAdminInput.rules;
+  expectedAdminInput.main = '@tanstack/react-start/server-entry';
+  assert.deepEqual(devConfigs.admin, expectedAdminInput);
+
+  const stagingConfigs = renderTargetConfigs({
+    environment: 'v1-staging',
+    inventory: clone(STAGING_INVENTORY),
+    sourceSha: STAGING_SHA,
+    repoRoot,
+  });
+  assert.equal(stagingConfigs.api.ratelimits[0].namespace_id, '2002');
+  assert.equal(stagingConfigs.api.r2_buckets[0].bucket_name, 'sevendays-v1-staging-media');
+  assert.deepEqual(
+    stagingConfigs.api.vars,
+    expectedApiVars('v1-staging', STAGING_INVENTORY, STAGING_SHA)
+  );
+  assert.equal(stagingConfigs.landing.name, 'sevendays-v1-staging-landing');
+  assert.equal(stagingConfigs.admin.vars.CF_ANALYTICS_SCRIPT_API, 'sevendays-v1-staging-api');
+  assert.equal(stagingConfigs.admin.vars.BETTER_AUTH_URL, STAGING_INVENTORY.origins.admin);
+
+  for (const configs of [devConfigs, stagingConfigs]) {
+    const serialized = JSON.stringify(configs);
+    assert.equal(/posthog/i.test(serialized), false);
+    assert.equal(
+      /DATABASE_URL|RESEND_API_KEY|LANDING_ORIGIN|SENTRY_DSN|API_TOKEN|SECRET/i.test(serialized),
+      false
+    );
+    for (const config of Object.values(configs)) {
+      assert.equal('build' in config, false);
+    }
+  }
+
+  const devEnv = buildFrontendEnv({
+    environment: 'development',
+    inventory: clone(DEV_INVENTORY),
+    sourceSha: DEV_SHA,
+  });
+  assert.deepEqual(Object.keys(devEnv.landing).sort(), [
+    'VITE_SENTRY_DSN',
+    'VITE_SENTRY_ENVIRONMENT',
+    'VITE_SENTRY_PROJECT',
+    'VITE_SENTRY_RELEASE',
+  ]);
+  assert.deepEqual(Object.keys(devEnv.admin).sort(), [
+    'VITE_SENTRY_DSN',
+    'VITE_SENTRY_ENVIRONMENT',
+    'VITE_SENTRY_ORG',
+    'VITE_SENTRY_PROJECT',
+    'VITE_SENTRY_RELEASE',
+  ]);
+  assert.deepEqual(devEnv.landing, {
+    VITE_SENTRY_DSN: DEV_DSN,
+    VITE_SENTRY_ENVIRONMENT: 'development',
+    VITE_SENTRY_PROJECT: 'sevendays-dev',
+    VITE_SENTRY_RELEASE: DEV_SHA,
+  });
+  assert.deepEqual(devEnv.admin, {
+    VITE_SENTRY_DSN: DEV_DSN,
+    VITE_SENTRY_ENVIRONMENT: 'development',
+    VITE_SENTRY_ORG: 'example-studio',
+    VITE_SENTRY_PROJECT: 'sevendays-dev',
+    VITE_SENTRY_RELEASE: DEV_SHA,
+  });
+  for (const env of [devEnv.landing, devEnv.admin]) {
+    assert.equal(
+      Object.keys(env).some((key) => /posthog/i.test(key)),
+      false
+    );
+  }
+
+  const stagingEnv = buildFrontendEnv({
+    environment: 'v1-staging',
+    inventory: clone(STAGING_INVENTORY),
+    sourceSha: STAGING_SHA,
+  });
+  assert.equal(stagingEnv.landing.VITE_SENTRY_DSN, STAGING_DSN);
+  assert.equal(stagingEnv.landing.VITE_SENTRY_ENVIRONMENT, 'v1-staging');
+  assert.equal(stagingEnv.landing.VITE_SENTRY_PROJECT, 'sevendays-v1-staging');
+  assert.equal(stagingEnv.landing.VITE_SENTRY_RELEASE, STAGING_SHA);
+  assert.equal(stagingEnv.admin.VITE_SENTRY_ORG, 'example-studio');
+  assert.equal(JSON.stringify(stagingEnv).includes('posthog'), false);
+});
+
+test('inventory extensions require a canonical Sentry DSN, org and numeric project identity', async () => {
+  const { renderTargetConfigs, buildFrontendEnv } = await loadRelease();
+  const rows = [
+    ['missing sentryOrg', (inv) => delete inv.sentryOrg],
+    [
+      'malformed sentryOrg',
+      (inv) => {
+        inv.sentryOrg = 'Example_Studio';
+      },
+    ],
+    ['missing sentryProjectId', (inv) => delete inv.sentryProjectId],
+    [
+      'numeric sentryProjectId instead of string',
+      (inv) => {
+        inv.sentryProjectId = 456;
+      },
+    ],
+    ['missing sentryDsn', (inv) => delete inv.sentryDsn],
+    [
+      'DSN numeric id mismatch',
+      (inv) => {
+        inv.sentryDsn = 'https://synthetic@o123.ingest.sentry.io/999';
+        inv.sentryProjectId = '456';
+      },
+    ],
+    [
+      'DSN foreign host',
+      (inv) => {
+        inv.sentryDsn = 'https://synthetic@o123.ingest.sentry.io.example/456';
+        inv.sentryProjectId = '456';
+      },
+    ],
+    [
+      'DSN http',
+      (inv) => {
+        inv.sentryDsn = 'http://synthetic@o123.ingest.sentry.io/456';
+        inv.sentryProjectId = '456';
+      },
+    ],
+    [
+      'DSN query',
+      (inv) => {
+        inv.sentryDsn = 'https://synthetic@o123.ingest.sentry.io/456?x=1';
+        inv.sentryProjectId = '456';
+      },
+    ],
+    [
+      'DSN extra path',
+      (inv) => {
+        inv.sentryDsn = 'https://synthetic@o123.ingest.sentry.io/456/x';
+        inv.sentryProjectId = '456';
+      },
+    ],
+  ];
+  for (const [name, mutate] of rows) {
+    const inventory = clone(DEV_INVENTORY);
+    mutate(inventory);
+    assert.throws(
+      () =>
+        renderTargetConfigs({
+          environment: 'development',
+          inventory,
+          sourceSha: DEV_SHA,
+          repoRoot: '/synthetic',
+        }),
+      /sentry/i,
+      name
+    );
+    assert.throws(
+      () => buildFrontendEnv({ environment: 'development', inventory, sourceSha: DEV_SHA }),
+      /sentry/i,
+      name
+    );
+  }
+});
+
+test('sealRelease sanitizes configs, binds digest and passes verifyRelease', async () => {
+  const { sealRelease, verifyRelease } = await loadRelease();
+  const fixture = makeFixture('development', {
+    prepareArtifact: ({ artifactDir, inventory, sourceSha, environment }) => {
+      mkdirSync(join(artifactDir, 'api'), { recursive: true });
+      mkdirSync(join(artifactDir, 'landing', 'server'), { recursive: true });
+      mkdirSync(join(artifactDir, 'landing', 'client', 'assets'), { recursive: true });
+      mkdirSync(join(artifactDir, 'admin', 'server'), { recursive: true });
+      mkdirSync(join(artifactDir, 'admin', 'client', 'assets'), { recursive: true });
+      const rawApi = {
+        ...apiConfig(environment, inventory, sourceSha),
+        main: '/synthetic/checkout/apps/api/src/worker.ts',
+        no_bundle: false,
+      };
+      writeFileSync(join(artifactDir, 'api', 'wrangler.json'), JSON.stringify(rawApi));
+      writeFileSync(join(artifactDir, 'api', 'index.js'), 'export default {};\n');
+      for (const role of ['landing', 'admin']) {
+        const raw = {
+          ...frontendConfig(role, environment, inventory, sourceSha),
+          configPath: '/synthetic/checkout/wrangler.json',
+          userConfigPath: '/synthetic/checkout/wrangler.json',
+        };
+        writeFileSync(join(artifactDir, role, 'server', 'wrangler.json'), JSON.stringify(raw));
+        writeFileSync(
+          join(artifactDir, role, 'server', 'index.js'),
+          bundleTokens(role, environment, inventory, sourceSha)
+        );
+        writeFileSync(join(artifactDir, role, 'client', 'assets', 'app.js'), '/* asset */\n');
+      }
+    },
+  });
+  try {
+    const meta = {
+      environment: 'development',
+      sourceSha: DEV_SHA,
+      workflowSha: DEV_SHA,
+      workflowRef: 'refs/heads/main',
+      runId: '9001',
+      runAttempt: 1,
+      event: 'push',
+      evidence: {
+        checks: {
+          status: 'success',
+          sha: DEV_SHA,
+          runId: '9001',
+          runAttempt: 1,
+        },
+      },
+    };
+    const manifest = sealRelease({
+      artifactDir: fixture.artifactDir,
+      inventory: clone(DEV_INVENTORY),
+      meta,
+      apiMain: 'index.js',
+    });
+    const api = JSON.parse(readFileSync(join(fixture.artifactDir, 'api', 'wrangler.json'), 'utf8'));
+    assert.equal(api.main, 'index.js');
+    assert.equal(api.no_bundle, true);
+    for (const role of ['landing', 'admin']) {
+      const config = JSON.parse(
+        readFileSync(join(fixture.artifactDir, role, 'server', 'wrangler.json'), 'utf8')
+      );
+      assert.equal('configPath' in config, false);
+      assert.equal('userConfigPath' in config, false);
+    }
+    const independentFiles = listArtifactFiles(fixture.artifactDir);
+    const independentDigest = artifactDigest(independentFiles);
+    assert.equal(manifest.artifactDigest, independentDigest);
+    assert.deepEqual(manifest.artifactFiles, independentFiles);
+    assert.equal(manifest.evidence.checks.artifactDigest, independentDigest);
+    assert.deepEqual(manifest.origins, DEV_INVENTORY.origins);
+    assert.deepEqual(manifest.sentry, {
+      org: 'example-studio',
+      project: 'sevendays-dev',
+      projectId: '12345678901234567',
+    });
+
+    const result = verifyRelease({
+      manifest,
+      inventory: clone(DEV_INVENTORY),
+      artifactDir: fixture.artifactDir,
+      trusted: {
+        ...fixture.trusted,
+        checks: { ...fixture.trusted.checks, artifactDigest: independentDigest },
+      },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.artifactDigest, independentDigest);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('sealRelease refuses custom build hooks, secrets and missing Sentry tokens', async () => {
+  const { sealRelease } = await loadRelease();
+  const rows = [
+    {
+      name: 'build hook',
+      prepare: ({ artifactDir, inventory, sourceSha, environment }) => {
+        const config = apiConfig(environment, inventory, sourceSha);
+        config.build = { command: 'echo synthetic-build-hook' };
+        writeFileSync(join(artifactDir, 'api', 'wrangler.json'), JSON.stringify(config));
+      },
+      error: /build/i,
+    },
+    {
+      name: 'secret var',
+      prepare: ({ artifactDir, inventory, sourceSha, environment }) => {
+        const config = frontendConfig('landing', environment, inventory, sourceSha);
+        config.vars.RESEND_API_KEY = 'synthetic-secret-token';
+        writeFileSync(
+          join(artifactDir, 'landing', 'server', 'wrangler.json'),
+          JSON.stringify(config)
+        );
+      },
+      error: /secret|var|forbidden/i,
+    },
+    {
+      name: 'missing admin Sentry org token',
+      prepare: ({ artifactDir, inventory, sourceSha, environment }) => {
+        writeFileSync(
+          join(artifactDir, 'admin', 'server', 'index.js'),
+          JSON.stringify([inventory.sentryDsn])
+        );
+      },
+      error: /sentry/i,
+    },
+  ];
+  for (const row of rows) {
+    const fixture = makeFixture('development', {
+      prepareArtifact: (args) => {
+        writeArtifact(args.artifactDir, args);
+        row.prepare(args);
+      },
+    });
+    try {
+      assert.throws(
+        () =>
+          sealRelease({
+            artifactDir: fixture.artifactDir,
+            inventory: clone(DEV_INVENTORY),
+            meta: {
+              environment: 'development',
+              sourceSha: DEV_SHA,
+              workflowSha: DEV_SHA,
+              workflowRef: 'refs/heads/main',
+              runId: '9001',
+              runAttempt: 1,
+              event: 'push',
+              evidence: {
+                checks: { status: 'success', sha: DEV_SHA, runId: '9001', runAttempt: 1 },
+              },
+            },
+            apiMain: 'index.js',
+          }),
+        row.error,
+        row.name
+      );
+    } finally {
+      fixture.cleanup();
+    }
+  }
+});
+
+test('validateE2eTargets requires exact HTTPS inventory origins and both private editions only', async () => {
+  const { validateE2eTargets } = await loadRelease();
+  assert.equal(
+    validateE2eTargets({
+      environment: 'development',
+      inventory: clone(DEV_INVENTORY),
+      baseUrl: DEV_INVENTORY.origins.landing,
+      apiUrl: DEV_INVENTORY.origins.api,
+      adminUrl: DEV_INVENTORY.origins.admin,
+    }).ok,
+    true
+  );
+  assert.equal(
+    validateE2eTargets({
+      environment: 'v1-staging',
+      inventory: clone(STAGING_INVENTORY),
+      baseUrl: STAGING_INVENTORY.origins.landing,
+      apiUrl: STAGING_INVENTORY.origins.api,
+      adminUrl: STAGING_INVENTORY.origins.admin,
+    }).ok,
+    true
+  );
+  const rows = [
+    [
+      'http landing',
+      { baseUrl: 'http://sevendays-dev-landing.sevendays-nonprod.workers.dev' },
+      /https/i,
+    ],
+    ['path in landing', { baseUrl: `${DEV_INVENTORY.origins.landing}/x` }, /origin|url/i],
+    ['swapped environment', { environment: 'v1-staging' }, /environment|origin/i],
+    ['teaser environment', { environment: 'teaser' }, /environment/i],
+    [
+      'old production host',
+      { baseUrl: 'https://sevendays-v1-landing.sevendays-nonprod.workers.dev' },
+      /origin|url/i,
+    ],
+    ['missing admin url', { adminUrl: '' }, /admin|url/i],
+    [
+      'lookalike api URL',
+      { apiUrl: 'https://sevendays-dev-api.sevendays-nonprod.workers.dev.attacker.example' },
+      /origin|url/i,
+    ],
+  ];
+  for (const [name, overrides, pattern] of rows) {
+    assert.throws(
+      () =>
+        validateE2eTargets({
+          environment: 'development',
+          inventory: clone(DEV_INVENTORY),
+          baseUrl: DEV_INVENTORY.origins.landing,
+          apiUrl: DEV_INVENTORY.origins.api,
+          adminUrl: DEV_INVENTORY.origins.admin,
+          ...overrides,
+        }),
+      pattern,
+      name
+    );
+  }
+});
+
+function loadYaml() {
+  const pnpmDir = join(ROOT, 'node_modules', '.pnpm');
+  const entry = readdirSync(pnpmDir).find((name) => name.startsWith('js-yaml@'));
+  if (!entry) throw new Error('js-yaml not installed in node_modules/.pnpm');
+  const require = createRequire(import.meta.url);
+  return require(join(pnpmDir, entry, 'node_modules', 'js-yaml', 'index.js'));
+}
+
+function readWorkflow(name) {
+  const yaml = loadYaml();
+  const text = readFileSync(join(ROOT, '.github', 'workflows', name), 'utf8');
+  return { text, doc: yaml.load(text) };
+}
+
+function jobRuns(doc, jobId) {
+  const job = doc.jobs[jobId];
+  return (job.steps ?? []).map((step) => step.run ?? '').join('\n');
+}
+
+test('ci.yml keeps checks for both branches and only a gated Development release path', () => {
+  const { doc, text } = readWorkflow('ci.yml');
+  assert.deepEqual(doc.on.push.branches, ['main', 'v1']);
+  assert.deepEqual(doc.on.pull_request.branches, ['main', 'v1']);
+  assert.equal(typeof doc.on.schedule, 'undefined');
+  assert.equal(typeof doc.on.workflow_dispatch, 'undefined');
+
+  assert.deepEqual(Object.keys(doc.jobs).sort(), ['build', 'check', 'deploy-development']);
+  assert.match(jobRuns(doc, 'check'), /pnpm check/);
+  assert.match(jobRuns(doc, 'check'), /pnpm build/);
+
+  const allText = JSON.stringify(doc);
+  assert.equal(/deploy-teaser|deploy-v1|Deploy teaser|Deploy v1 \(private\)/i.test(allText), false);
+  assert.equal(/environment:\s*['"]?teaser\b/i.test(text), false);
+  assert.equal(/environment:\s*['"]?v1\b/i.test(text), false);
+  assert.equal(/--name\s+sevendays-(api|landing|admin|v1-)/.test(text), false);
+  assert.equal(/wrangler secret put/.test(text), false);
+  assert.equal(/r2 bucket create|workers.*create/i.test(text), false);
+
+  const build = doc.jobs.build;
+  assert.equal(build.environment, undefined, 'unprivileged Development build has no environment');
+  assert.equal(/secrets\./.test(JSON.stringify(build)), false, 'build job gets no secrets');
+  const buildIf = String(build.if ?? '');
+  assert.match(buildIf, /github\.event_name == 'push'/);
+  assert.match(buildIf, /github\.ref == 'refs\/heads\/main'/);
+  assert.match(buildIf, /vars\.DEVELOPMENT_COMMISSIONED == 'true'/);
+  const buildRuns = jobRuns(doc, 'build');
+  assert.match(buildRuns, /pnpm install --frozen-lockfile/);
+  assert.match(buildRuns, /pnpm build:packages/);
+  assert.match(buildRuns, /pnpm --filter @sevendays\/api build/);
+  assert.match(buildRuns, /release\.mjs render/);
+  assert.match(buildRuns, /CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH/);
+  assert.match(buildRuns, /VITE_POSTHOG_KEY/);
+  assert.match(buildRuns, /wrangler deploy --dry-run --no-bundle --no-x-provision --config/);
+  assert.match(buildRuns, /release\.mjs seal/);
+  assert.match(buildRuns, /GITHUB_STEP_SUMMARY/);
+  assert.match(JSON.stringify(doc.jobs.build), /actions\/upload-artifact@v4/);
+  assert.match(JSON.stringify(doc.jobs.build.outputs ?? {}), /steps\.seal\.outputs\.digest/);
+  assert.equal(/wrangler deploy(?! --dry-run)/.test(buildRuns), false, 'build never deploys');
+
+  const deploy = doc.jobs['deploy-development'];
+  assert.match(String(deploy.if ?? ''), /github\.event_name == 'push'/);
+  assert.match(String(deploy.if ?? ''), /github\.ref == 'refs\/heads\/main'/);
+  assert.match(String(deploy.if ?? ''), /vars\.DEVELOPMENT_COMMISSIONED == 'true'/);
+  assert.equal(
+    typeof deploy.environment === 'string' ? deploy.environment : deploy.environment?.name,
+    'development'
+  );
+  assert.match(String(deploy.concurrency?.group ?? ''), /development/);
+  assert.equal(deploy.concurrency?.['cancel-in-progress'], false);
+  const needs = Array.isArray(deploy.needs) ? deploy.needs : [deploy.needs];
+  assert.equal(needs.includes('build'), true);
+  assert.equal(needs.includes('check'), true);
+  const deployText = JSON.stringify(deploy);
+  assert.equal(
+    /pnpm (check|test|build)/.test(deployText),
+    false,
+    'privileged job does not rebuild'
+  );
+  assert.equal(/v1_sha|inputs\.v1_sha/.test(deployText), false);
+  const deployRuns = jobRuns(doc, 'deploy-development');
+  assert.match(JSON.stringify(deploy), /needs\.build\.outputs\.artifact-digest/);
+  assert.match(deployRuns, /release\.mjs (--verify|digest)/);
+  assert.match(deployRuns, /--verify/);
+  assert.match(deployRuns, /--no-bundle/);
+  assert.match(deployRuns, /--no-x-provision/);
+  assert.match(deployRuns, /--config/);
+  assert.match(deployRuns, /--artifact/);
+  assert.equal(/--var\b/.test(deployRuns), false);
+  assert.equal(/wrangler secret put/.test(deployRuns), false);
+  assert.equal(/--name\b/.test(deployRuns), false);
+  assert.equal(
+    /pnpm install/.test(deployRuns),
+    false,
+    'no candidate package scripts in privileged job'
+  );
+  assert.equal(/secrets\.CLOUDFLARE_API_TOKEN/.test(JSON.stringify(deploy.env ?? {})), false);
+  const deploySteps = deploy.steps.filter((step) => /wrangler deploy/.test(step.run ?? ''));
+  assert.equal(deploySteps.length > 0, true);
+  for (const step of deploySteps) {
+    assert.equal(/--no-bundle/.test(step.run), true);
+    assert.equal(/--no-x-provision/.test(step.run), true);
+    assert.equal(/--config/.test(step.run), true);
+    assert.match(JSON.stringify(step.env ?? {}), /secrets\.CLOUDFLARE_API_TOKEN/);
+  }
+  assert.equal(
+    (JSON.stringify(deploy).match(/secrets\.CLOUDFLARE_API_TOKEN/g) ?? []).length,
+    deploySteps.length,
+    'only deploy steps receive the Cloudflare token'
+  );
+});
+
+test('v1-staging.yml is a main-only trusted dispatch with detached provenance, audit, sealed upload and approval job', () => {
+  const { doc, text } = readWorkflow('v1-staging.yml');
+  assert.deepEqual(Object.keys(doc.on), ['workflow_dispatch']);
+  const input = doc.on.workflow_dispatch.inputs.v1_sha;
+  assert.equal(input.required, true);
+  assert.equal(input.type, 'string');
+  assert.equal(/^40-hex|40-character|full 40/i.test(`${input.description} ${text}`), true);
+  assert.equal(doc.permissions.contents, 'read');
+
+  assert.deepEqual(Object.keys(doc.jobs).sort(), ['build', 'deploy']);
+  for (const [id, job] of Object.entries(doc.jobs)) {
+    assert.match(String(job.if ?? ''), /github\.ref == 'refs\/heads\/main'/, `${id} main-only`);
+    assert.equal(/inputs\.v1_sha/.test(String(job.if ?? '')), false);
+  }
+  assert.equal(doc.jobs.build.environment, undefined, 'build happens before approval');
+  assert.equal(/secrets\./.test(JSON.stringify(doc.jobs.build)), false, 'build has no secrets');
+
+  const build = doc.jobs.build;
+  const buildText = JSON.stringify(build);
+  assert.match(buildText, /actions\/checkout@v4/);
+  assert.match(buildText, /fetch-depth"\s*:\s*0/);
+  assert.match(buildText, /persist-credentials"\s*:\s*false/);
+  const buildRuns = jobRuns(doc, 'build');
+  assert.match(buildRuns, /\^\[0-9a-f\]\{40\}\$/);
+  assert.match(buildRuns, /git[^\n]*worktree add --detach/);
+  assert.match(buildRuns, /rev-parse HEAD/);
+  assert.match(buildRuns, /merge-base --is-ancestor/);
+  assert.match(buildRuns, /origin\/v1/);
+  assert.match(buildRuns, /pnpm install --frozen-lockfile/);
+  assert.match(buildRuns, /pnpm build:packages/);
+  assert.match(buildRuns, /pnpm --filter @sevendays\/api build/);
+  assert.match(buildRuns, /pnpm check/);
+  assert.match(buildRuns, /pnpm build/);
+  assert.match(buildRuns, /audit-v1-absence\.mjs "\$V1_SHA" --repo "\$V1_CHECKOUT"/);
+  assert.match(buildRuns, /release\.mjs render/);
+  assert.match(buildRuns, /CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH/);
+  assert.match(buildRuns, /VITE_POSTHOG_KEY/);
+  assert.match(buildRuns, /wrangler deploy --dry-run --no-bundle --no-x-provision --config/);
+  assert.match(buildRuns, /release\.mjs seal/);
+  assert.match(buildRuns, /GITHUB_STEP_SUMMARY/);
+  assert.match(buildRuns, /digest|artifactDigest/i);
+  assert.match(JSON.stringify(doc.jobs.build), /actions\/upload-artifact@v4/);
+  assert.match(JSON.stringify(doc.jobs.build.outputs ?? {}), /steps\.seal\.outputs\.digest/);
+  assert.equal(
+    /wrangler deploy(?! --dry-run)/.test(buildRuns),
+    false,
+    'candidate job never deploys'
+  );
+  assert.equal(/secrets\./.test(buildRuns), false);
+
+  const deploy = doc.jobs.deploy;
+  assert.match(String(deploy.if ?? ''), /vars\.V1_STAGING_COMMISSIONED == 'true'/);
+  assert.equal(
+    typeof deploy.environment === 'string' ? deploy.environment : deploy.environment?.name,
+    'v1-staging'
+  );
+  assert.match(String(deploy.concurrency?.group ?? ''), /v1-staging/);
+  assert.equal(deploy.concurrency?.['cancel-in-progress'], false);
+  const needs = Array.isArray(deploy.needs) ? deploy.needs : [deploy.needs];
+  assert.equal(needs.includes('build'), true);
+  const deployText = JSON.stringify(deploy);
+  assert.equal(
+    /inputs\.v1_sha/.test(JSON.stringify(deploy.steps?.map((s) => s.with ?? {}))),
+    false,
+    'no candidate checkout'
+  );
+  assert.equal(/ref:\s*\$\{\{\s*inputs\.v1_sha/.test(deployText), false);
+  assert.equal(
+    /pnpm (check|test|build)/.test(deployText),
+    false,
+    'privileged job does not run candidate builds'
+  );
+  const deployRuns = jobRuns(doc, 'deploy');
+  assert.match(JSON.stringify(deploy), /needs\.build\.outputs\.artifact-digest/);
+  assert.match(deployRuns, /release\.mjs --verify/);
+  assert.match(deployRuns, /release\.mjs digest/);
+  assert.match(deployRuns, /actions\/runs\/\$RUN_ID\/approvals|actions\/runs\/.*\/approvals/);
+  assert.match(deployRuns, /environments\/v1-staging/);
+  assert.match(deployRuns, /github\.run_id|RUN_ID/);
+  assert.match(deployRuns, /github\.run_attempt|RUN_ATTEMPT/);
+  assert.match(deployRuns, /v1_sha|V1_SHA/);
+  assert.match(deployRuns, /--verify/);
+  assert.match(deployRuns, /--manifest/);
+  assert.match(deployRuns, /--inventory/);
+  assert.match(deployRuns, /--trusted/);
+  assert.match(deployRuns, /--artifact/);
+  assert.match(deployRuns, /wrangler deploy --no-bundle --no-x-provision --config/);
+  assert.equal(/--var\b/.test(deployRuns), false);
+  assert.equal(/wrangler secret put/.test(deployRuns), false);
+  assert.equal(/--name\b/.test(deployRuns), false);
+  assert.equal(/pnpm install/.test(deployRuns), false);
+  const deploySteps = deploy.steps.filter((step) => /wrangler deploy/.test(step.run ?? ''));
+  assert.equal(deploySteps.length, 3, 'api, landing and admin deploys');
+  for (const step of deploySteps) {
+    assert.match(step.run, /--no-bundle/);
+    assert.match(step.run, /--no-x-provision/);
+    assert.match(step.run, /--config/);
+    assert.match(JSON.stringify(step.env ?? {}), /secrets\.CLOUDFLARE_API_TOKEN/);
+  }
+  assert.equal(
+    (JSON.stringify(deploy).match(/secrets\.CLOUDFLARE_API_TOKEN/g) ?? []).length,
+    deploySteps.length,
+    'only deploy steps receive scoped credentials'
+  );
+  assert.equal(/teaser|Deploy v1 \(private\)/.test(text), false);
+});
+
+test('e2e.yml exposes only Development/V1 Staging, protects targets, uses exact-host service tokens and no deploy capability', () => {
+  const { doc } = readWorkflow('e2e.yml');
+  const dispatch = doc.on.workflow_dispatch.inputs.environment;
+  assert.equal(dispatch.type, 'choice');
+  assert.deepEqual(dispatch.options, ['development', 'v1-staging']);
+  assert.equal(dispatch.default, 'development');
+  assert.equal(typeof doc.on.schedule, 'object');
+  assert.equal(/teaser|options:\s*\[[^\]]*v1\s*\]/.test(JSON.stringify(doc.on)), false);
+
+  const smoke = doc.jobs.smoke;
+  assert.match(String(smoke.if ?? ''), /vars\.DEVELOPMENT_COMMISSIONED == 'true'/);
+  const envExpr =
+    typeof smoke.environment === 'string' ? smoke.environment : smoke.environment?.name;
+  assert.match(envExpr, /inputs\.environment \|\| 'development'/);
+  const env = smoke.env;
+  assert.match(JSON.stringify(env.E2E_ENVIRONMENT ?? ''), /inputs\.environment \|\| 'development'/);
+  assert.equal(env.E2E_BASE_URL, '${{ vars.E2E_BASE_URL }}');
+  assert.equal(env.E2E_API_URL, '${{ vars.E2E_API_URL }}');
+  assert.equal(env.E2E_ADMIN_URL, '${{ vars.E2E_ADMIN_URL }}');
+  assert.equal(env.E2E_ACCESS_CLIENT_ID, '${{ secrets.E2E_ACCESS_CLIENT_ID }}');
+  assert.equal(env.E2E_ACCESS_CLIENT_SECRET, '${{ secrets.E2E_ACCESS_CLIENT_SECRET }}');
+  assert.equal(env.E2E_SMOKE_STAFF_EMAIL, '${{ secrets.E2E_SMOKE_STAFF_EMAIL }}');
+  assert.equal(env.E2E_SMOKE_STAFF_PASSWORD, '${{ secrets.E2E_SMOKE_STAFF_PASSWORD }}');
+  const runs = jobRuns(doc, 'smoke');
+  assert.match(runs, /release\.mjs verify-e2e/);
+  assert.match(runs, /--base-url/);
+  assert.match(runs, /--api-url/);
+  assert.match(runs, /--admin-url/);
+  assert.match(runs, /pnpm test:e2e/);
+  assert.equal(
+    /wrangler deploy|wrangler secret|r2 bucket create|workers.*create/i.test(runs),
+    false
+  );
+  assert.equal(/CLOUDFLARE_API_TOKEN/.test(JSON.stringify(doc)), false);
+  assert.equal(/actions\/upload-artifact/.test(JSON.stringify(smoke.steps)), true);
+  const uploads = smoke.steps.filter((step) =>
+    String(step.uses ?? '').startsWith('actions/upload-artifact')
+  );
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0].with.path, 'playwright-report/status.json');
+  assert.equal(/test-results|playwright-report\/\s*$/m.test(String(uploads[0].with.path)), false);
+  assert.equal(/trace|screenshot|video/i.test(JSON.stringify(uploads[0].with)), false);
+  assert.equal(/raw|failure/i.test(String(uploads[0].name ?? '')), false);
+});
+
+test('playwright config requires explicit HTTPS origins and disables raw failure artifacts', () => {
+  const configPath = join(ROOT, 'playwright.config.ts');
+  const runConfig = (env) =>
+    spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const m = await import(${JSON.stringify(configPath)}); console.log(JSON.stringify({use:m.default.use,reporter:m.default.reporter}));`,
+      ],
+      {
+        cwd: ROOT,
+        env: { PATH: process.env.PATH ?? '', ...env },
+        encoding: 'utf8',
+      }
+    );
+  const missing = runConfig({});
+  assert.notEqual(missing.status, 0);
+  assert.match(`${missing.stdout}${missing.stderr}`, /E2E_BASE_URL/);
+
+  const http = runConfig({
+    E2E_BASE_URL: 'http://sevendays-dev-landing.sevendays-nonprod.workers.dev',
+  });
+  assert.notEqual(http.status, 0);
+  assert.match(`${http.stdout}${http.stderr}`, /HTTPS|https/);
+
+  const withPath = runConfig({
+    E2E_BASE_URL: 'https://sevendays-dev-landing.sevendays-nonprod.workers.dev/path',
+  });
+  assert.notEqual(withPath.status, 0);
+
+  const ok = runConfig({
+    E2E_BASE_URL: 'https://sevendays-dev-landing.sevendays-nonprod.workers.dev',
+  });
+  assert.equal(ok.status, 0, ok.stderr);
+  const parsed = JSON.parse(ok.stdout.trim().split('\n').at(-1));
+  assert.equal(parsed.use.trace, 'off');
+  assert.equal(parsed.use.screenshot, 'off');
+  assert.equal(parsed.use.video, 'off');
+  assert.equal(/test-results/.test(JSON.stringify(parsed)), false);
+  assert.equal(JSON.stringify(parsed.reporter).includes('status.json'), true);
+  assert.equal(JSON.stringify(parsed.reporter).includes('html'), false);
+});
+
+test('e2e smoke helpers enforce explicit HTTPS origins, edition split and exact-host Access headers', async () => {
+  const envModule = await import('../../e2e/smoke/env.ts');
+  const accessModule = await import('../../e2e/smoke/access.ts');
+  const editionModule = await import('../../e2e/smoke/edition.ts');
+
+  assert.deepEqual(editionModule.bookingExpectation('development'), {
+    edition: 'development',
+    expectedStatus: 200,
+    expectsBookingForm: true,
+    expectsBookingControlsAbsent: false,
+  });
+  assert.deepEqual(editionModule.bookingExpectation('v1-staging'), {
+    edition: 'v1-staging',
+    expectedStatus: 404,
+    expectsBookingForm: false,
+    expectsBookingControlsAbsent: true,
+  });
+  assert.throws(() => editionModule.bookingExpectation('teaser'), /development|v1-staging/);
+
+  assert.equal(
+    envModule.isExactHttpsOrigin('https://sevendays-dev-landing.sevendays-nonprod.workers.dev'),
+    true
+  );
+  assert.equal(
+    envModule.isExactHttpsOrigin('http://sevendays-dev-landing.sevendays-nonprod.workers.dev'),
+    false
+  );
+  assert.equal(
+    envModule.isExactHttpsOrigin(
+      'https://sevendays-dev-landing.sevendays-nonprod.workers.dev/path'
+    ),
+    false
+  );
+  assert.equal(
+    envModule.isExactHttpsOrigin(
+      'https://user:pass@sevendays-dev-landing.sevendays-nonprod.workers.dev'
+    ),
+    false
+  );
+  assert.equal(envModule.isExactHttpsOrigin(''), false);
+
+  const allowedOrigins = [
+    DEV_INVENTORY.origins.landing,
+    DEV_INVENTORY.origins.api,
+    DEV_INVENTORY.origins.admin,
+  ];
+  const config = {
+    environment: 'development',
+    allowedOrigins,
+    accessClientId: 'synthetic-client-id',
+    accessClientSecret: 'synthetic-client-secret',
+  };
+  assert.deepEqual(
+    accessModule.accessHeadersForRequest(
+      { url: `${DEV_INVENTORY.origins.landing}/`, method: 'GET', headers: {} },
+      config
+    ),
+    {
+      'CF-Access-Client-Id': 'synthetic-client-id',
+      'CF-Access-Client-Secret': 'synthetic-client-secret',
+    }
+  );
+  assert.equal(
+    accessModule.accessHeadersForRequest(
+      { url: 'https://example.invalid/', method: 'GET', headers: {} },
+      config
+    ),
+    null
+  );
+  assert.equal(
+    accessModule.accessHeadersForRequest(
+      {
+        url: 'https://sevendays-dev-landing.sevendays-nonprod.workers.dev.attacker.example/',
+        method: 'GET',
+        headers: {},
+      },
+      config
+    ),
+    null
+  );
+  assert.equal(
+    accessModule.accessHeadersForRequest(
+      { url: 'https://bucket.r2.cloudflarestorage.com/object', method: 'PUT', headers: {} },
+      config
+    ),
+    null
+  );
+  assert.equal(
+    accessModule.accessHeadersForRequest(
+      {
+        url: `${DEV_INVENTORY.origins.landing}/`,
+        method: 'GET',
+        headers: {},
+        redirectedFromUrl: 'https://example.invalid/',
+      },
+      config
+    ),
+    null,
+    'foreign redirects do not receive service credentials'
+  );
+  assert.equal(
+    accessModule.accessHeadersForRequest(
+      {
+        url: `${DEV_INVENTORY.origins.landing}/`,
+        method: 'GET',
+        headers: {},
+        redirectedFromUrl: `${DEV_INVENTORY.origins.landing}/login`,
+      },
+      config
+    )?.['CF-Access-Client-Id'],
+    'synthetic-client-id',
+    'same-origin same-allowed-host redirects stay protected'
+  );
+  assert.equal(
+    accessModule.accessHeadersForRequest(
+      {
+        url: `${DEV_INVENTORY.origins.landing}/`,
+        method: 'GET',
+        headers: { 'CF-Access-Client-Id': 'leak' },
+      },
+      { ...config, accessClientId: '', accessClientSecret: '' }
+    ),
+    null
+  );
+  assert.equal(typeof accessModule.createCredentialFreeContext, 'function');
+});
+
+test('smoke status reporter keeps only sanitized pass/fail statuses', async () => {
+  const reporterModule = await import('../../e2e/smoke/status-reporter.ts');
+  const dir = mkdtempSync(join(tmpdir(), '445-status-reporter-'));
+  try {
+    const out = join(dir, 'status.json');
+    const Reporter = reporterModule.default;
+    const reporter = new Reporter({ outputFile: out });
+    await reporter.onTestEnd(
+      {
+        title: 'api /health answers 200',
+        titlePath: () => ['chromium', 'production smoke', 'api /health answers 200'],
+      },
+      {
+        status: 'passed',
+        error: undefined,
+        errors: [],
+        attachments: [{ name: 'trace', path: '/secret/trace.zip' }],
+      }
+    );
+    await reporter.onTestEnd(
+      {
+        title: 'the landing home renders',
+        titlePath: () => ['chromium', 'production smoke', 'the landing home renders'],
+      },
+      {
+        status: 'failed',
+        error: { message: 'https://secret.example/token=abc' },
+        errors: [{ message: 'https://secret.example/token=abc' }],
+        attachments: [{ name: 'screenshot', path: '/secret/shot.png' }],
+      }
+    );
+    await reporter.onEnd({ status: 'failed' });
+    const json = JSON.parse(readFileSync(out, 'utf8'));
+    assert.deepEqual(json, {
+      status: 'failed',
+      total: 2,
+      passed: 1,
+      failed: 1,
+      skipped: 0,
+      tests: [
+        { title: 'api /health answers 200', status: 'passed' },
+        { title: 'the landing home renders', status: 'failed' },
+      ],
+    });
+    assert.equal(JSON.stringify(json).includes('secret'), false);
+    assert.equal(JSON.stringify(json).includes('trace'), false);
+    assert.equal(JSON.stringify(json).includes('screenshot'), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('paths.txt keeps the Staging workflow, operator docs and migration tools out of the v1 export', () => {
+  const raw = readFileSync(join(ROOT, 'scripts', 'seed-v1', 'paths.txt'), 'utf8');
+  const lines = raw
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'));
+  for (const required of [
+    '.github/workflows/v1-staging.yml',
+    'docs/adr/0033-non-production-environments.md',
+    'docs/non-production-runbook.md',
+    'apps/api/scripts/non-production-media.mjs',
+    'packages/db/scripts/non-production-transfer.mjs',
+    'packages/db/src/non-production-transfer.ts',
+    'scripts',
+    'e2e',
+    'playwright.config.ts',
+    '.github/workflows/e2e.yml',
+  ]) {
+    assert.equal(lines.includes(required), true, `paths.txt must list ${required}`);
+  }
+});
+
+test('workflow files and smoke config contain no deploy or secret-sync capability in test paths', () => {
+  for (const name of ['ci.yml', 'e2e.yml', 'v1-staging.yml']) {
+    const { text } = readWorkflow(name);
+    assert.equal(/wrangler secret put/.test(text), false, `${name}: no secret sync`);
+    assert.equal(
+      /r2 bucket create|wrangler r2 bucket/i.test(text),
+      false,
+      `${name}: no resource creation`
+    );
+    for (const token of [
+      'appointmentQueries',
+      '/book',
+      'RESEND_API_KEY',
+      'LANDING_ORIGIN',
+      'confirmation-email',
+    ]) {
+      if (name === 'ci.yml') {
+        assert.equal(text.includes(token), false, `${name} is v1-exported and must avoid ${token}`);
+      }
+    }
+  }
+});

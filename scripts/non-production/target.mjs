@@ -322,6 +322,20 @@ function validateBuild(build, { environment, sha, inventory }) {
 }
 
 /**
+ * Validate an independently pinned inventory for one environment without
+ * resolving an event or approval. Build-time renderers use this before the
+ * approval gate; `resolveTarget` remains the release guard and adds event,
+ * checks, approval and observed-build binding.
+ *
+ * @param {TargetInventory} inventory
+ * @param {TargetEnvironment} environment
+ */
+export function validateInventoryForEnvironment(inventory, environment) {
+  const policy = policyFor(environment);
+  validateInventory(inventory, environment, policy);
+}
+
+/**
  * Resolve one verified private release destination, or throw before any mutation.
  *
  * @param {TargetInput} input
