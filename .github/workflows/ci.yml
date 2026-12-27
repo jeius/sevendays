@@ -259,6 +259,7 @@ jobs:
         with:
           name: development-release
           path: ${{ runner.temp }}/release
+          include-hidden-files: true
           retention-days: 1
 
   # Privileged deployment runs only after the Development environment gate and
@@ -292,7 +293,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: development-release
-          path: ${{ runner.temp }}
+          path: ${{ runner.temp }}/release
 
       - name: Checkout trusted main release tooling only
         uses: actions/checkout@v4
@@ -367,6 +368,15 @@ jobs:
             --inventory "$RUNNER_TEMP/inventory.json" \
             --trusted "$RUNNER_TEMP/trusted.json" \
             --artifact "$RUNNER_TEMP/release/artifact"
+
+      - name: Recheck current main before Development mutation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          current_main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          test -n "$current_main"
+          test "$current_main" = "$SOURCE_SHA"
 
       - name: Deploy API Worker from sealed bytes
         env:

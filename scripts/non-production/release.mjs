@@ -93,6 +93,8 @@ const SECRET_VALUE_PATTERNS = [
   /https:\/\/[A-Za-z0-9_-]+@o[0-9]+\.ingest(?:\.[a-z]{2})?\.sentry\.io\//,
 ];
 const FORBIDDEN_ARTIFACT_NAMES = new Set(['.dev.vars', '.env', '.env.local']);
+const ALLOWED_HIDDEN_ARTIFACT_PATH =
+  /^(?:landing|admin)\/(?:client\/\.assetsignore|(?:client|server)\/\.vite\/manifest\.json)$/;
 const CONFIG_NOISE_KEYS = Object.freeze([
   'configPath',
   'userConfigPath',
@@ -464,6 +466,12 @@ function listArtifactEntries(artifactDir) {
         }
         const rel = relative(artifactDir, full).split(sep).join('/');
         assertSafeRelativePath(rel, 'artifact file path');
+        if (
+          rel.split('/').some((part) => part.startsWith('.')) &&
+          !ALLOWED_HIDDEN_ARTIFACT_PATH.test(rel)
+        ) {
+          refuse('sealed artifact contains an unvetted hidden file');
+        }
         entries.push({
           path: rel,
           size: statSync(full).size,
@@ -1369,6 +1377,38 @@ export function sealRelease({ artifactDir, inventory, meta, apiMain = 'index.js'
     },
     evidence,
   };
+}
+
+/**
+ * Parse the sole required-reviewers protection rule from GitHub's environment
+ * API response. Reject unexpected reviewer types, duplicate reviewer rules and
+ * malformed entries instead of silently filtering them away.
+ */
+export function parseRequiredReviewers(protection) {
+  if (!isRecord(protection)) refuse('GitHub environment protection response is missing');
+  const rules = Array.isArray(protection.protection_rules) ? protection.protection_rules : [];
+  const reviewerRules = rules.filter(
+    (rule) => isRecord(rule) && rule.type === 'required_reviewers'
+  );
+  if (reviewerRules.length !== 1) {
+    refuse('GitHub environment must have exactly one required reviewers protection rule');
+  }
+  const rule = reviewerRules[0];
+  if (!Array.isArray(rule.reviewers) || rule.reviewers.length === 0) {
+    refuse('GitHub environment required reviewers list is missing');
+  }
+  const logins = [];
+  for (const item of rule.reviewers) {
+    if (!isRecord(item) || item.type !== 'User' || !isRecord(item.reviewer)) {
+      refuse('GitHub environment contains an unexpected reviewer type or malformed reviewer entry');
+    }
+    const login = item.reviewer.login;
+    if (typeof login !== 'string' || login === '' || login !== login.trim()) {
+      refuse('GitHub environment contains a malformed reviewer login');
+    }
+    logins.push(login);
+  }
+  return logins;
 }
 
 /**

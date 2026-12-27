@@ -623,6 +623,14 @@ test('rejects every manifest, trusted-run, artifact and environment mutation wit
       error: /artifact|file|missing/i,
     },
     {
+      name: 'unvetted hidden artifact file',
+      mutate: (f) => {
+        f.writeArtifactFile('landing/client/.unvetted-secret', 'untrusted hidden file\n');
+        f.resync();
+      },
+      error: /hidden|artifact|vetted/i,
+    },
+    {
       name: 'different digest on rerun',
       base: 'v1-staging',
       mutate: (f) => {
@@ -1491,6 +1499,13 @@ test('sealRelease refuses custom build hooks, secrets and missing Sentry tokens'
       },
       error: /rules|glob|forbidden/i,
     },
+    {
+      name: 'unvetted hidden artifact file in seal',
+      prepare: ({ artifactDir }) => {
+        writeFileSync(join(artifactDir, 'landing', 'client', '.unvetted-secret'), 'x\n');
+      },
+      error: /hidden|artifact|vetted/i,
+    },
   ];
   for (const row of rows) {
     const fixture = makeFixture('development', {
@@ -2149,6 +2164,537 @@ test('requestWithAccess does not follow redirects from an allowed host', async (
     if (allowedServer) await new Promise((resolve) => allowedServer.close(resolve));
     if (foreignServer) await new Promise((resolve) => foreignServer.close(resolve));
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function workflowExpressions(value, path, results) {
+  if (typeof value === 'string') {
+    const matches = [...value.matchAll(/\$\{\{([\s\S]*?)\}\}/g)];
+    for (const match of matches) {
+      results.push({ path, expression: match[1] });
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => {
+      workflowExpressions(item, [...path, index], results);
+    });
+    return;
+  }
+  if (value && typeof value === 'object') {
+    for (const [key, item] of Object.entries(value)) {
+      workflowExpressions(item, [...path, key], results);
+    }
+  }
+}
+
+function allowedContextsForWorkflowPath(path) {
+  const stepContexts = new Set([
+    'github',
+    'needs',
+    'strategy',
+    'matrix',
+    'job',
+    'runner',
+    'env',
+    'vars',
+    'secrets',
+    'steps',
+    'inputs',
+  ]);
+  if (path[0] !== 'jobs' || typeof path[1] !== 'string') return stepContexts;
+  const field = path[2];
+  if (field === 'env') {
+    return new Set(['github', 'needs', 'strategy', 'matrix', 'vars', 'secrets', 'inputs']);
+  }
+  if (field === 'if') {
+    return new Set(['github', 'needs', 'vars', 'inputs']);
+  }
+  return stepContexts;
+}
+
+function runnerTempExpression(value, runnerTemp) {
+  assert.equal(
+    /\$\{\{\s*runner\.temp\s*\}\}/.test(String(value)),
+    true,
+    `expected runner.temp in ${value}`
+  );
+  const resolved = String(value).replace(/\$\{\{\s*runner\.temp\s*\}\}/g, runnerTemp);
+  assert.equal(/\$\{\{/.test(resolved), false, `unexpected unresolved expression in ${resolved}`);
+  return resolve(resolved);
+}
+
+function runnerTempFlagPath(runScript, flag, runnerTemp) {
+  const line = String(runScript)
+    .split('\n')
+    .find((candidate) => candidate.includes(flag));
+  assert.ok(line, `missing ${flag} line in verify step`);
+  const match = line.match(/\$RUNNER_TEMP\/([^"\s]+)/);
+  assert.ok(match, `missing RUNNER_TEMP path for ${flag} in ${line}`);
+  return resolve(runnerTemp, match[1]);
+}
+
+function copyFileBytes(source, dest) {
+  mkdirSync(dirname(dest), { recursive: true });
+  writeFileSync(dest, readFileSync(source));
+}
+
+async function simulateArtifactTransport(doc, buildJobId, deployJobId, environment, verifyRelease) {
+  const build = doc.jobs[buildJobId];
+  const deploy = doc.jobs[deployJobId];
+  const uploadStep = build.steps.find((step) => /^actions\/upload-artifact@/.test(step.uses ?? ''));
+  const downloadStep = deploy.steps.find((step) =>
+    /^actions\/download-artifact@/.test(step.uses ?? '')
+  );
+  assert.ok(uploadStep, `${buildJobId} uploads an artifact`);
+  assert.ok(downloadStep, `${deployJobId} downloads an artifact`);
+  assert.equal(uploadStep.with?.name, downloadStep.with?.name);
+  const includeHidden =
+    uploadStep.with?.['include-hidden-files'] === true ||
+    uploadStep.with?.['include-hidden-files'] === 'true';
+  const buildRunnerTemp = mkdtempSync(join(tmpdir(), '445-transport-build-'));
+  const deployRunnerTemp = mkdtempSync(join(tmpdir(), '445-transport-deploy-'));
+  const fixture = makeFixture(environment, {
+    prepareArtifact: ({ artifactDir, inventory, sourceSha, environment: targetEnvironment }) => {
+      writeArtifact(artifactDir, { environment: targetEnvironment, inventory, sourceSha });
+      writeFileSync(join(artifactDir, 'landing', 'client', '.assetsignore'), 'wrangler.json\n');
+      mkdirSync(join(artifactDir, 'landing', 'client', '.vite'), { recursive: true });
+      writeFileSync(
+        join(artifactDir, 'landing', 'client', '.vite', 'manifest.json'),
+        '{"landing":{"file":"assets/app.js"}}\n'
+      );
+      mkdirSync(join(artifactDir, 'landing', 'server', '.vite'), { recursive: true });
+      writeFileSync(
+        join(artifactDir, 'landing', 'server', '.vite', 'manifest.json'),
+        '{"server":{"file":"index.js"}}\n'
+      );
+      writeFileSync(join(artifactDir, 'admin', 'client', '.assetsignore'), 'wrangler.json\n');
+      mkdirSync(join(artifactDir, 'admin', 'server', '.vite'), { recursive: true });
+      writeFileSync(
+        join(artifactDir, 'admin', 'server', '.vite', 'manifest.json'),
+        '{"server":{"file":"index.js"}}\n'
+      );
+    },
+  });
+  try {
+    const uploadRoot = runnerTempExpression(uploadStep.with.path, buildRunnerTemp);
+    const downloadRoot = runnerTempExpression(downloadStep.with.path, deployRunnerTemp);
+    mkdirSync(uploadRoot, { recursive: true });
+    mkdirSync(join(uploadRoot, 'artifact'), { recursive: true });
+    for (const file of fixture.manifest.artifactFiles) {
+      copyFileBytes(join(fixture.artifactDir, file.path), join(uploadRoot, 'artifact', file.path));
+    }
+    writeFileSync(
+      join(uploadRoot, 'manifest.json'),
+      `${JSON.stringify(fixture.manifest, null, 2)}\n`
+    );
+    const uploadFiles = listArtifactFiles(uploadRoot).filter((file) => {
+      if (includeHidden) return true;
+      return !file.path.split('/').some((segment) => segment.startsWith('.'));
+    });
+    rmSync(downloadRoot, { recursive: true, force: true });
+    mkdirSync(downloadRoot, { recursive: true });
+    for (const file of uploadFiles) {
+      copyFileBytes(join(uploadRoot, file.path), join(downloadRoot, file.path));
+    }
+    const verifyStep = deploy.steps.find((step) =>
+      (step.run ?? '').includes('release.mjs --verify')
+    );
+    assert.ok(verifyStep, `${deployJobId} verifies a sealed manifest`);
+    const manifestPath = runnerTempFlagPath(verifyStep.run, '--manifest', deployRunnerTemp);
+    const artifactPath = runnerTempFlagPath(verifyStep.run, '--artifact', deployRunnerTemp);
+    assert.equal(
+      existsSync(manifestPath),
+      true,
+      'downloaded manifest must be at the verified path'
+    );
+    const downloadedManifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    assert.deepEqual(downloadedManifest.artifactFiles, fixture.manifest.artifactFiles);
+    assert.equal(downloadedManifest.artifactDigest, fixture.manifest.artifactDigest);
+    const downloadedFiles = listArtifactFiles(artifactPath);
+    assert.deepEqual(downloadedFiles, fixture.manifest.artifactFiles);
+    assert.equal(artifactDigest(downloadedFiles), fixture.manifest.artifactDigest);
+    assert.equal(
+      downloadedFiles.some((file) => file.path.endsWith('/.assetsignore')),
+      true,
+      'vetted hidden .assetsignore files survive transport'
+    );
+    assert.equal(
+      downloadedFiles.some((file) => file.path.endsWith('/.vite/manifest.json')),
+      true,
+      'vetted hidden .vite manifests survive transport'
+    );
+    return await verifyRelease({
+      manifest: downloadedManifest,
+      inventory: fixture.inventory,
+      artifactDir: artifactPath,
+      trusted: fixture.trusted,
+    });
+  } finally {
+    fixture.cleanup();
+    rmSync(buildRunnerTemp, { recursive: true, force: true });
+    rmSync(deployRunnerTemp, { recursive: true, force: true });
+  }
+}
+
+function extractNodeHeredoc(runScript) {
+  const marker = "<<'NODE'\n";
+  const start = runScript.indexOf(marker);
+  assert.notEqual(start, -1, 'expected a node heredoc');
+  const rest = runScript.slice(start + marker.length);
+  const end = rest.indexOf('\nNODE');
+  assert.notEqual(end, -1, 'expected heredoc terminator');
+  return rest.slice(0, end);
+}
+
+function runStagingTrustedContextScript({ approvals, protection }) {
+  const { doc } = readWorkflow('v1-staging.yml');
+  const deploy = doc.jobs.deploy;
+  const step = deploy.steps.find((candidate) =>
+    /Assemble trusted run context/.test(candidate.name ?? '')
+  );
+  assert.ok(step, 'staging deploy assembles trusted run context');
+  const script = extractNodeHeredoc(step.run);
+  const runnerTemp = mkdtempSync(join(tmpdir(), '445-trusted-'));
+  try {
+    writeFileSync(join(runnerTemp, 'approvals.json'), JSON.stringify(approvals));
+    writeFileSync(join(runnerTemp, 'environment.json'), JSON.stringify(protection));
+    const digest = 'a'.repeat(64);
+    const result = spawnSync(process.execPath, ['--input-type=module', '-'], {
+      cwd: ROOT,
+      input: script,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_REPOSITORY: 'jeius/sevendays',
+        RUN_ID: '9002',
+        RUN_ATTEMPT: '1',
+        EVENT_NAME: 'workflow_dispatch',
+        WORKFLOW_REF: 'refs/heads/main',
+        WORKFLOW_SHA: MAIN_WORKFLOW_SHA,
+        V1_SHA: STAGING_SHA,
+        DIGEST: digest,
+        V1_STAGING_APPROVAL_EXPIRES_AT: EXPIRES,
+        GH_TOKEN: 'synthetic-read-token',
+      },
+    });
+    const trustedPath = join(runnerTemp, 'trusted.json');
+    const trusted = existsSync(trustedPath) ? JSON.parse(readFileSync(trustedPath, 'utf8')) : null;
+    return { ...result, trusted, digest, runnerTemp };
+  } catch (error) {
+    rmSync(runnerTemp, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function canonicalStagingProtection() {
+  return {
+    name: 'v1-staging',
+    prevent_self_review: false,
+    protection_rules: [
+      {
+        type: 'required_reviewers',
+        prevent_self_review: false,
+        reviewers: [{ type: 'User', reviewer: { login: 'jeius' } }],
+      },
+    ],
+  };
+}
+
+test('ci.yml and v1-staging.yml expression contexts are valid and v1-staging provides the CI database prerequisite', () => {
+  for (const name of ['ci.yml', 'v1-staging.yml']) {
+    const { doc } = readWorkflow(name);
+    const expressions = [];
+    workflowExpressions(doc, [], expressions);
+    assert.equal(expressions.length > 0, true, `${name} has expressions`);
+    for (const { path, expression } of expressions) {
+      const allowed = allowedContextsForWorkflowPath(path);
+      for (const match of expression.matchAll(
+        /(?<![A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_-]*)\s*\./g
+      )) {
+        assert.equal(
+          allowed.has(match[1]),
+          true,
+          `${name} ${path.join('.')} uses unavailable context ${match[1]} in expression ${expression}`
+        );
+      }
+    }
+  }
+  const ci = readWorkflow('ci.yml').doc;
+  const staging = readWorkflow('v1-staging.yml').doc;
+  assert.deepEqual(staging.jobs.build.services, ci.jobs.check.services);
+  assert.equal(staging.jobs.build.env.TEST_DATABASE_URL, ci.jobs.check.env.TEST_DATABASE_URL);
+  assert.equal('V1_CHECKOUT' in staging.jobs.build.env, false);
+  const envStepIndex = staging.jobs.build.steps.findIndex(
+    (step) =>
+      typeof step.run === 'string' &&
+      step.run.includes('GITHUB_ENV') &&
+      step.run.includes('V1_CHECKOUT=')
+  );
+  assert.notEqual(envStepIndex, -1, 'checkout path is established in a step');
+  assert.match(
+    staging.jobs.build.steps[envStepIndex].run,
+    /V1_CHECKOUT=\$RUNNER_TEMP\/v1-checkout/
+  );
+  const detachIndex = staging.jobs.build.steps.findIndex((step) =>
+    String(step.run ?? '').includes('worktree add --detach')
+  );
+  assert.equal(envStepIndex < detachIndex, true);
+  for (const [index, step] of staging.jobs.build.steps.entries()) {
+    if (step['working-directory'] !== undefined) {
+      assert.match(String(step['working-directory']), /\$\{\{\s*env\.V1_CHECKOUT\s*\}\}/);
+      assert.equal(index > envStepIndex, true);
+    }
+  }
+});
+
+test('release workflows preserve hidden sealed files and extract artifacts into the verified path', async () => {
+  const { verifyRelease } = await loadRelease();
+  for (const [name, buildJobId, deployJobId, environment] of [
+    ['ci.yml', 'build', 'deploy-development', 'development'],
+    ['v1-staging.yml', 'build', 'deploy', 'v1-staging'],
+  ]) {
+    const { doc } = readWorkflow(name);
+    const result = await simulateArtifactTransport(
+      doc,
+      buildJobId,
+      deployJobId,
+      environment,
+      verifyRelease
+    );
+    assert.equal(result.ok, true, `${name} transported artifact verifies`);
+  }
+});
+
+test('parseRequiredReviewers rejects unexpected reviewer types and malformed entries', async () => {
+  const { parseRequiredReviewers } = await loadRelease();
+  assert.deepEqual(parseRequiredReviewers(canonicalStagingProtection()), ['jeius']);
+  const rows = [
+    [
+      'team reviewer',
+      {
+        protection_rules: [
+          {
+            type: 'required_reviewers',
+            reviewers: [{ type: 'Team', reviewer: { slug: 'synthetic' } }],
+          },
+        ],
+      },
+    ],
+    [
+      'missing reviewer type',
+      {
+        protection_rules: [
+          { type: 'required_reviewers', reviewers: [{ reviewer: { login: 'jeius' } }] },
+        ],
+      },
+    ],
+    [
+      'missing reviewer object',
+      { protection_rules: [{ type: 'required_reviewers', reviewers: [{ type: 'User' }] }] },
+    ],
+    [
+      'missing login',
+      {
+        protection_rules: [
+          { type: 'required_reviewers', reviewers: [{ type: 'User', reviewer: {} }] },
+        ],
+      },
+    ],
+    [
+      'blank login',
+      {
+        protection_rules: [
+          { type: 'required_reviewers', reviewers: [{ type: 'User', reviewer: { login: ' ' } }] },
+        ],
+      },
+    ],
+    [
+      'non-string login',
+      {
+        protection_rules: [
+          { type: 'required_reviewers', reviewers: [{ type: 'User', reviewer: { login: 7 } }] },
+        ],
+      },
+    ],
+    [
+      'untrimmed login',
+      {
+        protection_rules: [
+          {
+            type: 'required_reviewers',
+            reviewers: [{ type: 'User', reviewer: { login: ' jeius ' } }],
+          },
+        ],
+      },
+    ],
+    ['empty reviewers', { protection_rules: [{ type: 'required_reviewers', reviewers: [] }] }],
+    ['missing reviewer rule', { protection_rules: [] }],
+    [
+      'duplicate reviewer rules',
+      {
+        protection_rules: [
+          {
+            type: 'required_reviewers',
+            reviewers: [{ type: 'User', reviewer: { login: 'jeius' } }],
+          },
+          {
+            type: 'required_reviewers',
+            reviewers: [{ type: 'User', reviewer: { login: 'jeius' } }],
+          },
+        ],
+      },
+    ],
+  ];
+  for (const [name, protection] of rows) {
+    assert.throws(() => parseRequiredReviewers(protection), /reviewer|protection/i, name);
+  }
+});
+
+test('staging trusted context binds approval freshness and rejects malformed reviewer entries', () => {
+  const approvals = {
+    approvals: [
+      {
+        state: 'approved',
+        user: { login: 'jeius' },
+        environments: [{ name: 'v1-staging' }],
+      },
+    ],
+  };
+  const valid = runStagingTrustedContextScript({
+    approvals,
+    protection: canonicalStagingProtection(),
+  });
+  try {
+    assert.equal(valid.status, 0, valid.stderr);
+    assert.deepEqual(valid.trusted.environmentProtection, {
+      name: 'v1-staging',
+      protected: true,
+      requiredReviewers: ['jeius'],
+      allowSelfReview: true,
+    });
+    assert.deepEqual(valid.trusted.approval, {
+      state: 'approved',
+      reviewer: 'jeius',
+      environment: 'v1-staging',
+      sha: STAGING_SHA,
+      artifactDigest: valid.digest,
+      runId: '9002',
+      runAttempt: 1,
+      expiresAt: EXPIRES,
+    });
+    assert.equal(valid.trusted.checks.artifactDigest, valid.digest);
+    assert.equal(valid.trusted.editionLocks.digest, valid.digest);
+    assert.equal(valid.trusted.exportAudit.digest, valid.digest);
+    assert.equal(valid.trusted.source.ancestorOfV1, true);
+  } finally {
+    rmSync(valid.runnerTemp, { recursive: true, force: true });
+  }
+
+  for (const [name, protection] of [
+    [
+      'team reviewer',
+      {
+        name: 'v1-staging',
+        protection_rules: [
+          {
+            type: 'required_reviewers',
+            reviewers: [
+              { type: 'User', reviewer: { login: 'jeius' } },
+              { type: 'Team', reviewer: { slug: 'synthetic-team' } },
+            ],
+          },
+        ],
+      },
+    ],
+    [
+      'entry without login',
+      {
+        name: 'v1-staging',
+        protection_rules: [
+          {
+            type: 'required_reviewers',
+            reviewers: [{ type: 'User', reviewer: {} }],
+          },
+        ],
+      },
+    ],
+  ]) {
+    const rejected = runStagingTrustedContextScript({ approvals, protection });
+    try {
+      assert.notEqual(rejected.status, 0, name);
+      assert.equal(rejected.trusted, null, `${name} must not write trusted context`);
+    } finally {
+      rmSync(rejected.runnerTemp, { recursive: true, force: true });
+    }
+  }
+});
+
+test('staging deploy pins trusted tooling checkout to the dispatch SHA', () => {
+  const { doc } = readWorkflow('v1-staging.yml');
+  const deploy = doc.jobs.deploy;
+  const checkouts = deploy.steps.filter((step) => /^actions\/checkout@/.test(step.uses ?? ''));
+  assert.equal(checkouts.length, 1);
+  assert.equal(checkouts[0].with.ref, '${{ github.sha }}');
+  assert.equal(deploy.env.WORKFLOW_SHA, '${{ github.sha }}');
+  assert.equal(
+    deploy.steps.some(
+      (step) => /^actions\/checkout@/.test(step.uses ?? '') && step.with?.ref === 'refs/heads/main'
+    ),
+    false
+  );
+});
+
+test('ci deploy-development rechecks current main immediately before mutation', () => {
+  const { doc } = readWorkflow('ci.yml');
+  const deploy = doc.jobs['deploy-development'];
+  const steps = deploy.steps;
+  const recheckIndex = steps.findIndex((step) => /current main/i.test(step.name ?? ''));
+  assert.notEqual(recheckIndex, -1, 'recheck current main step exists');
+  const verifyIndex = steps.findIndex((step) =>
+    String(step.run ?? '').includes('release.mjs --verify')
+  );
+  const deployIndex = steps.findIndex((step) => /wrangler deploy/.test(step.run ?? ''));
+  assert.equal(verifyIndex >= 0 && verifyIndex < recheckIndex, true);
+  assert.equal(recheckIndex, deployIndex - 1, 'recheck is immediately before the first mutation');
+  const recheckStep = steps[recheckIndex];
+  assert.equal(/CLOUDFLARE_API_TOKEN/.test(JSON.stringify(recheckStep.env ?? {})), false);
+  assert.match(JSON.stringify(recheckStep.env ?? {}), /github\.token/);
+
+  const work = mkdtempSync(join(tmpdir(), '445-main-recheck-'));
+  try {
+    const bin = join(work, 'bin');
+    mkdirSync(bin);
+    const argsFile = join(work, 'gh-args');
+    const gh = join(bin, 'gh');
+    writeFileSync(
+      gh,
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(argsFile)}\nprintf '%s\\n' "$FAKE_GH_SHA"\n`
+    );
+    chmodSync(gh, 0o755);
+    const env = {
+      PATH: `${bin}:${process.env.PATH ?? ''}`,
+      GITHUB_REPOSITORY: 'jeius/sevendays',
+      SOURCE_SHA: DEV_SHA,
+      FAKE_GH_SHA: DEV_SHA,
+      GH_TOKEN: 'synthetic-read-token',
+    };
+    const ok = spawnSync('bash', ['-euo', 'pipefail', '-c', recheckStep.run], {
+      cwd: ROOT,
+      env,
+      encoding: 'utf8',
+    });
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(readFileSync(argsFile, 'utf8'), /repos\/jeius\/sevendays\/git\/ref\/heads\/main/);
+    const stale = spawnSync('bash', ['-euo', 'pipefail', '-c', recheckStep.run], {
+      cwd: ROOT,
+      env: { ...env, FAKE_GH_SHA: OTHER_SHA },
+      encoding: 'utf8',
+    });
+    assert.notEqual(stale.status, 0, 'stale main must refuse deployment');
+  } finally {
+    rmSync(work, { recursive: true, force: true });
   }
 });
 

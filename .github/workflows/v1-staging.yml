@@ -31,6 +31,20 @@ jobs:
       contents: read
     outputs:
       artifact-digest: ${{ steps.seal.outputs.digest }}
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sevendays_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d sevendays_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     env:
       V1_SHA: ${{ inputs.v1_sha }}
       WORKFLOW_SHA: ${{ github.sha }}
@@ -39,7 +53,7 @@ jobs:
       RUN_ATTEMPT: ${{ github.run_attempt }}
       EVENT_NAME: ${{ github.event_name }}
       V1_STAGING_INVENTORY_JSON: ${{ vars.V1_STAGING_INVENTORY_JSON }}
-      V1_CHECKOUT: ${{ runner.temp }}/v1-checkout
+      TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/sevendays_test
     steps:
       - name: Validate full 40-hex v1_sha input
         run: |
@@ -51,6 +65,10 @@ jobs:
           test "$EVENT_NAME" = workflow_dispatch
           test "$WORKFLOW_REF" = refs/heads/main
           test "$RUN_ATTEMPT" = 1
+
+      - name: Establish candidate checkout path
+        run: |
+          echo "V1_CHECKOUT=$RUNNER_TEMP/v1-checkout" >> "$GITHUB_ENV"
 
       - name: Checkout trusted main automation with full history
         uses: actions/checkout@v4
@@ -245,6 +263,7 @@ jobs:
         with:
           name: v1-staging-release
           path: ${{ runner.temp }}/release
+          include-hidden-files: true
           retention-days: 1
 
   deploy:
@@ -286,12 +305,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: v1-staging-release
-          path: ${{ runner.temp }}
+          path: ${{ runner.temp }}/release
 
-      - name: Checkout trusted main release tooling only
+      - name: Checkout pinned dispatch release tooling only
         uses: actions/checkout@v4
         with:
-          ref: refs/heads/main
+          ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: scripts/non-production
 
@@ -319,6 +338,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/environments/v1-staging" > "$RUNNER_TEMP/environment.json"
           DIGEST="$BUILD_ARTIFACT_DIGEST" node --input-type=module <<'NODE'
           import { readFileSync, writeFileSync } from 'node:fs';
+          import { parseRequiredReviewers } from './scripts/non-production/release.mjs';
           const env = process.env;
           const approvalsDoc = JSON.parse(readFileSync(`${env.RUNNER_TEMP}/approvals.json`, 'utf8'));
           const approvals = Array.isArray(approvalsDoc) ? approvalsDoc : (approvalsDoc.approvals ?? []);
@@ -330,9 +350,7 @@ jobs:
           const protection = JSON.parse(readFileSync(`${env.RUNNER_TEMP}/environment.json`, 'utf8'));
           const rules = Array.isArray(protection.protection_rules) ? protection.protection_rules : [];
           const reviewerRule = rules.find((rule) => rule.type === 'required_reviewers');
-          const reviewers = (Array.isArray(reviewerRule?.reviewers) ? reviewerRule.reviewers : [])
-            .map((item) => item.reviewer?.login ?? item.login)
-            .filter(Boolean);
+          const reviewers = parseRequiredReviewers(protection);
           const allowSelfReview =
             protection.prevent_self_review !== true && reviewerRule?.prevent_self_review !== true;
           const trusted = {
