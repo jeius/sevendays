@@ -31,11 +31,14 @@
 // never row data, object keys, project refs, accounts, buckets, emails,
 // credential material, connection strings, CA paths or file contents.
 //
-// Apply failure semantics: `apply_failed` means the content transaction did
-// not commit (no catalog was applied). `post_apply_verification_failed` means
-// the single transaction committed but read-only post-verification failed or
-// could not complete. After any ambiguous apply failure, run read-only
-// --verify before any recovery decision; never assume rollback.
+// Apply failure semantics: `apply_failed` means no commit was confirmed by
+// the client — it may be a pre-commit failure, or it may be ambiguous when a
+// connection drops before the COMMIT acknowledgement; it does not guarantee
+// rollback. `post_apply_verification_failed` means the single transaction
+// resolved as committed but read-only post-commit verification failed or
+// could not complete. On connection loss or any ambiguous `apply_failed`,
+// require a separately authorized read-only `--verify` before any recovery or
+// retry decision; never assume rollback.
 import { readFileSync, realpathSync } from 'node:fs';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
