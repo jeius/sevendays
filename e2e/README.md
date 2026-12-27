@@ -21,6 +21,48 @@ pnpm test:e2e
 
 Access service-token headers are attached only to requests whose origin exactly matches one of the three allowed HTTPS origins; third-party requests and R2 PUTs receive none. API request helpers pass `maxRedirects: 0` and the visual API fetch uses `redirect: 'manual'` whenever Access headers are attached, so an allowed-host redirect is returned without following and a foreign redirect target never receives the token. Browser context routing does not intercept browser-followed redirects (Playwright does not invoke route handlers for redirected requests), so a cross-origin redirect from an allowed host can still carry headers attached to the original request; use only hosts that do not redirect to foreign origins. A credential-free browser context remains available via `createCredentialFreeContext` in `e2e/smoke/access.ts` for denial checks. Protected runs disable Playwright traces, screenshots and video, and the workflow uploads only the sanitized `playwright-report/status.json` pass/fail report, never raw failure artifacts. The smoke's booking route assertion is split by edition (`/book` wizard on Development, 404 and no booking controls on V1 Staging), and booking-specific visual baselines remain Development-only until explicitly re-enabled for V1 Staging.
 
+## Private-environment scenarios (opt-in, spec-only)
+
+`e2e/smoke/private-environments.spec.ts` never runs by default: without `E2E_PRIVATE_SCENARIOS=1` every scenario in it is explicitly skipped, and a skip is never a pass. It has no Production or default target. Run it only as an explicit per-environment invocation naming that file alone (never bare `pnpm test:e2e`, and never combined with the `production.spec.ts` sign-in leg in a private-only run):
+
+```bash
+E2E_PRIVATE_SCENARIOS=1 \
+E2E_ENVIRONMENT=<development|v1-staging> \
+E2E_BASE_URL=<approved-landing-origin> \
+E2E_API_URL=<approved-api-origin> \
+E2E_ADMIN_URL=<approved-admin-origin> \
+E2E_INVENTORY_JSON='<pinned-inventory-json>' \
+E2E_ACCESS_CLIENT_ID='<smoke-access-id>' \
+E2E_ACCESS_CLIENT_SECRET='<smoke-access-secret>' \
+E2E_REVIEWER_ACCESS_CLIENT_ID='<reviewer-access-id>' \
+E2E_REVIEWER_ACCESS_CLIENT_SECRET='<reviewer-access-secret>' \
+E2E_SMOKE_STAFF_SESSION_COOKIE='<staff-session-cookie-value>' \
+E2E_SMOKE_OWNER_SESSION_COOKIE='<owner-session-cookie-value>' \
+E2E_PRIVATE_DENY_URLS_JSON='[{"kind":"preview-alias","url":"<https-url>"},{"kind":"old-media","url":"<https-url>"}]' \
+pnpm test:e2e e2e/smoke/private-environments.spec.ts
+```
+
+Placeholders only in docs. Supply every value from the approved, independently checked inventory and secret store for that one environment. Never put real URLs, tokens, cookies, passwords, or inventory JSON into docs, CLI arguments recorded in reports, logs, traces, screenshots, or committed files. Run separately for each approved environment; never use Production credentials or sessions. Traces, screenshots, and video stay disabled and only the sanitized status report is kept (see above).
+
+Required inputs (preflight fails closed unless every one is present):
+
+- `E2E_BASE_URL`, `E2E_API_URL`, `E2E_ADMIN_URL`: explicit exact HTTPS origins matching the pinned inventory for the selected environment (correct Worker hostnames on one shared `workers.dev` subdomain).
+- `E2E_INVENTORY_JSON`: the full pinned non-secret inventory, including the Sentry extension (`sentryDsn`, `sentryOrg`, `sentryProject`, `sentryProjectId`). It is a protected value: never echo or commit it. The expected Sentry origin/project/key are derived from the inventory, so a candidate-supplied DSN is never trusted on its own.
+- `E2E_ACCESS_CLIENT_ID` / `E2E_ACCESS_CLIENT_SECRET`: the smoke machine Access token, scoped to the exact approved origins only.
+- `E2E_REVIEWER_ACCESS_CLIENT_ID` / `E2E_REVIEWER_ACCESS_CLIENT_SECRET`: a separate Landing-only reviewer machine token with a distinct client ID. Reviewer is never staff.
+- `E2E_SMOKE_STAFF_SESSION_COOKIE` / `E2E_SMOKE_OWNER_SESSION_COOKIE`: the value only (no cookie name/prefix, whitespace, or semicolon) of an already-approved, operator-provisioned ephemeral session for this environment (ordinary staff, and distinct owner/admin). The spec injects each host-only for the exact Admin origin and never sends it to Landing or API. No session is created, revoked, or cleaned up by the tests; the operator revokes or expires both after the run under its own grant. Separate approvals cover provisioning these sessions.
+- `E2E_PRIVATE_DENY_URLS_JSON`: a JSON array with at least one `preview-alias` and one `old-media` entry; HTTPS only, no credentials/query/fragment, never an approved origin, and never eligible for Access headers.
+
+Not read by the private spec: staff email/password (only the existing `production.spec.ts` sign-in leg reads those, in its own invocation) and owner email/password (no longer required). Automated smoke is read-only (GET reads, page loads, same-origin Admin reads, read-only UI opening): no sign-in POST, password-reset request, presign/PUT, content Save, booking POST, or session creation/cleanup. Side-effect-prone checks are explicit manual operator scenarios at the bottom of the spec; the acceptance checklist is in `docs/non-production-runbook.md` (Task 7 section).
+
+Behavior and limits:
+
+- Denials: absent credentials must not read pages, static content, private API responses, images, preview aliases, or old media origins, and no application body may sit behind an Access redirect. An app JSON 401/403 is not an Access denial. Untrusted or foreign redirects are rejected without forwarding secrets, and redirect following is disabled whenever Access headers are attached. Precondition: approved hosts must not redirect to foreign origins, because browser-followed redirects bypass Playwright route handling.
+- Origin isolation: Access headers and session cookies go only to their exact approved origins. A foreign session or foreign upload handle must not authorize reads, attachment, or publication (automated forged/foreign checks only; a real cross-environment session proof is manual).
+- Sentry: only the pinned session-envelope transport is allowed (single `session` item, zero errors, pinned environment, full release SHA, from the inventory DSN/project/key). Error events, wrong project/key/environment/release, extra items, and any PostHog traffic fail. Real per-environment project/event correlation is manual evidence.
+- Admin cache: explicit shared-cache directives and shared `cf-cache-status` hits fail. Missing Cache-Control or `cf-cache-status` is classified `unproven`, never a pass, and needs operator deployed cache proof.
+- The scheduled `e2e.yml` workflow supplies only the base smoke contract above; it does not set the private opt-in or the reviewer, session-cookie, or deny-set inputs. A private run is always an explicit operator invocation for one approved environment, never the bare default run, and never joins `pnpm check`. So far only static/syntax checks have run; no deployed private run is claimed.
+
 ## Taxonomy
 
 - `smoke/`, the private-environment smoke (#190, spec #182 § The verify gate): presence/status-level assertions over the deployed stack: api health, the landing home, the CMS-fed /about surface, a live media asset URL'd from the gallery payload, the booking route assertion split by edition (Development wizard, V1 Staging 404 with no booking controls, never submitting), the admin sign-in page, and a real `smoke-staff` sign-in reaching the Analytics Dashboard. #189's one-probe foundation spec was this suite's doorway and is superseded.
