@@ -36,6 +36,7 @@ const TRANSFER_SCRIPT = fileURLToPath(
   new URL('../scripts/non-production-transfer.mjs', import.meta.url)
 );
 const TRANSFER_MODULE_URL = pathToFileURL(TRANSFER_SCRIPT).href;
+const V1_CARRY_MODULE_URL = new URL('../scripts/v1-db-carry.mjs', import.meta.url).href;
 
 const SOURCE_REF = 'teaserref0000000001';
 const DESTINATION_REF = 'destref00000000002';
@@ -242,6 +243,17 @@ async function openPlain(url: string): Promise<PgClient> {
 
 async function loadTransferModule(): Promise<TransferScriptModule> {
   return (await import(/* @vite-ignore */ TRANSFER_MODULE_URL)) as TransferScriptModule;
+}
+
+async function loadV1CarryHelpers(): Promise<{
+  createReadOnlySourceClient: (input: { connectionString: string; ca: string }) => Promise<unknown>;
+}> {
+  return (await import(/* @vite-ignore */ V1_CARRY_MODULE_URL)) as {
+    createReadOnlySourceClient: (input: {
+      connectionString: string;
+      ca: string;
+    }) => Promise<unknown>;
+  };
 }
 
 async function createPrefixFolder(count: number): Promise<{
@@ -1423,6 +1435,69 @@ describeCarry(
         expect(verify.code).toBe(0);
         expect(verify.result?.verified).toBe(true);
         expect(source.url).not.toBe(target.url);
+      } finally {
+        await sourceClient.end({ timeout: 5 });
+        await targetClient.end({ timeout: 5 });
+      }
+    });
+
+    it('reports a post-commit verification failure distinctly and preserves the committed catalog for read-only disambiguation', async () => {
+      const { sourceClient, targetClient, applyEnv } = await prepareApprovedImport();
+      try {
+        const targetPrivateBefore = await snapshotTables(targetClient, PRIVATE_TABLES);
+        const targetContentBefore = await snapshotTables(targetClient, V1_DB_MIGRATION_TABLES);
+        for (const rows of Object.values(targetContentBefore)) expect(rows).toHaveLength(0);
+
+        const script = await loadTransferModule();
+        const carryHelpers = await loadV1CarryHelpers();
+        let targetReadClientCalls = 0;
+        const outcome = await script.runCli(['--apply'], {
+          env: applyEnv,
+          createTargetReadClient: async (config: unknown) => {
+            targetReadClientCalls += 1;
+            if (targetReadClientCalls === 2) {
+              throw new Error('synthetic post-commit verification reopen outage');
+            }
+            const loaded = config as {
+              destinationDb: { connectionString: string; ca: string };
+            };
+            return carryHelpers.createReadOnlySourceClient({
+              connectionString: loaded.destinationDb.connectionString,
+              ca: loaded.destinationDb.ca,
+            });
+          },
+        });
+
+        expect(targetReadClientCalls).toBe(2);
+        expect(outcome.exitCode).toBe(1);
+        expect(outcome.result).toMatchObject({
+          mode: 'apply',
+          environment: 'v1-staging',
+          status: 'error',
+          errorCode: 'post_apply_verification_failed',
+          applied: true,
+          verified: false,
+        });
+        expect(outcome.result.counts?.copiedRows).toBeGreaterThan(0);
+
+        // The transaction committed before the verification reopen failed: the
+        // catalog is present and destination-local private rows are unchanged.
+        expect(await snapshotTables(targetClient, V1_DB_MIGRATION_TABLES)).toEqual(
+          await snapshotTables(sourceClient, V1_DB_MIGRATION_TABLES)
+        );
+        expect(await snapshotTables(targetClient, PRIVATE_TABLES)).toEqual(targetPrivateBefore);
+        const disabled = await targetClient.unsafe<Array<{ n: number }>>(
+          `select count(*)::int as n from gallery_photos where is_active = false`
+        );
+        expect(disabled[0]?.n).toBe(1);
+
+        // Read-only verify (with no injected failure) confirms the committed
+        // state and does not mutate it.
+        const verify = await runCarry('verify', applyEnv);
+        expect(verify.code).toBe(0);
+        expect(verify.result?.status).toBe('ok');
+        expect(verify.result?.verified).toBe(true);
+        expect(verify.result?.writes).toBe(0);
       } finally {
         await sourceClient.end({ timeout: 5 });
         await targetClient.end({ timeout: 5 });

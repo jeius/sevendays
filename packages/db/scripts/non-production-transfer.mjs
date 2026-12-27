@@ -30,9 +30,14 @@
 // Output is counts, opaque digests, decisions and blocker/error codes only:
 // never row data, object keys, project refs, accounts, buckets, emails,
 // credential material, connection strings, CA paths or file contents.
+//
+// Apply failure semantics: `apply_failed` means the content transaction did
+// not commit (no catalog was applied). `post_apply_verification_failed` means
+// the single transaction committed but read-only post-verification failed or
+// could not complete. After any ambiguous apply failure, run read-only
+// --verify before any recovery decision; never assume rollback.
 import { readFileSync, realpathSync } from 'node:fs';
 import process from 'node:process';
-import { checkServerIdentity as tlsCheckServerIdentity } from 'node:tls';
 import { pathToFileURL } from 'node:url';
 import postgres from 'postgres';
 import { migrateDatabase } from '../dist/migrate.js';
@@ -55,8 +60,13 @@ import {
   V1_DB_MIGRATION_TABLES,
 } from '../dist/v1-db-migration-plan.js';
 import {
-  assertSessionPoolerEndpoint,
+  clientOptionsFor,
   createReadOnlySourceClient,
+  isLoopbackHost,
+  parseExplicitConnection,
+  quoteIdent,
+  readJournal,
+  tableExists,
   wrapReadOnlyTransactionClient,
 } from './v1-db-carry.mjs';
 
@@ -74,7 +84,6 @@ const ENV = {
   gateFile: 'NON_PROD_GATE_FILE',
 };
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '0:0:0:0:0:0:0:1']);
 const MODES = new Map([
   ['--dry-run', 'dry-run'],
   ['--upgrade-target', 'upgrade-target'],
@@ -138,57 +147,6 @@ function readCaFile(env, name) {
     throw new SafeError('configuration_error', `${name} is empty`);
   }
   return ca;
-}
-
-function isLoopbackHost(host) {
-  return LOOPBACK_HOSTS.has(String(host).toLowerCase());
-}
-
-function decodePart(value) {
-  try {
-    return decodeURIComponent(value ?? '');
-  } catch {
-    throw new SafeError('configuration_error', 'connection URL contains invalid encoding');
-  }
-}
-
-function parseExplicitConnection(connectionString, ca, label) {
-  if (typeof connectionString !== 'string' || connectionString.trim().length === 0) {
-    throw new SafeError('configuration_error', `${label} database URL is not set`);
-  }
-  let parsed;
-  try {
-    parsed = new URL(connectionString);
-  } catch {
-    throw new SafeError('configuration_error', `${label} database URL is invalid`);
-  }
-  if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
-    throw new SafeError(
-      'configuration_error',
-      `${label} database URL must use postgres:// or postgresql://`
-    );
-  }
-  const rawHost = parsed.hostname;
-  const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
-  const user = decodePart(parsed.username);
-  const pass = decodePart(parsed.password);
-  const database = decodePart(parsed.pathname.replace(/^\/+/, ''));
-  if (!host || !user || !pass || !database) {
-    throw new SafeError(
-      'configuration_error',
-      `${label} database URL must include an explicit host, user, password, and database`
-    );
-  }
-  const port = parsed.port ? Number(parsed.port) : 5432;
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-    throw new SafeError('configuration_error', `${label} database URL has an invalid port`);
-  }
-  if (typeof ca !== 'string' || ca.trim().length === 0) {
-    throw new SafeError('configuration_error', `${label} verify-full CA is required`);
-  }
-  const connection = { connectionString, host, port, database, user, pass, ca };
-  assertSessionPoolerEndpoint(connection, label);
-  return connection;
 }
 
 export function parseArguments(argv) {
@@ -374,35 +332,6 @@ function errorResult(mode, counts, error, fallbackCode) {
   };
 }
 
-function sslOptionsFor(connection) {
-  return {
-    ca: connection.ca,
-    rejectUnauthorized: true,
-    checkServerIdentity: (_hostname, cert) => tlsCheckServerIdentity(connection.host, cert),
-  };
-}
-
-function clientOptionsFor(connection, { readOnly, applicationName }) {
-  const connectionParams = {
-    application_name: applicationName,
-    TimeZone: 'UTC',
-  };
-  if (readOnly) connectionParams.default_transaction_read_only = 'on';
-  return {
-    host: connection.host,
-    port: connection.port,
-    database: connection.database,
-    user: connection.user,
-    pass: connection.pass,
-    ssl: sslOptionsFor(connection),
-    prepare: false,
-    max: 1,
-    connect_timeout: 15,
-    connection: connectionParams,
-    onnotice: () => {},
-  };
-}
-
 async function defaultCreateSourceClient(config) {
   try {
     return await createReadOnlySourceClient({
@@ -494,13 +423,6 @@ async function closeClient(client) {
   if (client) await client.end({ timeout: 5 }).catch(() => {});
 }
 
-function quoteIdent(name) {
-  if (typeof name !== 'string' || !/^[a-z_][a-z0-9_]*$/.test(name)) {
-    throw new SafeError('unsafe_identifier_refused');
-  }
-  return `"${name}"`;
-}
-
 function canonicalRow(row) {
   if (!row || typeof row !== 'object') return '[]';
   return JSON.stringify(
@@ -508,13 +430,6 @@ function canonicalRow(row) {
       .sort()
       .map((key) => [key, row[key] === undefined ? null : row[key]])
   );
-}
-
-async function tableExists(client, table) {
-  const rows = await client.unsafe('select to_regclass($1) is not null as present', [
-    `public.${quoteIdent(table)}`,
-  ]);
-  return rows[0]?.present === true;
 }
 
 async function tableColumnDefs(client, table) {
@@ -589,17 +504,6 @@ async function insertTableRows(tx, table, rows) {
     );
   }
   return rows.length;
-}
-
-async function readJournal(client) {
-  const present = await client.unsafe(
-    "select to_regclass('drizzle.__drizzle_migrations') is not null as present"
-  );
-  if (present[0]?.present !== true) return null;
-  const rows = await client.unsafe(
-    'select id, hash, created_at::text as created_at from drizzle.__drizzle_migrations order by id'
-  );
-  return rows.map((row) => ({ hash: row.hash, createdAt: row.created_at }));
 }
 
 function summarizeJournal(journal) {
@@ -1244,6 +1148,7 @@ async function runApply(config, deps) {
   let sourceClient = null;
   let targetClient = null;
   let targetWriteClient = null;
+  let committed = false;
   try {
     sourceClient = await openSourceClient(config, deps);
     targetClient = await openTargetReadClient(config, deps);
@@ -1380,6 +1285,9 @@ async function runApply(config, deps) {
           throw new SafeError('post_apply_parity_failed');
         }
       });
+      committed = true;
+      counts.copiedRows = copiedRows;
+      counts.copiedPrivateRows = 0;
     } catch (error) {
       const safe = error instanceof SafeError ? error : null;
       const cause = safeCauseCode(error);
@@ -1426,6 +1334,9 @@ async function runApply(config, deps) {
           environment: 'v1-staging',
           status: 'error',
           errorCode: 'post_apply_verification_failed',
+          applied: true,
+          verified: false,
+          appliedRows: copiedRows,
           blockers: shapeBlockers(dedupeBlockers(postBlockers)),
           counts,
         },
@@ -1447,6 +1358,25 @@ async function runApply(config, deps) {
       },
     };
   } catch (error) {
+    if (committed) {
+      const safe = error instanceof SafeError ? error : null;
+      const cause = safeCauseCode(error);
+      return {
+        exitCode: 1,
+        result: {
+          mode: 'apply',
+          environment: 'v1-staging',
+          status: 'error',
+          errorCode: 'post_apply_verification_failed',
+          applied: true,
+          verified: false,
+          appliedRows: counts.copiedRows,
+          ...(safe ? { detail: safe.safeCode } : {}),
+          ...(cause ? { causeCode: cause } : {}),
+          counts,
+        },
+      };
+    }
     return {
       exitCode: 1,
       result: errorResult('apply', counts, error, 'apply_failed'),
