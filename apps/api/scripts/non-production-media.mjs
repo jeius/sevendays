@@ -53,6 +53,7 @@ export { computeMediaInventoryDigest };
 
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const DEFAULT_CONTENT_TYPE = 'image/jpeg';
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '0:0:0:0:0:0:0:1']);
 
 const ENV = {
   sourceDatabaseUrl: 'NON_PROD_SOURCE_DATABASE_URL',
@@ -112,6 +113,12 @@ function optionalEnvTrimmed(env, name) {
 
 function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
+}
+
+function isLoopbackHost(hostname) {
+  const rawHost = String(hostname ?? '');
+  const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
+  return LOOPBACK_HOSTS.has(host.toLowerCase());
 }
 
 function expectedHeaders(object) {
@@ -313,6 +320,12 @@ export function loadConfig(argv, env = process.env) {
   }
   const destinationProjectRef =
     target === 'development' ? sourceProjectRef : requiredEnv(env, ENV.destinationProjectRef);
+  const observedSourcePoolerUsername =
+    isLoopbackHost(parsedSourceDatabase.hostname) && observedSourceProject === null
+      ? `postgres.${sourceProjectRef}`
+      : sourceDatabaseUser;
+  const observedDestinationPoolerUsername =
+    target === 'development' ? observedSourcePoolerUsername : `postgres.${destinationProjectRef}`;
 
   const sourceMedia = {
     accountId: requiredEnv(env, ENV.sourceMediaAccount),
@@ -341,6 +354,16 @@ export function loadConfig(argv, env = process.env) {
       destination: {
         accountId: destinationEndpoint.accountId,
         bucket: destinationEndpoint.bucket,
+      },
+    },
+    observedDatabase: {
+      source: {
+        poolerUsername: observedSourcePoolerUsername,
+        providerProjectRef: sourceProjectRef,
+      },
+      destination: {
+        poolerUsername: observedDestinationPoolerUsername,
+        providerProjectRef: destinationProjectRef,
       },
     },
     sourceDb: {
@@ -444,6 +467,7 @@ export async function reconcileMediaDryRun(input) {
       action,
       direction: input?.direction,
       observedMedia: input?.observedMedia,
+      observedDatabase: input?.observedDatabase,
     });
     if (!identity.valid) {
       return blockedResult(mode, environment, counts, identity.blockers);
@@ -476,6 +500,7 @@ export async function reconcileMediaApply(input) {
       action,
       direction: input?.direction,
       observedMedia: input?.observedMedia,
+      observedDatabase: input?.observedDatabase,
     });
     if (!identity.valid) {
       return blockedResult(mode, environment, counts, identity.blockers);
@@ -685,6 +710,7 @@ export async function runCli(argv, options = {}) {
       action: config.action,
       direction: config.direction,
       observedMedia: config.observedMedia,
+      observedDatabase: config.observedDatabase,
     });
     if (!identity.valid) {
       return {
@@ -723,6 +749,7 @@ export async function runCli(argv, options = {}) {
       action: config.action,
       direction: config.direction,
       observedMedia: config.observedMedia,
+      observedDatabase: config.observedDatabase,
       inventory,
       source: stores.source,
       destination: stores.destination,

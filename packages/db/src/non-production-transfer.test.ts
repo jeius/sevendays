@@ -112,6 +112,18 @@ describe('non-production direction policy', () => {
     expect(result.blockers).toEqual([]);
   });
 
+  it('rejects a non-pooler Development observed database username', () => {
+    const input = directionInput('development', {
+      observedDatabase: {
+        source: { poolerUsername: 'postgres', providerProjectRef: SOURCE_PROJECT },
+        destination: { poolerUsername: 'postgres', providerProjectRef: SOURCE_PROJECT },
+      },
+    });
+    expect(codes(validateNonProductionDirection(input))).toContain(
+      'database_pooler_username_invalid'
+    );
+  });
+
   it('rejects a Development database destination or schema/DB request', () => {
     const distinctProject = directionInput('development', {
       direction: { ...developmentDirection(), destinationProjectRef: DESTINATION_PROJECT },

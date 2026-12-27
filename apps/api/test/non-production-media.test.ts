@@ -1122,6 +1122,68 @@ describe('explicit CLI, no .env fallback, and Development database exclusion', (
     }
   });
 
+  it('fails closed when a Development source DB username is not a pinned project pooler user', async () => {
+    const stores = storesFor({ [GALLERY_KEY]: { bytes: 'source-bytes' } }, {});
+    let readRowsCalls = 0;
+    const { exitCode, result } = await media.runCli(['--target', 'development', '--dry-run'], {
+      env: validEnv('development', {
+        NON_PROD_SOURCE_DATABASE_URL:
+          'postgresql://postgres:fake-password@db.teaserref0000000001.supabase.co:5432/postgres',
+      }),
+      now: () => NOW,
+      readRows: async () => {
+        readRowsCalls += 1;
+        return singleKeyRows();
+      },
+      createStores: () => ({
+        source: stores.sourceStore,
+        destination: stores.destinationStore,
+      }),
+    });
+    expect(exitCode).toBe(1);
+    expect(result.status).toBe('blocked');
+    expect(codes(result)).toContain('database_pooler_username_invalid');
+    expect(readRowsCalls).toBe(0);
+    expect(stores.source.requests).toHaveLength(0);
+    expect(stores.destination.requests).toHaveLength(0);
+    expectRedacted(result, ['fake-password', 'db.teaserref0000000001.supabase.co']);
+  });
+
+  it('binds a loopback fixture source DB username to the single pinned Development project', async () => {
+    const loopbackEnv = validEnv('development', {
+      NON_PROD_SOURCE_DATABASE_URL:
+        'postgresql://postgres:fake-password@127.0.0.1:5432/sevendays_test',
+    });
+    const config = media.loadConfig(['--target', 'development', '--dry-run'], loopbackEnv);
+    expect(
+      (
+        config.observedDatabase as {
+          source: { poolerUsername: string; providerProjectRef: string };
+        }
+      ).source
+    ).toEqual({
+      poolerUsername: `postgres.${SOURCE_REF}`,
+      providerProjectRef: SOURCE_REF,
+    });
+    const stores = storesFor({ [GALLERY_KEY]: { bytes: 'source-bytes' } }, {});
+    let readRowsCalls = 0;
+    const { exitCode, result } = await media.runCli(['--target', 'development', '--dry-run'], {
+      env: loopbackEnv,
+      now: () => NOW,
+      readRows: async () => {
+        readRowsCalls += 1;
+        return singleKeyRows();
+      },
+      createStores: () => ({
+        source: stores.sourceStore,
+        destination: stores.destinationStore,
+      }),
+    });
+    expect(exitCode).toBe(0);
+    expect(result.status).toBe('ok');
+    expect(readRowsCalls).toBe(1);
+  });
+
   it('rejects same-project Staging identities before any database read', async () => {
     const fail = throwing('database');
     const { exitCode, result } = await media.runCli(['--target', 'v1-staging', '--dry-run'], {
