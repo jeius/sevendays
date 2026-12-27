@@ -66,6 +66,7 @@ import {
   parseExplicitConnection,
   quoteIdent,
   readJournal,
+  SafeError,
   tableExists,
   wrapReadOnlyTransactionClient,
 } from './v1-db-carry.mjs';
@@ -107,14 +108,6 @@ const BUSINESS_EXCLUDED_TABLES = [
   'testimonial_submissions',
 ];
 const PRIVATE_IDENTIFIER_COLUMNS = ['id', 'account_id', 'email', 'token', 'key', 'customer_email'];
-
-class SafeError extends Error {
-  constructor(code, detail) {
-    super(detail ?? code);
-    this.safeCode = code;
-    this.safeDetail = detail ?? null;
-  }
-}
 
 function safeCauseCode(error) {
   const code = error && typeof error === 'object' ? error.code : null;

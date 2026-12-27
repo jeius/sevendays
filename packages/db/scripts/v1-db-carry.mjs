@@ -79,7 +79,7 @@ const ENV = {
 
 export const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '0:0:0:0:0:0:0:1']);
 
-class SafeError extends Error {
+export class SafeError extends Error {
   constructor(code, detail) {
     super(detail ?? code);
     this.safeCode = code;

@@ -247,12 +247,20 @@ async function loadTransferModule(): Promise<TransferScriptModule> {
 
 async function loadV1CarryHelpers(): Promise<{
   createReadOnlySourceClient: (input: { connectionString: string; ca: string }) => Promise<unknown>;
+  SafeError: new (
+    code: string,
+    detail?: string
+  ) => Error & { safeCode: string; safeDetail: string | null };
 }> {
   return (await import(/* @vite-ignore */ V1_CARRY_MODULE_URL)) as {
     createReadOnlySourceClient: (input: {
       connectionString: string;
       ca: string;
     }) => Promise<unknown>;
+    SafeError: new (
+      code: string,
+      detail?: string
+    ) => Error & { safeCode: string; safeDetail: string | null };
   };
 }
 
@@ -2409,6 +2417,148 @@ describeCarry(
         await sourceClient.end({ timeout: 5 });
         await targetClient.end({ timeout: 5 });
       }
+    });
+
+    it('classifies predecessor configuration failures as configuration_error with redacted detail before any IO', async () => {
+      const validSource = 'postgres://syntheticuser:syntheticpass@localhost:5432/syntheticdb';
+      const validDestination =
+        'postgres://syntheticuser:syntheticpass@localhost:5432/syntheticdestination';
+      const cases: Array<{
+        name: string;
+        overrides: Record<string, string>;
+        errorCode?: string;
+        detail: string;
+      }> = [
+        {
+          name: 'malformed URL',
+          overrides: { NON_PROD_SOURCE_DATABASE_URL: 'synthetic not a valid url' },
+          detail: 'source database URL is invalid',
+        },
+        {
+          name: 'wrong protocol',
+          overrides: {
+            NON_PROD_SOURCE_DATABASE_URL:
+              'http://syntheticuser:syntheticpass@localhost:5432/syntheticdb',
+          },
+          detail: 'source database URL must use postgres:// or postgresql://',
+        },
+        {
+          name: 'missing host',
+          overrides: {
+            NON_PROD_SOURCE_DATABASE_URL:
+              'postgres://syntheticuser:syntheticpass@:5432/syntheticdb',
+          },
+          detail: 'source database URL is invalid',
+        },
+        {
+          name: 'missing user',
+          overrides: {
+            NON_PROD_SOURCE_DATABASE_URL: 'postgres://:syntheticpass@localhost:5432/syntheticdb',
+          },
+          detail: 'source database URL must include an explicit host, user, password, and database',
+        },
+        {
+          name: 'missing password',
+          overrides: {
+            NON_PROD_SOURCE_DATABASE_URL: 'postgres://syntheticuser@localhost:5432/syntheticdb',
+          },
+          detail: 'source database URL must include an explicit host, user, password, and database',
+        },
+        {
+          name: 'missing database',
+          overrides: {
+            NON_PROD_SOURCE_DATABASE_URL: 'postgres://syntheticuser:syntheticpass@localhost:5432/',
+          },
+          detail: 'source database URL must include an explicit host, user, password, and database',
+        },
+        {
+          name: 'invalid port',
+          overrides: {
+            NON_PROD_SOURCE_DATABASE_URL:
+              'postgres://syntheticuser:syntheticpass@localhost:0/syntheticdb',
+          },
+          detail: 'source database URL has an invalid port',
+        },
+        {
+          name: 'session pooler required',
+          overrides: {
+            NON_PROD_SOURCE_DATABASE_URL:
+              'postgres://syntheticuser:syntheticpass@db.example.test:6543/syntheticdb',
+          },
+          errorCode: 'session_pooler_required',
+          detail: 'source database connection must use the session pooler (port 5432)',
+        },
+        {
+          name: 'malformed destination URL',
+          overrides: {
+            NON_PROD_SOURCE_DATABASE_URL: validSource,
+            NON_PROD_DESTINATION_DATABASE_URL: 'synthetic not a valid url',
+          },
+          detail: 'destination database URL is invalid',
+        },
+      ];
+      for (const testCase of cases) {
+        const run = await runCarry(
+          'dry-run',
+          baseDbEnv(validSource, validDestination, testCase.overrides)
+        );
+        expect(run.code, testCase.name).toBe(1);
+        expect(run.result, testCase.name).toMatchObject({
+          mode: 'dry-run',
+          environment: 'v1-staging',
+          status: 'error',
+          errorCode: testCase.errorCode ?? 'configuration_error',
+          detail: testCase.detail,
+        });
+        expect(run.stdout, testCase.name).not.toContain('syntheticuser');
+        expect(run.stdout, testCase.name).not.toContain('syntheticpass');
+        expect(run.stdout, testCase.name).not.toContain('db.example.test');
+        for (const forbidden of forbiddenValues()) {
+          expect(run.stdout, testCase.name).not.toContain(forbidden);
+          expect(run.stderr, testCase.name).not.toContain(forbidden);
+        }
+        expect(run.stderr, testCase.name).not.toContain('BEGIN CERTIFICATE');
+      }
+    });
+
+    it('preserves predecessor SafeError classification and detail without trusting arbitrary errors', async () => {
+      const validSource = 'postgres://syntheticuser:syntheticpass@localhost:5432/syntheticdb';
+      const validDestination =
+        'postgres://syntheticuser:syntheticpass@localhost:5432/syntheticdestination';
+      const script = await loadTransferModule();
+      const helpers = await loadV1CarryHelpers();
+      const env = baseDbEnv(validSource, validDestination);
+      const predecessorError = new helpers.SafeError(
+        'unsafe_identifier_refused',
+        'synthetic unsafe identifier diagnostic'
+      );
+      const classified = await script.runCli(['--dry-run'], {
+        env,
+        createSourceClient: async () => {
+          throw predecessorError;
+        },
+      });
+      expect(classified.exitCode).toBe(1);
+      expect(classified.result).toMatchObject({
+        status: 'error',
+        errorCode: 'unsafe_identifier_refused',
+        detail: 'synthetic unsafe identifier diagnostic',
+      });
+
+      const arbitrary = await script.runCli(['--dry-run'], {
+        env,
+        createSourceClient: async () => {
+          throw new Error('arbitrary untrusted diagnostic text');
+        },
+      });
+      expect(arbitrary.exitCode).toBe(1);
+      expect(arbitrary.result).toMatchObject({
+        status: 'error',
+        errorCode: 'source_connection_failed',
+      });
+      expect(arbitrary.result.detail).toBeUndefined();
+      const arbitraryOutput = JSON.stringify(arbitrary.result);
+      expect(arbitraryOutput).not.toContain('arbitrary untrusted diagnostic text');
     });
 
     it('rejects missing, combined and old modes and never reads .env or predecessor env fallback', async () => {
