@@ -15,9 +15,15 @@ import {
 // session row, harmless by construction); no booking POSTs, no CMS writes
 // and no deploy capability. Every run requires explicit HTTPS origins for
 // the selected environment and attaches Access service credentials only to
-// those exact hosts.
+// those exact hosts. The Admin login document must be fetched directly: any
+// redirect on the actual browser request is aborted even same-origin so
+// redirected content cannot be fulfilled under the original /login URL.
 test.beforeEach(async ({ context }) => {
-  await attachAccessServiceToken(context, readSmokeConfig());
+  const config = readSmokeConfig();
+  await attachAccessServiceToken(context, {
+    ...config,
+    directDocumentUrls: [`${config.adminUrl}/login`],
+  });
 });
 
 // (1) The api's root-level liveness route, the JSON body is the route's

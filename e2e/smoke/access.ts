@@ -14,9 +14,12 @@ import type {
 // maxRedirects: 0, its Location is validated against the exact allowed HTTPS
 // origin, and cross-origin redirects are aborted before any second request so
 // credentials, cookies, request bodies and Access headers are never replayed
-// to another origin, even another approved application origin. Proven safe
-// same-origin redirects are followed with standard redirect method/body
-// semantics, and the response is fulfilled or aborted. Session cookies stay in
+// to another origin, even another approved application origin. Configured
+// required direct document navigations such as Admin /login abort on any
+// redirect, even same-origin, so redirected content cannot be fulfilled under
+// the original browser URL. Other proven safe same-origin redirects are
+// followed with standard redirect method/body semantics, and the response is
+// fulfilled or aborted. Session cookies stay in
 // the browser context cookie jar and are never attached to unapproved hosts.
 // A separate credential-free context remains available for denial checks, and
 // service workers are blocked so they cannot bypass route interception.
@@ -24,6 +27,7 @@ type AccessConfig = {
   allowedOrigins: string[];
   accessClientId?: string;
   accessClientSecret?: string;
+  directDocumentUrls?: readonly string[];
 };
 
 type AccessRequest = {
@@ -185,6 +189,23 @@ export function createAccessRouteHandler(
       return;
     }
 
+    const initialParsedUrl = parseUrl(request.url());
+    const initialIsRequiredDirectDocument =
+      initialParsedUrl !== null &&
+      typeof request.isNavigationRequest === 'function' &&
+      request.isNavigationRequest() &&
+      Array.isArray(config.directDocumentUrls) &&
+      config.directDocumentUrls.some((directUrl) => {
+        const required = parseUrl(directUrl);
+        return (
+          required !== null &&
+          required.protocol === 'https:' &&
+          required.origin === initialParsedUrl.origin &&
+          required.pathname === initialParsedUrl.pathname &&
+          required.search === initialParsedUrl.search
+        );
+      });
+
     let currentUrl = request.url();
     let currentMethod = initialMethod;
     let currentHeaders = initialHeaders;
@@ -241,6 +262,10 @@ export function createAccessRouteHandler(
       const status = response.status();
       const location = responseHeaderValue(response.headers(), 'location');
       if (status >= 300 && status < 400 && (isRedirectStatus(status) || location !== null)) {
+        if (initialIsRequiredDirectDocument) {
+          await route.abort('blockedbyclient');
+          return;
+        }
         const next = resolveApprovedRedirect(location, currentUrl, config.allowedOrigins);
         if (!next || next.origin !== parsed.origin) {
           await route.abort('blockedbyclient');

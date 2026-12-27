@@ -2154,6 +2154,7 @@ function createSyntheticRequest(url, options = {}) {
     method: () => method,
     headers: () => headers,
     postDataBuffer: () => body,
+    isNavigationRequest: () => options.isNavigationRequest === true,
   };
 }
 
@@ -2794,6 +2795,117 @@ test('Access browser routing rejects cross-role redirects, 307/308 credential bo
   }
 });
 
+test('Access browser routing requires direct unredirected required document navigations', async () => {
+  const accessModule = await import('../../e2e/smoke/access.ts');
+  const admin = DEV_INVENTORY.origins.admin;
+  const landing = DEV_INVENTORY.origins.landing;
+  const config = {
+    allowedOrigins: [landing, DEV_INVENTORY.origins.api, admin],
+    accessClientId: 'synthetic-client-id',
+    accessClientSecret: 'synthetic-client-secret',
+    directDocumentUrls: [`${admin}/login`],
+  };
+  const loginUrl = `${admin}/login`;
+
+  // Same-origin redirects away from the required direct Admin login document abort at the actual hop.
+  for (const status of [301, 302, 303, 307, 308]) {
+    for (const targetPath of ['/login-other', '/login?other=1', '/']) {
+      const destinationUrl = `${admin}${targetPath}`;
+      const { route, calls } = createSyntheticRoute();
+      const { context, calls: fetches } = createSyntheticRequestContext((url) =>
+        url === loginUrl
+          ? syntheticResponse(status, { location: destinationUrl })
+          : syntheticResponse(200, { 'content-type': 'text/html' })
+      );
+      await accessModule.createAccessRouteHandler(config, context)(
+        route,
+        createSyntheticRequest(loginUrl, { isNavigationRequest: true })
+      );
+      assert.equal(fetches.length, 1);
+      assert.equal(fetches[0].url, loginUrl);
+      assert.equal(fetches[0].options.maxRedirects, 0);
+      assert.equal(calls.abort.length, 1);
+      assert.equal(calls.fulfill.length, 0);
+      assert.equal(calls.continue.length, 0);
+      assert.equal(
+        fetches.some((call) => call.url === destinationUrl),
+        false
+      );
+    }
+  }
+
+  // A direct 200 required document still fulfills normally.
+  {
+    const finalResponse = syntheticResponse(200, { 'content-type': 'text/html' });
+    const { route, calls } = createSyntheticRoute();
+    const { context, calls: fetches } = createSyntheticRequestContext(() => finalResponse);
+    await accessModule.createAccessRouteHandler(config, context)(
+      route,
+      createSyntheticRequest(loginUrl, { isNavigationRequest: true })
+    );
+    assert.equal(fetches.length, 1);
+    assert.equal(fetches[0].url, loginUrl);
+    assert.equal(calls.fulfill.length, 1);
+    assert.equal(calls.fulfill[0].response, finalResponse);
+    assert.equal(calls.abort.length, 0);
+  }
+
+  // Ordinary same-origin document navigations outside the required direct URL still follow safely.
+  {
+    const sourceUrl = `${admin}/`;
+    const nextUrl = `${admin}/login?redirect=%2F`;
+    const finalResponse = syntheticResponse(200, { 'content-type': 'text/html' });
+    const { route, calls } = createSyntheticRoute();
+    const { context, calls: fetches } = createSyntheticRequestContext((url) =>
+      url === sourceUrl ? syntheticResponse(302, { location: nextUrl }) : finalResponse
+    );
+    await accessModule.createAccessRouteHandler(config, context)(
+      route,
+      createSyntheticRequest(sourceUrl, { isNavigationRequest: true })
+    );
+    assert.deepEqual(
+      fetches.map((call) => call.url),
+      [sourceUrl, nextUrl]
+    );
+    assert.equal(calls.fulfill.length, 1);
+    assert.equal(calls.abort.length, 0);
+  }
+
+  // Same-origin Admin auth POST redirect behavior remains intact.
+  {
+    const authUrl = `${admin}/api/auth/sign-in/email`;
+    const nextUrl = `${admin}/auth-next`;
+    const body = '{"email":"synthetic@example.invalid","password":"synthetic-password"}';
+    const finalResponse = syntheticResponse(200, { 'content-type': 'application/json' });
+    const { route, calls } = createSyntheticRoute();
+    const { context, calls: fetches } = createSyntheticRequestContext((url) =>
+      url === authUrl ? syntheticResponse(307, { location: nextUrl }) : finalResponse
+    );
+    await accessModule.createAccessRouteHandler(config, context)(
+      route,
+      createSyntheticRequest(authUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from(body),
+      })
+    );
+    assert.deepEqual(
+      fetches.map((call) => call.url),
+      [authUrl, nextUrl]
+    );
+    assert.equal(
+      fetches.every((call) => call.options.method === 'POST'),
+      true
+    );
+    assert.equal(
+      fetches.every((call) => Buffer.from(call.options.data).toString('utf8') === body),
+      true
+    );
+    assert.equal(calls.fulfill.length, 1);
+    assert.equal(calls.abort.length, 0);
+  }
+});
+
 test('attachAccessServiceToken installs the safe handler only with credentials and credential-free contexts block service workers', async () => {
   const accessModule = await import('../../e2e/smoke/access.ts');
   let registered = null;
@@ -3058,6 +3170,21 @@ test('production smoke verifies the Admin origin before credentials and validate
   );
 
   const source = readFileSync(join(ROOT, 'e2e/smoke/production.spec.ts'), 'utf8');
+  const beforeEachIndex = source.indexOf('test.beforeEach');
+  const directDocumentIndex = source.indexOf('directDocumentUrls');
+  assert.equal(
+    beforeEachIndex !== -1 &&
+      directDocumentIndex !== -1 &&
+      beforeEachIndex < directDocumentIndex &&
+      directDocumentIndex < source.indexOf("test('api /health"),
+    true,
+    'production smoke must attach the required direct Admin login document policy in beforeEach'
+  );
+  assert.match(
+    source,
+    /directDocumentUrls\s*:\s*\[\s*`\$\{config\.adminUrl\}\/login`\s*\]/,
+    'the exact Admin login URL must be registered as a required direct document navigation'
+  );
   const signInStart = source.indexOf("test('a smoke-staff sign-in");
   assert.notEqual(signInStart, -1, 'sign-in smoke test must exist');
   const signInBlock = source.slice(signInStart);
