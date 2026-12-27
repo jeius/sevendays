@@ -10,6 +10,11 @@ const OTHER_SHA = '2222222222222222222222222222222222222222';
 const STAGING_SHA = '3333333333333333333333333333333333333333';
 const DEV_PROJECT_REF = 'devprojectref0000001';
 const STAGING_PROJECT_REF = 'stagingproj000000001';
+const CREDENTIAL_PROBES = [
+  'postgres://user:pass@example.invalid/db?token=probe-db-credential',
+  'https://r2.example.invalid/object?X-Amz-Signature=probe-signed-credential',
+];
+const SENTRY_DSN_PROBE = 'https://probe-key:probe-pass@o0.ingest.sentry.io/0';
 
 const DEVELOPMENT_INPUT = {
   event: 'push',
@@ -174,6 +179,16 @@ function createMutatingAdapter() {
       calls.push(structuredClone(target));
     },
   };
+}
+
+function resolveAndMaybeMutate(input, adapter) {
+  try {
+    const target = resolveTarget(input);
+    adapter.mutate(target);
+    return null;
+  } catch (error) {
+    return error;
+  }
 }
 
 test('main push resolves Development only and calls the mutating adapter once', () => {
@@ -620,4 +635,286 @@ test('has no default target and returns only the documented credential-free fiel
   assert.deepEqual(target, DEVELOPMENT_TARGET);
   assert.equal(JSON.stringify(target).includes('synthetic-secret-token'), false);
   assert.equal(JSON.stringify(target).includes('postgres://'), false);
+});
+
+test('rejects matching malformed sentry project identifiers and never calls the mutating adapter', () => {
+  const malformedSentryProjects = [
+    SENTRY_DSN_PROBE,
+    'sevendays.dev',
+    'Sevendays-Dev',
+    'sevendays dev',
+    '-sevendays',
+    'sevendays-',
+    'a'.repeat(65),
+  ];
+
+  for (const [index, value] of malformedSentryProjects.entries()) {
+    const input = developmentInput();
+    input.inventory.sentryProject = value;
+    input.build.sentryProject = value;
+    const adapter = createMutatingAdapter();
+    const error = resolveAndMaybeMutate(input, adapter);
+
+    assert.equal(
+      error instanceof Error,
+      true,
+      `malformed sentry project case ${index}: expected rejection`
+    );
+    assert.equal(
+      adapter.calls.length,
+      0,
+      `malformed sentry project case ${index}: mutating adapter must not be called`
+    );
+    assert.equal(
+      error instanceof Error && /sentry/i.test(error.message),
+      true,
+      `malformed sentry project case ${index}: refusal reason category`
+    );
+    assert.equal(
+      error instanceof Error && error.message.includes(value),
+      false,
+      `malformed sentry project case ${index}: refusal must not echo the rejected value`
+    );
+  }
+});
+
+test('refusal diagnostics are field and reason only and omit unverified values', () => {
+  const rows = [
+    {
+      name: 'unrecognized event',
+      mutate: (input, value) => {
+        input.event = value;
+      },
+    },
+    {
+      name: 'untrusted ref',
+      mutate: (input, value) => {
+        input.ref = value;
+      },
+    },
+    {
+      name: 'rerun attempt',
+      mutate: (input, value) => {
+        input.runAttempt = value;
+      },
+    },
+    {
+      name: 'invalid source SHA',
+      mutate: (input, value) => {
+        input.sha = value;
+      },
+    },
+    {
+      name: 'failed checks status',
+      mutate: (input, value) => {
+        input.checks.status = value;
+      },
+    },
+    {
+      name: 'approval status',
+      base: 'v1-staging',
+      mutate: (input, value) => {
+        input.approval.status = value;
+      },
+    },
+    {
+      name: 'approval identity',
+      base: 'v1-staging',
+      mutate: (input, value) => {
+        input.approval.identity = value;
+      },
+    },
+    {
+      name: 'approval environment',
+      base: 'v1-staging',
+      mutate: (input, value) => {
+        input.approval.environment = value;
+      },
+    },
+    {
+      name: 'approval SHA',
+      base: 'v1-staging',
+      mutate: (input, value) => {
+        input.approval.sha = value;
+      },
+    },
+    {
+      name: 'inventory environment',
+      mutate: (input, value) => {
+        input.inventory.environment = value;
+      },
+    },
+    {
+      name: 'inventory worker',
+      mutate: (input, value) => {
+        input.inventory.workers.landing = value;
+      },
+    },
+    {
+      name: 'inventory API binding',
+      mutate: (input, value) => {
+        input.inventory.apiBinding = value;
+      },
+    },
+    {
+      name: 'inventory bucket',
+      mutate: (input, value) => {
+        input.inventory.bucket = value;
+      },
+    },
+    {
+      name: 'inventory origin',
+      mutate: (input, value) => {
+        input.inventory.origins.landing = value;
+      },
+    },
+    {
+      name: 'inventory sentry project',
+      mutate: (input, value) => {
+        input.inventory.sentryProject = value;
+      },
+    },
+    {
+      name: 'inventory account',
+      mutate: (input, value) => {
+        input.inventory.accountId = value;
+      },
+    },
+    {
+      name: 'inventory project',
+      mutate: (input, value) => {
+        input.inventory.projectRef = value;
+      },
+    },
+    {
+      name: 'build environment',
+      mutate: (input, value) => {
+        input.build.environment = value;
+      },
+    },
+    {
+      name: 'build SHA',
+      mutate: (input, value) => {
+        input.build.sha = value;
+      },
+    },
+    {
+      name: 'build account',
+      mutate: (input, value) => {
+        input.build.accountId = value;
+      },
+    },
+    {
+      name: 'build worker',
+      mutate: (input, value) => {
+        input.build.workers.landing = value;
+      },
+    },
+    {
+      name: 'build API binding',
+      mutate: (input, value) => {
+        input.build.apiBindings.landing = value;
+      },
+    },
+    {
+      name: 'build bucket',
+      mutate: (input, value) => {
+        input.build.bucket = value;
+      },
+    },
+    {
+      name: 'build project',
+      mutate: (input, value) => {
+        input.build.projectRef = value;
+      },
+    },
+    {
+      name: 'build origin',
+      mutate: (input, value) => {
+        input.build.origins.landing = value;
+      },
+    },
+    {
+      name: 'build sentry project',
+      mutate: (input, value) => {
+        input.build.sentryProject = value;
+      },
+    },
+  ];
+
+  for (const [index, value] of CREDENTIAL_PROBES.entries()) {
+    for (const row of rows) {
+      const input = row.base === 'v1-staging' ? stagingInput() : developmentInput();
+      row.mutate(input, value);
+      const adapter = createMutatingAdapter();
+      const error = resolveAndMaybeMutate(input, adapter);
+
+      assert.equal(error instanceof Error, true, `${row.name} case ${index}: expected rejection`);
+      assert.equal(
+        adapter.calls.length,
+        0,
+        `${row.name} case ${index}: mutating adapter must not be called`
+      );
+      assert.equal(
+        error instanceof Error && /https?:\/\/|postgres:\/\//i.test(error.message),
+        false,
+        `${row.name} case ${index}: refusal must not echo a URL`
+      );
+      assert.equal(
+        error instanceof Error && error.message.includes(value),
+        false,
+        `${row.name} case ${index}: refusal must not echo the rejected value`
+      );
+    }
+  }
+});
+
+test('rejects unexpected role keys in inventory and build maps and never calls the mutating adapter', () => {
+  const rows = [
+    {
+      name: 'extra inventory worker role',
+      mutate: (input) => {
+        input.inventory.workers.backup = 'sevendays-v1-api';
+      },
+    },
+    {
+      name: 'extra inventory origin role',
+      mutate: (input) => {
+        input.inventory.origins.backup = 'sevendays-v1-api';
+      },
+    },
+    {
+      name: 'extra build worker role',
+      mutate: (input) => {
+        input.build.workers.backup = 'sevendays-v1-api';
+      },
+    },
+    {
+      name: 'extra build API binding role',
+      mutate: (input) => {
+        input.build.apiBindings.backup = 'sevendays-v1-api';
+      },
+    },
+    {
+      name: 'extra build origin role',
+      mutate: (input) => {
+        input.build.origins.backup = 'sevendays-v1-api';
+      },
+    },
+  ];
+
+  for (const row of rows) {
+    const input = developmentInput();
+    row.mutate(input);
+    const adapter = createMutatingAdapter();
+    const error = resolveAndMaybeMutate(input, adapter);
+
+    assert.equal(error instanceof Error, true, `${row.name}: expected rejection`);
+    assert.equal(adapter.calls.length, 0, `${row.name}: mutating adapter must not be called`);
+    assert.equal(
+      error instanceof Error && /role keys/i.test(error.message),
+      true,
+      `${row.name}: refusal reason category`
+    );
+  }
 });

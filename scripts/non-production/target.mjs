@@ -21,7 +21,7 @@
  * @property {string} bucket - Exact private R2 bucket name.
  * @property {string} projectRef - 20-character Supabase project ref.
  * @property {{landing: string, admin: string, api: string}} origins - Exact HTTPS workers.dev origins.
- * @property {string} sentryProject - Exact environment Sentry project.
+ * @property {string} sentryProject - Approved Sentry project identifier (lowercase letters, digits, hyphens, underscores; 1-64 chars, starting and ending alphanumeric).
  *
  * @typedef {object} TargetApproval
  * @property {string} status - Must be `"approved"`.
@@ -41,7 +41,7 @@
  * @property {string} bucket - Observed R2 bucket name.
  * @property {string} projectRef - Observed Supabase project ref.
  * @property {{landing: string, admin: string, api: string}} origins - Observed origins.
- * @property {string} sentryProject - Observed Sentry project.
+ * @property {string} sentryProject - Observed Sentry project identifier in the approved format.
  *
  * @typedef {object} TargetInput
  * @property {string} event - GitHub event name; only `push` and `workflow_dispatch` can resolve.
@@ -72,6 +72,7 @@ const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const ACCOUNT_ID_PATTERN = /^[0-9a-f]{32}$/;
 const PROJECT_REF_PATTERN = /^[a-z0-9]{20}$/;
 const SUBDOMAIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+const SENTRY_PROJECT_PATTERN = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/;
 
 const TARGET_POLICY = Object.freeze({
   development: Object.freeze({
@@ -108,6 +109,14 @@ function expectNonBlankString(value, message) {
   }
 }
 
+function assertExactRoleKeys(record, expectedRoles, field) {
+  const keys = Object.keys(record);
+  const unexpected = keys.some((key) => !expectedRoles.includes(key));
+  if (keys.length !== expectedRoles.length || unexpected) {
+    fail(`${field} must contain only the approved role keys`);
+  }
+}
+
 function policyFor(environment) {
   if (environment !== 'development' && environment !== 'v1-staging') {
     fail(
@@ -119,14 +128,14 @@ function policyFor(environment) {
 
 function assertExactOrigin(origin, workerName, label, role) {
   if (typeof origin !== 'string' || origin === '' || origin !== origin.trim()) {
-    fail(`${label} ${role} origin must be an exact HTTPS workers.dev origin for ${workerName}`);
+    fail(`${label} ${role} origin must be an exact HTTPS workers.dev origin`);
   }
 
   let parsed;
   try {
     parsed = new URL(origin);
   } catch {
-    fail(`${label} ${role} origin must be an exact HTTPS workers.dev origin for ${workerName}`);
+    fail(`${label} ${role} origin must be an exact HTTPS workers.dev origin`);
   }
 
   if (
@@ -138,7 +147,7 @@ function assertExactOrigin(origin, workerName, label, role) {
     parsed.search !== '' ||
     parsed.hash !== ''
   ) {
-    fail(`${label} ${role} origin must be an exact HTTPS workers.dev origin for ${workerName}`);
+    fail(`${label} ${role} origin must be an exact HTTPS workers.dev origin`);
   }
 
   const labels = parsed.hostname.split('.');
@@ -149,7 +158,7 @@ function assertExactOrigin(origin, workerName, label, role) {
     labels[3] !== 'dev' ||
     !SUBDOMAIN_PATTERN.test(labels[1])
   ) {
-    fail(`${label} ${role} origin hostname must be ${workerName}.<account-subdomain>.workers.dev`);
+    fail(`${label} ${role} origin hostname must match the named Worker on workers.dev`);
   }
 
   return labels[1];
@@ -164,9 +173,7 @@ function validateInventory(inventory, environment, policy) {
     'inventory identity "id" is required from independent verification'
   );
   if (inventory.environment !== environment) {
-    fail(
-      `inventory environment "${String(inventory.environment)}" does not match requested environment "${environment}"`
-    );
+    fail('inventory environment does not match the requested environment');
   }
   if (typeof inventory.accountId !== 'string' || !ACCOUNT_ID_PATTERN.test(inventory.accountId)) {
     fail('inventory accountId must be a 32-character lowercase hex Cloudflare account ID');
@@ -174,20 +181,17 @@ function validateInventory(inventory, environment, policy) {
   if (!isRecord(inventory.workers)) {
     fail(`inventory workers must name landing, admin and api for ${policy.label}`);
   }
+  assertExactRoleKeys(inventory.workers, ROLES, 'inventory.workers');
   for (const role of ROLES) {
     if (inventory.workers[role] !== policy.workers[role]) {
-      fail(
-        `inventory worker ${role} is "${String(inventory.workers[role])}", expected "${policy.workers[role]}"`
-      );
+      fail(`inventory worker ${role} does not match the approved Worker name`);
     }
   }
   if (inventory.apiBinding !== policy.workers.api) {
-    fail(
-      `inventory apiBinding is "${String(inventory.apiBinding)}", expected "${policy.workers.api}"`
-    );
+    fail('inventory apiBinding does not match the approved API Worker');
   }
   if (inventory.bucket !== policy.bucket) {
-    fail(`inventory bucket is "${String(inventory.bucket)}", expected "${policy.bucket}"`);
+    fail('inventory bucket does not match the approved bucket');
   }
   if (typeof inventory.projectRef !== 'string' || !PROJECT_REF_PATTERN.test(inventory.projectRef)) {
     fail('inventory projectRef must be a 20-character lowercase Supabase project ref');
@@ -195,6 +199,7 @@ function validateInventory(inventory, environment, policy) {
   if (!isRecord(inventory.origins)) {
     fail(`inventory origins must name landing, admin and api for ${policy.label}`);
   }
+  assertExactRoleKeys(inventory.origins, ROLES, 'inventory.origins');
   const subdomains = new Set();
   for (const role of ROLES) {
     subdomains.add(
@@ -204,7 +209,12 @@ function validateInventory(inventory, environment, policy) {
   if (subdomains.size !== 1) {
     fail(`inventory origins must share one workers.dev account subdomain for ${policy.label}`);
   }
-  expectNonBlankString(inventory.sentryProject, 'inventory sentryProject is required');
+  if (
+    typeof inventory.sentryProject !== 'string' ||
+    !SENTRY_PROJECT_PATTERN.test(inventory.sentryProject)
+  ) {
+    fail('inventory sentryProject must be an approved Sentry project identifier');
+  }
 }
 
 function validateApproval(approval, sha) {
@@ -212,18 +222,16 @@ function validateApproval(approval, sha) {
     fail('V1 Staging requires a recorded approval identity and status');
   }
   if (approval.status !== 'approved') {
-    fail(`V1 Staging approval status must be "approved", got "${String(approval.status)}"`);
+    fail('V1 Staging approval status must be approved');
   }
   if (approval.identity !== 'jeius') {
-    fail(`V1 Staging approval identity must be "jeius", got "${String(approval.identity)}"`);
+    fail('V1 Staging approval identity is not authorized');
   }
   if (approval.environment !== 'v1-staging') {
-    fail(
-      `V1 Staging approval must be recorded for "v1-staging", got "${String(approval.environment)}"`
-    );
+    fail('V1 Staging approval environment does not match the destination');
   }
   if (approval.sha !== sha) {
-    fail(`V1 Staging approval sha "${String(approval.sha)}" must match source SHA "${sha}"`);
+    fail('V1 Staging approval sha does not match the source SHA');
   }
 }
 
@@ -232,58 +240,49 @@ function validateBuild(build, { environment, sha, inventory }) {
     fail('observed build metadata is required');
   }
   if (build.environment !== environment) {
-    fail(
-      `build environment "${String(build.environment)}" does not match requested environment "${environment}"`
-    );
+    fail('build environment does not match the requested environment');
   }
   if (build.sha !== sha) {
-    fail(`build sha "${String(build.sha)}" does not match source SHA "${sha}"`);
+    fail('build sha does not match the source SHA');
   }
   if (build.accountId !== inventory.accountId) {
-    fail(
-      `build accountId "${String(build.accountId)}" does not match pinned inventory account "${inventory.accountId}"`
-    );
+    fail('build accountId does not match pinned inventory');
   }
   if (!isRecord(build.workers)) {
     fail('build workers must name landing, admin and api');
   }
+  assertExactRoleKeys(build.workers, ROLES, 'build.workers');
   for (const role of ROLES) {
     if (build.workers[role] !== inventory.workers[role]) {
-      fail(
-        `build worker ${role} is "${String(build.workers[role])}", expected "${inventory.workers[role]}"`
-      );
+      fail(`build worker ${role} does not match pinned inventory`);
     }
   }
   if (!isRecord(build.apiBindings)) {
     fail('build apiBindings must record the landing and admin API service bindings');
   }
+  assertExactRoleKeys(build.apiBindings, FRONTEND_ROLES, 'build.apiBindings');
   for (const role of FRONTEND_ROLES) {
     if (build.apiBindings[role] !== inventory.apiBinding) {
-      fail(
-        `build api binding for ${role} is "${String(build.apiBindings[role])}", expected "${inventory.apiBinding}"`
-      );
+      fail(`build api binding for ${role} does not match pinned inventory`);
     }
   }
   if (build.bucket !== inventory.bucket) {
-    fail(`build bucket is "${String(build.bucket)}", expected "${inventory.bucket}"`);
+    fail('build bucket does not match pinned inventory');
   }
   if (build.projectRef !== inventory.projectRef) {
-    fail(`build projectRef is "${String(build.projectRef)}", expected "${inventory.projectRef}"`);
+    fail('build projectRef does not match pinned inventory');
   }
   if (!isRecord(build.origins)) {
     fail('build origins must name landing, admin and api');
   }
+  assertExactRoleKeys(build.origins, ROLES, 'build.origins');
   for (const role of ROLES) {
     if (build.origins[role] !== inventory.origins[role]) {
-      fail(
-        `build origin for ${role} must exactly equal pinned inventory origin "${inventory.origins[role]}", got "${String(build.origins[role])}"`
-      );
+      fail(`build origin for ${role} must exactly equal the pinned inventory origin`);
     }
   }
   if (build.sentryProject !== inventory.sentryProject) {
-    fail(
-      `build sentryProject is "${String(build.sentryProject)}", expected "${inventory.sentryProject}"`
-    );
+    fail('build sentryProject does not match pinned inventory');
   }
 }
 
@@ -311,21 +310,19 @@ export function resolveTarget(input) {
     fail('pull request events have no release target');
   }
   if (event !== 'push' && event !== 'workflow_dispatch') {
-    fail(`event "${event}" has no release target`);
+    fail('event has no release target');
   }
   if (ref !== 'refs/heads/main') {
-    fail(`ref "${String(ref)}" is not the trusted workflow ref refs/heads/main`);
+    fail('ref is not the trusted workflow ref refs/heads/main');
   }
   if (runAttempt !== 1) {
-    fail(`run attempt ${String(runAttempt)} is not a fresh run; reruns are rejected`);
+    fail('runAttempt must be 1; reruns are rejected');
   }
   if (environment === 'development' && event !== 'push') {
-    fail(`event "${event}" cannot target Development; Development follows checked main pushes`);
+    fail('event cannot target Development; Development follows checked main pushes');
   }
   if (environment === 'v1-staging' && event !== 'workflow_dispatch') {
-    fail(
-      `event "${event}" cannot target V1 Staging; V1 Staging requires a manual approved release`
-    );
+    fail('event cannot target V1 Staging; V1 Staging requires a manual approved release');
   }
   if (typeof sha !== 'string' || !SHA_PATTERN.test(sha)) {
     fail('source sha must be a full 40-character lowercase hex commit SHA');
