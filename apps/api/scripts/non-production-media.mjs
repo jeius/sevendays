@@ -22,13 +22,17 @@
 //   NON_PROD_SOURCE_MEDIA_ENDPOINT_URL, NON_PROD_DESTINATION_MEDIA_ENDPOINT_URL
 //   NON_PROD_SOURCE_R2_ACCESS_KEY_ID, NON_PROD_SOURCE_R2_SECRET_ACCESS_KEY
 //   NON_PROD_DESTINATION_R2_ACCESS_KEY_ID, NON_PROD_DESTINATION_R2_SECRET_ACCESS_KEY
+//   NON_PROD_INVENTORY_FILE (protected JSON mount; independently verified
+//     target inventory validated with scripts/non-production/target.mjs)
 //   NON_PROD_GATE_FILE (--apply only; protected JSON mount)
 //
-// Output is redacted counts only ({referenced, identical, missing, conflicting,
-// copied, verified}) plus opaque blocker/error codes: never object keys,
-// bucket names, account IDs, endpoints, project refs, credentials, file paths
-// or row data. The source store exposes GET only (frozen); the destination
-// store exposes GET plus If-None-Match: * conditional PUT and never delete.
+// Output is redacted counts only ({referenced, identical, missing,
+// missingDestination, conflicting, copied, verified}) plus opaque digests and
+// blocker/error codes: never object keys, bucket names, account IDs, endpoints,
+// project refs, credentials, file paths or row data. The source store exposes
+// GET only (frozen); the destination store exposes GET plus If-None-Match: *
+// conditional PUT and never delete. Dry-run returns the canonical inventory
+// digest over referenced identity, size, checksum and normalized headers.
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import process from 'node:process';
@@ -42,6 +46,7 @@ import {
 import { readV1CarriedMediaRows } from '@sevendays/db/v1-db-media-source';
 import { buildDirectionBinding, parsePoolerProjectRef } from '@sevendays/db/v1-db-migration-plan';
 import { createReadOnlySourceClient } from '../../../packages/db/scripts/v1-db-carry.mjs';
+import { validateInventoryForEnvironment } from '../../../scripts/non-production/target.mjs';
 import {
   buildMediaInventoryFromRows,
   createDestinationStore,
@@ -70,6 +75,7 @@ const ENV = {
   sourceR2SecretAccessKey: 'NON_PROD_SOURCE_R2_SECRET_ACCESS_KEY',
   destinationR2AccessKeyId: 'NON_PROD_DESTINATION_R2_ACCESS_KEY_ID',
   destinationR2SecretAccessKey: 'NON_PROD_DESTINATION_R2_SECRET_ACCESS_KEY',
+  inventoryFile: 'NON_PROD_INVENTORY_FILE',
   gateFile: 'NON_PROD_GATE_FILE',
 };
 
@@ -111,6 +117,37 @@ function optionalEnvTrimmed(env, name) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+function readInventoryFile(env, environment) {
+  const filePath = requiredEnv(env, ENV.inventoryFile);
+  let raw;
+  try {
+    raw = readFileSync(filePath, 'utf8');
+  } catch {
+    throw new SafeError('configuration_error', `${ENV.inventoryFile} is missing or unreadable`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new SafeError('configuration_error', `${ENV.inventoryFile} is invalid JSON`);
+  }
+  try {
+    validateInventoryForEnvironment(parsed, environment);
+  } catch {
+    throw new SafeError(
+      'inventory_validation_failed',
+      'independently pinned inventory is invalid for the selected environment'
+    );
+  }
+  return {
+    id: parsed.id,
+    environment: parsed.environment,
+    accountId: parsed.accountId,
+    bucket: parsed.bucket,
+    projectRef: parsed.projectRef,
+  };
+}
+
 function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
@@ -121,10 +158,16 @@ function isLoopbackHost(hostname) {
   return LOOPBACK_HOSTS.has(host.toLowerCase());
 }
 
+function normalizedHeader(value, fallback) {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : fallback;
+}
+
 function expectedHeaders(object) {
   return {
-    contentType: object?.contentType || DEFAULT_CONTENT_TYPE,
-    cacheControl: object?.cacheControl || IMMUTABLE_CACHE_CONTROL,
+    contentType: normalizedHeader(object?.contentType, DEFAULT_CONTENT_TYPE),
+    cacheControl: normalizedHeader(object?.cacheControl, IMMUTABLE_CACHE_CONTROL),
   };
 }
 
@@ -134,14 +177,11 @@ function headersEqual(actual, expected) {
   );
 }
 
-function matchesObject(actual, sourceBytes, sourceHash, expected) {
-  if (!actual) return false;
-  if (actual.bytes.byteLength !== sourceBytes.byteLength) return false;
-  if (sha256(actual.bytes) !== sourceHash) return false;
-  return headersEqual(
-    { contentType: actual.contentType ?? null, cacheControl: actual.cacheControl ?? null },
-    expected
-  );
+function matchesObject(actual, entry) {
+  if (!actual || !entry) return false;
+  if (actual.bytes.byteLength !== entry.size) return false;
+  if (sha256(actual.bytes) !== entry.sha256) return false;
+  return actual.contentType === entry.contentType && actual.cacheControl === entry.cacheControl;
 }
 
 function zeroCounts(referenced = 0) {
@@ -149,6 +189,7 @@ function zeroCounts(referenced = 0) {
     referenced: Number.isInteger(referenced) && referenced >= 0 ? referenced : 0,
     identical: 0,
     missing: 0,
+    missingDestination: 0,
     conflicting: 0,
     copied: 0,
     verified: 0,
@@ -166,13 +207,14 @@ function shapeBlockers(blockers) {
   });
 }
 
-function blockedResult(mode, environment, counts, blockers) {
+function blockedResult(mode, environment, counts, blockers, extra = {}) {
   return {
     mode,
     environment: environment ?? null,
     status: 'blocked',
     counts,
     blockers: shapeBlockers(blockers),
+    ...extra,
   };
 }
 
@@ -274,6 +316,7 @@ export function loadConfig(argv, env = process.env) {
     }
   }
 
+  const inventoryIdentity = readInventoryFile(env, target);
   const sourceProjectRef = requiredEnv(env, ENV.sourceProjectRef);
   const sourceDatabaseUrl = requiredEnv(env, ENV.sourceDatabaseUrl);
   let parsedSourceDatabase;
@@ -345,6 +388,7 @@ export function loadConfig(argv, env = process.env) {
     environment: target,
     mode,
     action: NON_PRODUCTION_MEDIA_ACTION,
+    inventoryIdentity,
     direction: buildDirectionBinding({
       databasePin: { sourceProjectRef, destinationProjectRef },
       mediaPin: { source: sourceMedia, destination: destinationMedia },
@@ -399,7 +443,7 @@ export function createMediaStores(config, clients = {}) {
   };
 }
 
-async function preflightMedia({ keys, source, destination, counts }) {
+async function readSourceMetadata({ keys, source, counts }) {
   const items = [];
   for (const key of keys) {
     let sourceObject;
@@ -414,34 +458,55 @@ async function preflightMedia({ keys, source, destination, counts }) {
       continue;
     }
     const sourceBytes = sourceObject.bytes;
-    const sourceHash = sha256(sourceBytes);
-    const expected = expectedHeaders(sourceObject);
+    const headers = expectedHeaders(sourceObject);
+    items.push({
+      key,
+      status: 'source_ready',
+      entry: {
+        key,
+        size: sourceBytes.byteLength,
+        sha256: sha256(sourceBytes),
+        contentType: headers.contentType,
+        cacheControl: headers.cacheControl,
+      },
+    });
+  }
+  return items;
+}
+
+function inventoryDigestFromSourceItems(sourceItems) {
+  const entries = [];
+  for (const item of sourceItems) {
+    if (item.status !== 'source_ready' || !item.entry) return undefined;
+    entries.push(item.entry);
+  }
+  return computeMediaInventoryDigest(entries);
+}
+
+async function classifyDestination({ sourceItems, destination, counts }) {
+  for (const item of sourceItems) {
+    if (item.status !== 'source_ready') continue;
     let destinationObject;
     try {
-      destinationObject = await destination.get(key);
+      destinationObject = await destination.get(item.key);
     } catch (error) {
       throw asSafeError(error, 'destination_object_read_failed');
     }
     if (!destinationObject) {
-      items.push({
-        key,
-        status: 'create',
-        size: sourceBytes.byteLength,
-        sha256: sourceHash,
-        headers: expected,
-      });
+      counts.missingDestination += 1;
+      item.status = 'create';
       continue;
     }
-    if (matchesObject(destinationObject, sourceBytes, sourceHash, expected)) {
+    if (matchesObject(destinationObject, item.entry)) {
       counts.identical += 1;
       counts.verified += 1;
-      items.push({ key, status: 'identical' });
+      item.status = 'identical';
       continue;
     }
     counts.conflicting += 1;
-    items.push({ key, status: 'conflict' });
+    item.status = 'conflict';
   }
-  return items;
+  return sourceItems;
 }
 
 function preflightBlockers(counts) {
@@ -468,21 +533,28 @@ export async function reconcileMediaDryRun(input) {
       direction: input?.direction,
       observedMedia: input?.observedMedia,
       observedDatabase: input?.observedDatabase,
+      inventory: input?.inventoryIdentity,
     });
     if (!identity.valid) {
       return blockedResult(mode, environment, counts, identity.blockers);
     }
-    await preflightMedia({
+    const sourceItems = await readSourceMetadata({
       keys,
       source: input.source,
+      counts,
+    });
+    const digest = inventoryDigestFromSourceItems(sourceItems);
+    await classifyDestination({
+      sourceItems,
       destination: input.destination,
       counts,
     });
     const blockers = preflightBlockers(counts);
+    const extra = digest === undefined ? {} : { digest };
     if (blockers.length > 0) {
-      return blockedResult(mode, environment, counts, blockers);
+      return blockedResult(mode, environment, counts, blockers, extra);
     }
-    return { mode, environment, status: 'ok', counts };
+    return { mode, environment, status: 'ok', counts, ...extra };
   } catch (error) {
     return errorResult(mode, environment, counts, error, 'reconciliation_failed');
   }
@@ -501,17 +573,16 @@ export async function reconcileMediaApply(input) {
       direction: input?.direction,
       observedMedia: input?.observedMedia,
       observedDatabase: input?.observedDatabase,
+      inventory: input?.inventoryIdentity,
     });
     if (!identity.valid) {
       return blockedResult(mode, environment, counts, identity.blockers);
     }
-    const inventoryDigest = computeMediaInventoryDigest(keys);
     const gateRecord = input?.gateRecord;
     const gateContext = {
       action,
       environment,
       direction: input?.direction,
-      inventoryDigest,
       now: nowValue(input?.now),
     };
     const initialGate = validateNonProductionGateRecord(gateRecord, gateContext);
@@ -519,30 +590,45 @@ export async function reconcileMediaApply(input) {
       return blockedResult(mode, environment, counts, initialGate.blockers);
     }
 
-    const items = await preflightMedia({
+    const sourceItems = await readSourceMetadata({
       keys,
       source: input.source,
+      counts,
+    });
+    if (counts.missing > 0) {
+      return blockedResult(mode, environment, counts, [
+        { code: 'missing_source', count: counts.missing },
+      ]);
+    }
+    const digest = computeMediaInventoryDigest(sourceItems.map((item) => item.entry));
+    const freshGateRecord = () =>
+      typeof input?.readGateRecord === 'function'
+        ? readGateCallbackSafely(input.readGateRecord)
+        : gateRecord;
+
+    const preflightGate = validateNonProductionGateRecord(freshGateRecord(), {
+      action,
+      environment,
+      direction: input?.direction,
+      inventoryDigest: digest,
+      now: nowValue(input?.now),
+    });
+    if (!preflightGate.valid) {
+      return blockedResult(mode, environment, counts, preflightGate.blockers, { digest });
+    }
+
+    await classifyDestination({
+      sourceItems,
       destination: input.destination,
       counts,
     });
     const blockers = preflightBlockers(counts);
     if (blockers.length > 0) {
-      return blockedResult(mode, environment, counts, blockers);
+      return blockedResult(mode, environment, counts, blockers, { digest });
     }
 
-    for (const item of items) {
+    for (const item of sourceItems) {
       if (item.status !== 'create') continue;
-      let activeGate = gateRecord;
-      if (typeof input?.readGateRecord === 'function') {
-        activeGate = readGateCallbackSafely(input.readGateRecord);
-      }
-      const writeGate = validateNonProductionGateRecord(activeGate, {
-        ...gateContext,
-        now: nowValue(input?.now),
-      });
-      if (!writeGate.valid) {
-        return blockedResult(mode, environment, counts, writeGate.blockers);
-      }
 
       let sourceObject;
       try {
@@ -569,9 +655,9 @@ export async function reconcileMediaApply(input) {
       const sourceHash = sha256(sourceBytes);
       const expected = expectedHeaders(sourceObject);
       if (
-        sourceBytes.byteLength !== item.size ||
-        sourceHash !== item.sha256 ||
-        !headersEqual(expected, item.headers)
+        sourceBytes.byteLength !== item.entry.size ||
+        sourceHash !== item.entry.sha256 ||
+        !headersEqual(expected, item.entry)
       ) {
         return errorResult(
           mode,
@@ -580,6 +666,30 @@ export async function reconcileMediaApply(input) {
           new SafeError('source_object_changed'),
           'source_object_changed'
         );
+      }
+
+      // Re-read and revalidate authorization with a fresh clock after the
+      // source download and immediately before the conditional create.
+      const writeGate = validateNonProductionGateRecord(freshGateRecord(), {
+        action,
+        environment,
+        direction: input?.direction,
+        inventoryDigest: digest,
+        now: nowValue(input?.now),
+      });
+      if (!writeGate.valid) {
+        return blockedResult(mode, environment, counts, writeGate.blockers, { digest });
+      }
+      const identityAtWrite = validateNonProductionDirection({
+        environment,
+        action,
+        direction: input?.direction,
+        observedMedia: input?.observedMedia,
+        observedDatabase: input?.observedDatabase,
+        inventory: input?.inventoryIdentity,
+      });
+      if (!identityAtWrite.valid) {
+        return blockedResult(mode, environment, counts, identityAtWrite.blockers, { digest });
       }
 
       let putResult;
@@ -616,7 +726,7 @@ export async function reconcileMediaApply(input) {
             'destination_raced_missing'
           );
         }
-        if (matchesObject(destinationObject, sourceBytes, sourceHash, expected)) {
+        if (matchesObject(destinationObject, item.entry)) {
           counts.identical += 1;
           counts.verified += 1;
           continue;
@@ -648,7 +758,7 @@ export async function reconcileMediaApply(input) {
           'destination_object_read_failed'
         );
       }
-      if (!createdObject || !matchesObject(createdObject, sourceBytes, sourceHash, expected)) {
+      if (!createdObject || !matchesObject(createdObject, item.entry)) {
         return errorResult(
           mode,
           environment,
@@ -661,7 +771,7 @@ export async function reconcileMediaApply(input) {
       counts.verified += 1;
     }
 
-    return { mode, environment, status: 'ok', counts };
+    return { mode, environment, status: 'ok', counts, digest };
   } catch (error) {
     return errorResult(mode, environment, counts, error, 'reconciliation_failed');
   }
@@ -711,6 +821,7 @@ export async function runCli(argv, options = {}) {
       direction: config.direction,
       observedMedia: config.observedMedia,
       observedDatabase: config.observedDatabase,
+      inventory: config.inventoryIdentity,
     });
     if (!identity.valid) {
       return {
@@ -750,6 +861,7 @@ export async function runCli(argv, options = {}) {
       direction: config.direction,
       observedMedia: config.observedMedia,
       observedDatabase: config.observedDatabase,
+      inventoryIdentity: config.inventoryIdentity,
       inventory,
       source: stores.source,
       destination: stores.destination,

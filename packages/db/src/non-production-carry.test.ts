@@ -38,10 +38,16 @@ const TRANSFER_SCRIPT = fileURLToPath(
 const TRANSFER_MODULE_URL = pathToFileURL(TRANSFER_SCRIPT).href;
 const V1_CARRY_MODULE_URL = new URL('../scripts/v1-db-carry.mjs', import.meta.url).href;
 
-const SOURCE_REF = 'teaserref0000000001';
-const DESTINATION_REF = 'destref00000000002';
-const SOURCE_MEDIA = { accountId: 'acct-teaser-0001', bucket: 'sevendays-media-teaser' };
-const DESTINATION_MEDIA = { accountId: 'acct-dest-0002', bucket: 'sevendays-v1-staging-media' };
+const SOURCE_REF = 'teaserprojectref0001';
+const DESTINATION_REF = 'stagingprojectref001';
+const SOURCE_MEDIA = {
+  accountId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  bucket: 'sevendays-media-teaser',
+};
+const DESTINATION_MEDIA = {
+  accountId: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+  bucket: 'sevendays-v1-staging-media',
+};
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 
 const PRIVATE_TABLES = [
@@ -212,6 +218,31 @@ type TransferScriptModule = {
 
 const openedDatabases: FixtureDb[] = [];
 let gateDir = '';
+let inventoryDir = '';
+let stagingInventoryFile = '';
+
+function stagingInventory() {
+  return {
+    id: 'synthetic-inventory-v1-staging-001',
+    environment: 'v1-staging',
+    accountId: DESTINATION_MEDIA.accountId,
+    workers: {
+      landing: 'sevendays-v1-staging-landing',
+      admin: 'sevendays-v1-staging-admin',
+      api: 'sevendays-v1-staging-api',
+    },
+    apiBinding: 'sevendays-v1-staging-api',
+    bucket: DESTINATION_MEDIA.bucket,
+    projectRef: DESTINATION_REF,
+    origins: {
+      landing: 'https://sevendays-v1-staging-landing.sevendays-nonprod.workers.dev',
+      admin: 'https://sevendays-v1-staging-admin.sevendays-nonprod.workers.dev',
+      api: 'https://sevendays-v1-staging-api.sevendays-nonprod.workers.dev',
+    },
+    sentryProject: 'sevendays-v1-staging',
+    rateLimitNamespaces: { development: '2001', 'v1-staging': '2002' },
+  };
+}
 
 function requireFixtures() {
   if (!SOURCE_BASE_URL || !TARGET_BASE_URL || !SOURCE_CA_FILE || !TARGET_CA_FILE) {
@@ -377,6 +408,7 @@ function baseDbEnv(
     NON_PROD_SOURCE_MEDIA_BUCKET: SOURCE_MEDIA.bucket,
     NON_PROD_DESTINATION_MEDIA_ACCOUNT_ID: DESTINATION_MEDIA.accountId,
     NON_PROD_DESTINATION_MEDIA_BUCKET: DESTINATION_MEDIA.bucket,
+    NON_PROD_INVENTORY_FILE: stagingInventoryFile,
     ...overrides,
   };
 }
@@ -402,6 +434,7 @@ function mediaEnv(
     NON_PROD_SOURCE_R2_SECRET_ACCESS_KEY: 'synthetic-source-secret-access-key',
     NON_PROD_DESTINATION_R2_ACCESS_KEY_ID: 'synthetic-destination-access-key-id',
     NON_PROD_DESTINATION_R2_SECRET_ACCESS_KEY: 'synthetic-destination-secret-access-key',
+    NON_PROD_INVENTORY_FILE: stagingInventoryFile,
     ...(gateFile ? { NON_PROD_GATE_FILE: gateFile } : {}),
     ...overrides,
   };
@@ -540,6 +573,7 @@ function forbiddenValues(): string[] {
     DESTINATION_MEDIA.accountId,
     DESTINATION_MEDIA.bucket,
     gateDir,
+    stagingInventoryFile,
     SOURCE_PRIVATE.email,
     SOURCE_PRIVATE.passwordHash,
     SOURCE_PRIVATE.sessionToken,
@@ -1106,10 +1140,14 @@ function sha256(bytes: Uint8Array): string {
 
 beforeAll(async () => {
   gateDir = await mkdtemp(path.join(tmpdir(), 'sevendays-np-carry-gates-'));
+  inventoryDir = await mkdtemp(path.join(tmpdir(), 'sevendays-np-carry-inventory-'));
+  stagingInventoryFile = path.join(inventoryDir, 'staging-inventory.json');
+  await writeFile(stagingInventoryFile, JSON.stringify(stagingInventory()), 'utf8');
 });
 
 afterAll(async () => {
   if (gateDir) await rm(gateDir, { recursive: true, force: true });
+  if (inventoryDir) await rm(inventoryDir, { recursive: true, force: true });
 });
 
 afterEach(async () => {
@@ -2290,6 +2328,7 @@ describeCarry(
           exitCode: number;
           result: {
             status?: string;
+            digest?: string;
             counts?: Record<string, number>;
             blockers?: Blocker[];
           };
@@ -2307,11 +2346,27 @@ describeCarry(
             ...(gateRecord ? { readGateFile: () => gateRecord } : {}),
           });
 
+        const mediaDigest = computeMediaInventoryDigest(
+          expectedKeys.map((key) => {
+            const object = seed.get(key);
+            if (!object) throw new Error(`missing synthetic seed for ${key}`);
+            return {
+              key,
+              size: object.bytes.byteLength,
+              sha256: sha256(object.bytes),
+              contentType: object.contentType,
+              cacheControl: object.cacheControl,
+            };
+          })
+        );
+
         const mediaDry = await runMedia(['--target', 'v1-staging', '--dry-run']);
         expect(mediaDry.exitCode).toBe(0);
         expect(mediaDry.result.status).toBe('ok');
+        expect(mediaDry.result.digest).toBe(mediaDigest);
         expect(mediaDry.result.counts?.referenced).toBe(expectedKeys.length);
         expect(mediaDry.result.counts?.missing).toBe(0);
+        expect(mediaDry.result.counts?.missingDestination).toBe(expectedKeys.length);
         expect(mediaDry.result.counts?.conflicting).toBe(0);
         expect(destinationStore.objects.size).toBe(0);
 
@@ -2321,7 +2376,7 @@ describeCarry(
           environment: 'v1-staging',
           recordId: 'media-reconcile-record-0001',
           deadline: new Date(now.getTime() + 2 * 60 * 60 * 1000).toISOString(),
-          inventoryDigest: computeMediaInventoryDigest(expectedKeys),
+          inventoryDigest: mediaDigest,
           direction: directionBinding(),
           approval: {
             status: 'approved',
@@ -2337,11 +2392,13 @@ describeCarry(
         const mediaApply = await runMedia(['--target', 'v1-staging', '--apply'], mediaGate);
         expect(mediaApply.exitCode).toBe(0);
         expect(mediaApply.result.status).toBe('ok');
+        expect(mediaApply.result.digest).toBe(mediaDigest);
         expect(mediaApply.result.counts?.referenced).toBe(expectedKeys.length);
         expect(mediaApply.result.counts?.copied).toBe(expectedKeys.length);
         expect(mediaApply.result.counts?.verified).toBe(expectedKeys.length);
         expect(mediaApply.result.counts?.identical).toBe(0);
         expect(mediaApply.result.counts?.missing).toBe(0);
+        expect(mediaApply.result.counts?.missingDestination).toBe(expectedKeys.length);
         expect(mediaApply.result.counts?.conflicting).toBe(0);
 
         expect([...destinationStore.objects.keys()].sort()).toEqual(expectedKeys);
@@ -2518,6 +2575,125 @@ describeCarry(
           expect(run.stderr, testCase.name).not.toContain(forbidden);
         }
         expect(run.stderr, testCase.name).not.toContain('BEGIN CERTIFICATE');
+      }
+    });
+
+    it('requires a validated independently pinned Staging inventory before any database IO', async () => {
+      const validSource = 'postgres://syntheticuser:syntheticpass@localhost:5432/syntheticdb';
+      const validDestination =
+        'postgres://syntheticuser:syntheticpass@localhost:5432/syntheticdestination';
+      const baseEnv = baseDbEnv(validSource, validDestination);
+      const script = await loadTransferModule();
+      const tempDir = await mkdtemp(path.join(tmpdir(), 'sevendays-np-carry-inventory-errors-'));
+      try {
+        const invalidJson = path.join(tempDir, 'invalid.json');
+        await writeFile(invalidJson, '{not-json', 'utf8');
+        const wrongEnvironment = path.join(tempDir, 'development.json');
+        await writeFile(
+          wrongEnvironment,
+          JSON.stringify({
+            ...stagingInventory(),
+            id: 'synthetic-inventory-development-001',
+            environment: 'development',
+          }),
+          'utf8'
+        );
+        const wrongBucket = path.join(tempDir, 'wrong-bucket.json');
+        await writeFile(
+          wrongBucket,
+          JSON.stringify({ ...stagingInventory(), bucket: 'sevendays-dev-media' }),
+          'utf8'
+        );
+
+        const withOverrides = (overrides: Record<string, string | undefined>) => {
+          const env = { ...baseEnv };
+          for (const [key, value] of Object.entries(overrides)) {
+            if (value === undefined) delete env[key];
+            else env[key] = value;
+          }
+          return env;
+        };
+
+        const runZero = async (env: Record<string, string | undefined>) => {
+          let sourceCalls = 0;
+          let targetCalls = 0;
+          const outcome = await script.runCli(['--dry-run'], {
+            env,
+            createSourceClient: async () => {
+              sourceCalls += 1;
+              throw new Error('unexpected source client');
+            },
+            createTargetReadClient: async () => {
+              targetCalls += 1;
+              throw new Error('unexpected target client');
+            },
+          });
+          expect(sourceCalls).toBe(0);
+          expect(targetCalls).toBe(0);
+          return outcome;
+        };
+
+        const missing = await runZero(withOverrides({ NON_PROD_INVENTORY_FILE: undefined }));
+        expect(missing.exitCode).toBe(1);
+        expect(missing.result).toMatchObject({
+          status: 'error',
+          errorCode: 'configuration_error',
+        });
+        expect(missing.result.detail).toContain('NON_PROD_INVENTORY_FILE');
+
+        const invalid = await runZero(withOverrides({ NON_PROD_INVENTORY_FILE: invalidJson }));
+        expect(invalid.exitCode).toBe(1);
+        expect(invalid.result).toMatchObject({
+          status: 'error',
+          errorCode: 'configuration_error',
+        });
+        expect(invalid.result.detail).toContain('NON_PROD_INVENTORY_FILE');
+
+        for (const inventoryFile of [wrongEnvironment, wrongBucket]) {
+          const rejected = await runZero(withOverrides({ NON_PROD_INVENTORY_FILE: inventoryFile }));
+          expect(rejected.exitCode).toBe(1);
+          expect(rejected.result).toMatchObject({
+            status: 'error',
+            errorCode: 'inventory_validation_failed',
+          });
+        }
+
+        const projectDrift = await runZero(
+          withOverrides({ NON_PROD_DESTINATION_PROJECT_REF: 'thirdprojectref00001' })
+        );
+        expect(projectDrift.exitCode).toBe(1);
+        expect(projectDrift.result.status).toBe('blocked');
+        expect(blockerCodes(projectDrift.result)).toContain(
+          'inventory_destination_project_mismatch'
+        );
+
+        const accountDrift = await runZero(
+          withOverrides({
+            NON_PROD_DESTINATION_MEDIA_ACCOUNT_ID: 'cccccccccccccccccccccccccccccccc',
+          })
+        );
+        expect(accountDrift.exitCode).toBe(1);
+        expect(accountDrift.result.status).toBe('blocked');
+        expect(blockerCodes(accountDrift.result)).toContain(
+          'inventory_destination_account_mismatch'
+        );
+
+        const bucketDrift = await runZero(
+          withOverrides({ NON_PROD_DESTINATION_MEDIA_BUCKET: 'sevendays-dev-media' })
+        );
+        expect(bucketDrift.exitCode).toBe(1);
+        expect(bucketDrift.result.status).toBe('blocked');
+        expect(blockerCodes(bucketDrift.result)).toEqual(
+          expect.arrayContaining([
+            'destination_bucket_not_allowed',
+            'inventory_destination_bucket_mismatch',
+          ])
+        );
+        for (const outcome of [missing, invalid, projectDrift, accountDrift, bucketDrift]) {
+          expect(JSON.stringify(outcome.result)).not.toContain(tempDir);
+        }
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
       }
     });
 

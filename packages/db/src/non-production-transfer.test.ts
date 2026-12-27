@@ -11,23 +11,58 @@ import {
   type NonProductionContentSnapshot,
   type NonProductionDirectionInput,
   type NonProductionEnvironment,
+  type NonProductionMediaInventoryEntry,
   validateNonProductionDirection,
   validateNonProductionGateRecord,
 } from './non-production-transfer.js';
 import type { MigrationDirectionBinding } from './v1-db-migration-plan.js';
 
-const SOURCE_PROJECT = 'teaserref0000000001';
-const DESTINATION_PROJECT = 'destref00000000002';
-const SOURCE_MEDIA = { accountId: 'acct-teaser-0001', bucket: 'sevendays-media-teaser' };
-const DESTINATION_MEDIA = { accountId: 'acct-dest-0002', bucket: 'sevendays-dev-media' };
+const SOURCE_PROJECT = 'teaserprojectref0001';
+const DESTINATION_PROJECT = 'stagingprojectref001';
+const SECOND_DESTINATION_PROJECT = 'thirdprojectref00001';
+const SOURCE_MEDIA = {
+  accountId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  bucket: 'sevendays-media-teaser',
+};
+const DEV_DESTINATION_MEDIA = {
+  accountId: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+  bucket: 'sevendays-dev-media',
+};
+const STAGING_DESTINATION_MEDIA = {
+  accountId: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+  bucket: 'sevendays-v1-staging-media',
+};
 const NOW = '2026-12-27T10:30:00.000Z';
+
+function destinationMediaFor(environment: NonProductionEnvironment) {
+  return environment === 'development' ? DEV_DESTINATION_MEDIA : STAGING_DESTINATION_MEDIA;
+}
+
+function inventoryIdentityFor(environment: NonProductionEnvironment) {
+  if (environment === 'development') {
+    return {
+      id: 'synthetic-inventory-development-001',
+      environment: 'development',
+      accountId: DEV_DESTINATION_MEDIA.accountId,
+      bucket: DEV_DESTINATION_MEDIA.bucket,
+      projectRef: SOURCE_PROJECT,
+    };
+  }
+  return {
+    id: 'synthetic-inventory-v1-staging-001',
+    environment: 'v1-staging',
+    accountId: STAGING_DESTINATION_MEDIA.accountId,
+    bucket: STAGING_DESTINATION_MEDIA.bucket,
+    projectRef: DESTINATION_PROJECT,
+  };
+}
 
 function developmentDirection(): MigrationDirectionBinding {
   return {
     sourceProjectRef: SOURCE_PROJECT,
     destinationProjectRef: SOURCE_PROJECT,
     sourceMedia: { ...SOURCE_MEDIA },
-    destinationMedia: { ...DESTINATION_MEDIA },
+    destinationMedia: { ...DEV_DESTINATION_MEDIA },
   };
 }
 
@@ -36,14 +71,14 @@ function stagingDirection(): MigrationDirectionBinding {
     sourceProjectRef: SOURCE_PROJECT,
     destinationProjectRef: DESTINATION_PROJECT,
     sourceMedia: { ...SOURCE_MEDIA },
-    destinationMedia: { ...DESTINATION_MEDIA },
+    destinationMedia: { ...STAGING_DESTINATION_MEDIA },
   };
 }
 
-function observedMedia() {
+function observedMedia(environment: NonProductionEnvironment = 'development') {
   return {
     source: { ...SOURCE_MEDIA },
-    destination: { ...DESTINATION_MEDIA },
+    destination: { ...destinationMediaFor(environment) },
   };
 }
 
@@ -71,18 +106,46 @@ function observedDatabase(environment: NonProductionEnvironment) {
   return environment === 'development' ? observedDevelopmentDatabase() : observedStagingDatabase();
 }
 
+type DirectionInputWithInventory = NonProductionDirectionInput & {
+  readonly inventory?: unknown;
+};
+
 function directionInput(
   environment: NonProductionEnvironment,
-  overrides: Partial<NonProductionDirectionInput> = {}
-): NonProductionDirectionInput {
+  overrides: Partial<DirectionInputWithInventory> = {}
+): DirectionInputWithInventory {
   return {
     environment,
     action: NON_PRODUCTION_MEDIA_ACTION,
     direction: environment === 'development' ? developmentDirection() : stagingDirection(),
-    observedMedia: observedMedia(),
+    observedMedia: observedMedia(environment),
     observedDatabase: observedDatabase(environment),
+    inventory: inventoryIdentityFor(environment),
     ...overrides,
   };
+}
+
+function sampleMediaEntries(): NonProductionMediaInventoryEntry[] {
+  return [
+    {
+      key: 'gallery/key-a.jpg',
+      size: 12,
+      sha256: '1'.repeat(64),
+      contentType: 'image/jpeg',
+      cacheControl: 'public, max-age=31536000, immutable',
+    },
+    {
+      key: 'brand/key-b.png',
+      size: 34,
+      sha256: '2'.repeat(64),
+      contentType: 'image/png',
+      cacheControl: 'public, max-age=31536000, immutable',
+    },
+  ];
+}
+
+function sampleMediaDigest() {
+  return computeMediaInventoryDigest(sampleMediaEntries());
 }
 
 function gateRecord(
@@ -96,7 +159,7 @@ function gateRecord(
     environment,
     recordId: 'nonprod-transfer-record-0001',
     deadline: '2026-12-27T12:00:00.000Z',
-    inventoryDigest: computeMediaInventoryDigest(['gallery/key-a.jpg', 'brand/key-b.png']),
+    inventoryDigest: sampleMediaDigest(),
     direction,
     approval: {
       status: 'approved',
@@ -120,7 +183,7 @@ function gateContext(
     action: NON_PRODUCTION_MEDIA_ACTION,
     environment,
     direction: environment === 'development' ? developmentDirection() : stagingDirection(),
-    inventoryDigest: computeMediaInventoryDigest(['gallery/key-a.jpg', 'brand/key-b.png']),
+    inventoryDigest: sampleMediaDigest(),
     now: NOW,
     ...overrides,
   };
@@ -141,6 +204,118 @@ describe('non-production direction policy', () => {
     const result = validateNonProductionDirection(directionInput('v1-staging'));
     expect(result.valid).toBe(true);
     expect(result.blockers).toEqual([]);
+  });
+
+  it('rejects a missing, malformed, or cross-environment pinned inventory identity', () => {
+    const missing = directionInput('development', { inventory: undefined });
+    expect(codes(validateNonProductionDirection(missing))).toContain('inventory_identity_missing');
+
+    const malformed = directionInput('development', {
+      inventory: {
+        id: '',
+        environment: 'development',
+        accountId: 'acct-short',
+        bucket: DEV_DESTINATION_MEDIA.bucket,
+        projectRef: 'short',
+      },
+    });
+    expect(codes(validateNonProductionDirection(malformed))).toContain(
+      'inventory_identity_invalid'
+    );
+
+    const wrongEnvironment = directionInput('development', {
+      inventory: inventoryIdentityFor('v1-staging'),
+    });
+    expect(codes(validateNonProductionDirection(wrongEnvironment))).toContain(
+      'inventory_environment_mismatch'
+    );
+  });
+
+  it('enforces the environment bucket allowlist and inventory destination pins', () => {
+    const stagingWrongBucket = directionInput('v1-staging', {
+      direction: {
+        ...stagingDirection(),
+        destinationMedia: { ...DEV_DESTINATION_MEDIA },
+      },
+      observedMedia: {
+        source: { ...SOURCE_MEDIA },
+        destination: { ...DEV_DESTINATION_MEDIA },
+      },
+      inventory: inventoryIdentityFor('v1-staging'),
+    });
+    expect(codes(validateNonProductionDirection(stagingWrongBucket))).toEqual(
+      expect.arrayContaining([
+        'destination_bucket_not_allowed',
+        'inventory_destination_bucket_mismatch',
+      ])
+    );
+
+    const developmentWrongBucket = directionInput('development', {
+      direction: {
+        ...developmentDirection(),
+        destinationMedia: { ...STAGING_DESTINATION_MEDIA },
+      },
+      observedMedia: {
+        source: { ...SOURCE_MEDIA },
+        destination: { ...STAGING_DESTINATION_MEDIA },
+      },
+      inventory: inventoryIdentityFor('development'),
+    });
+    expect(codes(validateNonProductionDirection(developmentWrongBucket))).toEqual(
+      expect.arrayContaining([
+        'destination_bucket_not_allowed',
+        'inventory_destination_bucket_mismatch',
+      ])
+    );
+
+    const inventoryWrongBucket = directionInput('development', {
+      inventory: {
+        ...inventoryIdentityFor('development'),
+        bucket: STAGING_DESTINATION_MEDIA.bucket,
+      },
+    });
+    expect(codes(validateNonProductionDirection(inventoryWrongBucket))).toContain(
+      'inventory_bucket_not_allowed'
+    );
+
+    const driftedDestinationMedia = {
+      accountId: 'cccccccccccccccccccccccccccccccc',
+      bucket: STAGING_DESTINATION_MEDIA.bucket,
+    };
+    const accountDrift = directionInput('v1-staging', {
+      direction: { ...stagingDirection(), destinationMedia: driftedDestinationMedia },
+      observedMedia: {
+        source: { ...SOURCE_MEDIA },
+        destination: { ...driftedDestinationMedia },
+      },
+    });
+    expect(codes(validateNonProductionDirection(accountDrift))).toContain(
+      'inventory_destination_account_mismatch'
+    );
+
+    const projectDrift = directionInput('v1-staging', {
+      direction: { ...stagingDirection(), destinationProjectRef: SECOND_DESTINATION_PROJECT },
+      observedDatabase: {
+        source: observedDatabase('v1-staging').source,
+        destination: {
+          poolerUsername: `postgres.${SECOND_DESTINATION_PROJECT}`,
+          providerProjectRef: SECOND_DESTINATION_PROJECT,
+        },
+      },
+    });
+    expect(codes(validateNonProductionDirection(projectDrift))).toContain(
+      'inventory_destination_project_mismatch'
+    );
+
+    const developmentProjectDrift = directionInput('development', {
+      inventory: {
+        ...inventoryIdentityFor('development'),
+        projectRef: DESTINATION_PROJECT,
+      },
+    });
+    expect(codes(validateNonProductionDirection(developmentProjectDrift))).toContain(
+      'inventory_destination_project_mismatch'
+    );
   });
 
   it('rejects a non-pooler Development observed database username', () => {
@@ -216,7 +391,7 @@ describe('non-production direction policy', () => {
 
     const swapped = directionInput('development', {
       observedMedia: {
-        source: { ...DESTINATION_MEDIA },
+        source: { ...DEV_DESTINATION_MEDIA },
         destination: { ...SOURCE_MEDIA },
       },
     });
@@ -225,7 +400,7 @@ describe('non-production direction policy', () => {
     const crossBucketSource = directionInput('development', {
       observedMedia: {
         source: { ...SOURCE_MEDIA, bucket: 'sevendays-wrong-source' },
-        destination: { ...DESTINATION_MEDIA },
+        destination: { ...DEV_DESTINATION_MEDIA },
       },
     });
     expect(codes(validateNonProductionDirection(crossBucketSource))).toContain(
@@ -235,7 +410,7 @@ describe('non-production direction policy', () => {
     const crossBucketDestination = directionInput('v1-staging', {
       observedMedia: {
         source: { ...SOURCE_MEDIA },
-        destination: { ...DESTINATION_MEDIA, bucket: 'sevendays-wrong-target' },
+        destination: { ...STAGING_DESTINATION_MEDIA, bucket: 'sevendays-wrong-target' },
       },
     });
     expect(codes(validateNonProductionDirection(crossBucketDestination))).toContain(
@@ -245,7 +420,7 @@ describe('non-production direction policy', () => {
     const incomplete = directionInput('development', {
       observedMedia: {
         source: { accountId: '', bucket: '' },
-        destination: { ...DESTINATION_MEDIA },
+        destination: { ...DEV_DESTINATION_MEDIA },
       },
     });
     expect(codes(validateNonProductionDirection(incomplete))).toContain(
@@ -255,12 +430,80 @@ describe('non-production direction policy', () => {
 });
 
 describe('media inventory digest', () => {
-  it('is deterministic over sorted unique referenced keys', () => {
-    const first = computeMediaInventoryDigest(['gallery/b.jpg', 'gallery/a.jpg', 'gallery/b.jpg']);
-    const second = computeMediaInventoryDigest(['gallery/a.jpg', 'gallery/b.jpg']);
+  it('is deterministic over entries and binds identity, size, checksum, and normalized headers', () => {
+    const base = sampleMediaEntries();
+    const reordered = [...base].reverse().concat(base[0] ? [base[0]] : []);
+    const first = computeMediaInventoryDigest(reordered);
+    const second = computeMediaInventoryDigest(base);
     expect(first).toBe(second);
     expect(first).toMatch(/^[0-9a-f]{64}$/);
-    expect(first).not.toBe(computeMediaInventoryDigest(['gallery/a.jpg', 'gallery/c.jpg']));
+
+    const firstEntry = base[0];
+    expect(firstEntry).toBeDefined();
+    if (!firstEntry) return;
+    const variants = [
+      { ...firstEntry, key: 'gallery/key-changed.jpg' },
+      { ...firstEntry, size: firstEntry.size + 1 },
+      { ...firstEntry, sha256: '3'.repeat(64) },
+      { ...firstEntry, contentType: 'image/webp' },
+      { ...firstEntry, cacheControl: 'public, max-age=60' },
+    ];
+    for (const variant of variants) {
+      expect(
+        computeMediaInventoryDigest([variant, base[1] as NonProductionMediaInventoryEntry])
+      ).not.toBe(second);
+    }
+  });
+
+  it('normalizes missing or padded headers before hashing', () => {
+    const defaults = computeMediaInventoryDigest([
+      {
+        key: 'gallery/key-a.jpg',
+        size: 7,
+        sha256: '4'.repeat(64),
+        contentType: null,
+        cacheControl: null,
+      },
+    ]);
+    const explicit = computeMediaInventoryDigest([
+      {
+        key: 'gallery/key-a.jpg',
+        size: 7,
+        sha256: '4'.repeat(64),
+        contentType: 'image/jpeg',
+        cacheControl: 'public, max-age=31536000, immutable',
+      },
+    ]);
+    const padded = computeMediaInventoryDigest([
+      {
+        key: 'gallery/key-a.jpg',
+        size: 7,
+        sha256: '4'.repeat(64),
+        contentType: ' image/jpeg ',
+        cacheControl: ' public, max-age=31536000, immutable ',
+      },
+    ]);
+    expect(defaults).toBe(explicit);
+    expect(padded).toBe(explicit);
+    expect(
+      computeMediaInventoryDigest([
+        {
+          key: 'gallery/key-a.jpg',
+          size: 7,
+          sha256: '4'.repeat(64),
+          contentType: 'image/jpeg',
+          cacheControl: 'public, max-age=60',
+        },
+      ])
+    ).not.toBe(explicit);
+  });
+
+  it('rejects a key-only legacy digest input', () => {
+    expect(() =>
+      computeMediaInventoryDigest([
+        'gallery/a.jpg',
+      ] as unknown as NonProductionMediaInventoryEntry[])
+    ).toThrow(/media inventory/i);
   });
 });
 
@@ -272,6 +515,18 @@ describe('non-production gate record', () => {
     expect(
       validateNonProductionGateRecord(gateRecord('v1-staging'), gateContext('v1-staging'))
     ).toEqual({ valid: true, blockers: [] });
+  });
+
+  it('rejects the other environment bucket even when gate record and context agree', () => {
+    const wrongDirection = {
+      ...stagingDirection(),
+      destinationMedia: { ...DEV_DESTINATION_MEDIA },
+    };
+    const record = gateRecord('v1-staging', { direction: wrongDirection });
+    const context = gateContext('v1-staging', { direction: wrongDirection });
+    expect(codes(validateNonProductionGateRecord(record, context))).toContain(
+      'destination_bucket_not_allowed'
+    );
   });
 
   it('accepts an empty destination backup list when source backup evidence exists', () => {
@@ -339,7 +594,7 @@ describe('non-production gate record', () => {
     const wrongDirection = gateRecord('development', {
       direction: {
         ...developmentDirection(),
-        destinationMedia: { ...DESTINATION_MEDIA, bucket: 'sevendays-other-media' },
+        destinationMedia: { ...DEV_DESTINATION_MEDIA, bucket: 'sevendays-other-media' },
       },
     });
     expect(codes(validateNonProductionGateRecord(wrongDirection, devContext))).toContain(
@@ -347,7 +602,15 @@ describe('non-production gate record', () => {
     );
 
     const staleInventory = gateRecord('development', {
-      inventoryDigest: computeMediaInventoryDigest(['gallery/changed.jpg']),
+      inventoryDigest: computeMediaInventoryDigest([
+        {
+          key: 'gallery/changed.jpg',
+          size: 1,
+          sha256: '5'.repeat(64),
+          contentType: 'image/jpeg',
+          cacheControl: 'public, max-age=31536000, immutable',
+        },
+      ]),
     });
     expect(codes(validateNonProductionGateRecord(staleInventory, devContext))).toContain(
       'gate_inventory_mismatch'
@@ -457,7 +720,15 @@ describe('non-production gate record', () => {
 
   it('can defer the inventory digest equality check before inventory enumeration', () => {
     const staleInventory = gateRecord('development', {
-      inventoryDigest: computeMediaInventoryDigest(['gallery/changed.jpg']),
+      inventoryDigest: computeMediaInventoryDigest([
+        {
+          key: 'gallery/changed.jpg',
+          size: 1,
+          sha256: '6'.repeat(64),
+          contentType: 'image/jpeg',
+          cacheControl: 'public, max-age=31536000, immutable',
+        },
+      ]),
     });
     const result = validateNonProductionGateRecord(staleInventory, {
       ...gateContext('development'),
@@ -534,7 +805,8 @@ describe('non-production database transfer policy', () => {
       environment: 'v1-staging' as const,
       action: NON_PRODUCTION_DATABASE_CONTENT_ACTION,
       direction: stagingDirection(),
-      observedMedia: observedMedia(),
+      observedMedia: observedMedia('v1-staging'),
+      inventory: inventoryIdentityFor('v1-staging'),
       request: { databaseDestination: true },
     };
     expect(codes(validateNonProductionDirection(missingObserved))).toContain(

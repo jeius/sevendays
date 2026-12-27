@@ -60,7 +60,15 @@ export type NonProductionBlockerCode =
   | 'table_content_mismatch'
   | 'unknown_destination_data'
   | 'prior_handoff_detected'
-  | 'imported_private_rows';
+  | 'imported_private_rows'
+  | 'inventory_identity_missing'
+  | 'inventory_identity_invalid'
+  | 'inventory_environment_mismatch'
+  | 'inventory_bucket_not_allowed'
+  | 'destination_bucket_not_allowed'
+  | 'inventory_destination_account_mismatch'
+  | 'inventory_destination_bucket_mismatch'
+  | 'inventory_destination_project_mismatch';
 
 export type NonProductionBlocker = {
   readonly code: NonProductionBlockerCode;
@@ -73,12 +81,37 @@ export type NonProductionValidationResult = {
   readonly blockers: readonly NonProductionBlocker[];
 };
 
+export const NON_PRODUCTION_MEDIA_BUCKET_ALLOWLIST = {
+  development: 'sevendays-dev-media',
+  'v1-staging': 'sevendays-v1-staging-media',
+} as const;
+
+export const NON_PRODUCTION_MEDIA_DEFAULT_CONTENT_TYPE = 'image/jpeg';
+export const NON_PRODUCTION_MEDIA_DEFAULT_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+
+export type NonProductionInventoryIdentity = {
+  readonly id: string;
+  readonly environment: string;
+  readonly accountId: string;
+  readonly bucket: string;
+  readonly projectRef: string;
+};
+
+export type NonProductionMediaInventoryEntry = {
+  readonly key: string;
+  readonly size: number;
+  readonly sha256: string;
+  readonly contentType?: string | null;
+  readonly cacheControl?: string | null;
+};
+
 export type NonProductionDirectionInput = {
   readonly environment: NonProductionEnvironment;
   readonly action: string;
   readonly direction: MigrationDirectionBinding;
   readonly observedMedia: ObservedMediaIdentities;
   readonly observedDatabase?: ObservedDatabaseIdentities;
+  readonly inventory?: NonProductionInventoryIdentity;
   readonly request?: {
     readonly databaseDestination?: boolean;
     readonly schemaApply?: boolean;
@@ -134,6 +167,8 @@ const DIRECTION_KEYS = [
 const MEDIA_KEYS = ['accountId', 'bucket'] as const;
 const BACKUP_KEYS = ['source', 'destination'] as const;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
+const ACCOUNT_ID_PATTERN = /^[0-9a-f]{32}$/;
+const PROJECT_REF_PATTERN = /^[a-z0-9]{20}$/;
 const ISO_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -183,9 +218,67 @@ function directionMatches(actual: unknown, expected: unknown): boolean {
   );
 }
 
-export function computeMediaInventoryDigest(keys: readonly string[]): string {
-  const canonical = [...new Set(keys)].sort();
-  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+function normalizedMediaHeader(value: unknown, fallback: string): string {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== 'string') {
+    throw new TypeError('media inventory header must be a string');
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : fallback;
+}
+
+export function computeMediaInventoryDigest(
+  entries: readonly NonProductionMediaInventoryEntry[]
+): string {
+  if (!Array.isArray(entries)) {
+    throw new TypeError('media inventory entries must be an array');
+  }
+  const byKey = new Map<string, string>();
+  const canonicalEntries: Array<[string, number, string, string, string]> = [];
+  for (const entry of entries) {
+    if (!isRecord(entry)) {
+      throw new TypeError('media inventory entries must be objects with metadata');
+    }
+    const key = entry.key;
+    if (!isNonEmptyString(key)) {
+      throw new TypeError('media inventory entry key is invalid');
+    }
+    const size = entry.size;
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) {
+      throw new TypeError('media inventory entry size is invalid');
+    }
+    const sha256 = entry.sha256;
+    if (typeof sha256 !== 'string' || !SHA256_PATTERN.test(sha256)) {
+      throw new TypeError('media inventory entry checksum is invalid');
+    }
+    const contentType = normalizedMediaHeader(
+      entry.contentType,
+      NON_PRODUCTION_MEDIA_DEFAULT_CONTENT_TYPE
+    );
+    const cacheControl = normalizedMediaHeader(
+      entry.cacheControl,
+      NON_PRODUCTION_MEDIA_DEFAULT_CACHE_CONTROL
+    );
+    const tuple: [string, number, string, string, string] = [
+      key,
+      size,
+      sha256,
+      contentType,
+      cacheControl,
+    ];
+    const serialized = JSON.stringify(tuple);
+    const existing = byKey.get(key);
+    if (existing !== undefined) {
+      if (existing !== serialized) {
+        throw new TypeError('media inventory entries conflict for the same key');
+      }
+      continue;
+    }
+    byKey.set(key, serialized);
+    canonicalEntries.push(tuple);
+  }
+  canonicalEntries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return createHash('sha256').update(JSON.stringify(canonicalEntries)).digest('hex');
 }
 
 export type NonProductionContentRow = Readonly<Record<string, string | null>>;
@@ -262,6 +355,70 @@ export function compareContentSnapshots(input: {
     mismatchedTables,
     blockers,
   };
+}
+
+function validateInventoryAuthority(
+  input: NonProductionDirectionInput,
+  environment: unknown,
+  direction: Record<string, unknown>,
+  blockers: NonProductionBlocker[]
+): void {
+  const allowedBucket =
+    environment === 'development' || environment === 'v1-staging'
+      ? NON_PRODUCTION_MEDIA_BUCKET_ALLOWLIST[environment]
+      : null;
+  const destinationMedia = isRecord(direction.destinationMedia) ? direction.destinationMedia : null;
+  if (
+    allowedBucket &&
+    destinationMedia &&
+    typeof destinationMedia.bucket === 'string' &&
+    destinationMedia.bucket !== allowedBucket
+  ) {
+    blockers.push({ code: 'destination_bucket_not_allowed' });
+  }
+
+  const inventory = input?.inventory;
+  if (!isRecord(inventory)) {
+    blockers.push({ code: 'inventory_identity_missing' });
+    return;
+  }
+  const { id, environment: inventoryEnvironment, accountId, bucket, projectRef } = inventory;
+  if (
+    !isNonEmptyString(id) ||
+    id !== id.trim() ||
+    typeof inventoryEnvironment !== 'string' ||
+    typeof accountId !== 'string' ||
+    typeof bucket !== 'string' ||
+    typeof projectRef !== 'string'
+  ) {
+    blockers.push({ code: 'inventory_identity_invalid' });
+    return;
+  }
+  if (inventoryEnvironment !== environment) {
+    blockers.push({ code: 'inventory_environment_mismatch' });
+  }
+  if (
+    !ACCOUNT_ID_PATTERN.test(accountId) ||
+    !PROJECT_REF_PATTERN.test(projectRef) ||
+    bucket.trim().length === 0 ||
+    bucket !== bucket.trim()
+  ) {
+    blockers.push({ code: 'inventory_identity_invalid' });
+  }
+  if (allowedBucket && bucket !== allowedBucket) {
+    blockers.push({ code: 'inventory_bucket_not_allowed' });
+  }
+  if (destinationMedia) {
+    if (destinationMedia.accountId !== accountId) {
+      blockers.push({ code: 'inventory_destination_account_mismatch' });
+    }
+    if (destinationMedia.bucket !== bucket) {
+      blockers.push({ code: 'inventory_destination_bucket_mismatch' });
+    }
+  }
+  if (direction.destinationProjectRef !== projectRef) {
+    blockers.push({ code: 'inventory_destination_project_mismatch' });
+  }
 }
 
 export function validateNonProductionDirection(
@@ -370,6 +527,8 @@ export function validateNonProductionDirection(
   } else {
     blockers.push({ code: 'gate_environment_mismatch' });
   }
+
+  validateInventoryAuthority(input, environment, direction, blockers);
 
   const pinSource = direction.sourceMedia as MediaIdentity | undefined;
   const pinDestination = direction.destinationMedia as MediaIdentity | undefined;
@@ -529,6 +688,17 @@ export function validateNonProductionGateRecord(
       exactKeys(value, MEDIA_KEYS) &&
       isNonEmptyString(value.accountId) &&
       isNonEmptyString(value.bucket);
+    const destinationMedia = isRecord(direction.destinationMedia)
+      ? direction.destinationMedia
+      : null;
+    const gateDestinationBucket =
+      destinationMedia && typeof destinationMedia.bucket === 'string'
+        ? destinationMedia.bucket
+        : null;
+    const allowedBucket =
+      context.environment === 'development' || context.environment === 'v1-staging'
+        ? NON_PRODUCTION_MEDIA_BUCKET_ALLOWLIST[context.environment]
+        : null;
     if (
       !isNonEmptyString(direction.sourceProjectRef) ||
       !isNonEmptyString(direction.destinationProjectRef) ||
@@ -538,6 +708,11 @@ export function validateNonProductionGateRecord(
       blockers.push({ code: 'gate_field_invalid' });
     } else if (!directionMatches(direction, context.direction)) {
       blockers.push({ code: 'gate_direction_mismatch' });
+      if (allowedBucket && gateDestinationBucket !== allowedBucket) {
+        blockers.push({ code: 'destination_bucket_not_allowed' });
+      }
+    } else if (allowedBucket && gateDestinationBucket !== allowedBucket) {
+      blockers.push({ code: 'destination_bucket_not_allowed' });
     }
   }
 

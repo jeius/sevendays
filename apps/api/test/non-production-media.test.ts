@@ -1,19 +1,22 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
-const SOURCE_ACCOUNT = 'acct-teaser-0001';
-const DEST_ACCOUNT = 'acct-dev-0002';
+const SOURCE_ACCOUNT = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const DEST_ACCOUNT = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 const SOURCE_BUCKET = 'sevendays-media-teaser';
 const DEST_BUCKET = 'sevendays-dev-media';
+const STAGING_BUCKET = 'sevendays-v1-staging-media';
 const SOURCE_ENDPOINT = `https://${SOURCE_ACCOUNT}.r2.cloudflarestorage.com/${SOURCE_BUCKET}`;
 const DEST_ENDPOINT = `https://${DEST_ACCOUNT}.r2.cloudflarestorage.com/${DEST_BUCKET}`;
-const SOURCE_REF = 'teaserref0000000001';
-const STAGING_REF = 'destref00000000002';
+const STAGING_ENDPOINT = `https://${DEST_ACCOUNT}.r2.cloudflarestorage.com/${STAGING_BUCKET}`;
+const SOURCE_REF = 'teaserprojectref0001';
+const STAGING_REF = 'stagingprojectref001';
 const NOW = new Date('2026-12-27T10:30:00.000Z');
 
 const GALLERY_KEY = 'gallery/secret-photo-1.jpg';
@@ -56,6 +59,7 @@ type MediaCounts = {
   referenced: number;
   identical: number;
   missing: number;
+  missingDestination: number;
   conflicting: number;
   copied: number;
   verified: number;
@@ -65,12 +69,20 @@ type MediaResult = {
   environment?: string | null;
   status: string;
   counts: MediaCounts;
+  digest?: string;
   blockers?: { code: string; count?: number }[];
   errorCode?: string;
   detail?: string;
 };
+type MediaInventoryEntry = {
+  key: string;
+  size: number;
+  sha256: string;
+  contentType?: string | null;
+  cacheControl?: string | null;
+};
 type MediaModule = {
-  computeMediaInventoryDigest: (keys: readonly string[]) => string;
+  computeMediaInventoryDigest: (entries: readonly MediaInventoryEntry[]) => string;
   parseArguments: (argv: string[]) => { target: string; mode: string };
   loadConfig: (argv: string[], env?: Record<string, string | undefined>) => Record<string, unknown>;
   createMediaStores: (
@@ -87,10 +99,58 @@ type MediaModule = {
 };
 
 let media: MediaModule;
+let inventoryDir = '';
+let inventoryFiles: Record<'development' | 'v1-staging', string>;
 
 beforeAll(async () => {
   media = (await import('../scripts/non-production-media.mjs')) as unknown as MediaModule;
+  inventoryDir = mkdtempSync(join(tmpdir(), 'nonprod-media-inventory-'));
+  inventoryFiles = {
+    development: join(inventoryDir, 'development-inventory.json'),
+    'v1-staging': join(inventoryDir, 'staging-inventory.json'),
+  };
+  writeFileSync(inventoryFiles.development, JSON.stringify(releaseInventory('development')));
+  writeFileSync(inventoryFiles['v1-staging'], JSON.stringify(releaseInventory('v1-staging')));
 });
+
+afterAll(() => {
+  if (inventoryDir) rmSync(inventoryDir, { recursive: true, force: true });
+});
+
+function releaseInventory(environment: 'development' | 'v1-staging') {
+  const prefix = environment === 'development' ? 'sevendays-dev' : 'sevendays-v1-staging';
+  return {
+    id: `synthetic-inventory-${environment}-001`,
+    environment,
+    accountId: DEST_ACCOUNT,
+    workers: {
+      landing: `${prefix}-landing`,
+      admin: `${prefix}-admin`,
+      api: `${prefix}-api`,
+    },
+    apiBinding: `${prefix}-api`,
+    bucket: environment === 'development' ? DEST_BUCKET : STAGING_BUCKET,
+    projectRef: environment === 'development' ? SOURCE_REF : STAGING_REF,
+    origins: {
+      landing: `https://${prefix}-landing.sevendays-nonprod.workers.dev`,
+      admin: `https://${prefix}-admin.sevendays-nonprod.workers.dev`,
+      api: `https://${prefix}-api.sevendays-nonprod.workers.dev`,
+    },
+    sentryProject: prefix,
+    rateLimitNamespaces: { development: '2001', 'v1-staging': '2002' },
+  };
+}
+
+function inventoryIdentityFor(environment: 'development' | 'v1-staging') {
+  const inventory = releaseInventory(environment);
+  return {
+    id: inventory.id,
+    environment: inventory.environment,
+    accountId: inventory.accountId,
+    bucket: inventory.bucket,
+    projectRef: inventory.projectRef,
+  };
+}
 
 function bytesOf(value: Uint8Array | string): Uint8Array {
   return typeof value === 'string' ? new TextEncoder().encode(value) : value;
@@ -189,11 +249,63 @@ function devDirection() {
   };
 }
 
-function observedMedia() {
+function stagingDirection() {
+  return {
+    sourceProjectRef: SOURCE_REF,
+    destinationProjectRef: STAGING_REF,
+    sourceMedia: { accountId: SOURCE_ACCOUNT, bucket: SOURCE_BUCKET },
+    destinationMedia: { accountId: DEST_ACCOUNT, bucket: STAGING_BUCKET },
+  };
+}
+
+function observedMedia(environment: 'development' | 'v1-staging' = 'development') {
   return {
     source: { accountId: SOURCE_ACCOUNT, bucket: SOURCE_BUCKET },
-    destination: { accountId: DEST_ACCOUNT, bucket: DEST_BUCKET },
+    destination: {
+      accountId: DEST_ACCOUNT,
+      bucket: environment === 'development' ? DEST_BUCKET : STAGING_BUCKET,
+    },
   };
+}
+
+function sha256Hex(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function normalizedSeedHeaders(seed: SeedObject): {
+  contentType: string;
+  cacheControl: string;
+} {
+  const contentType =
+    typeof seed.contentType === 'string' && seed.contentType.trim().length > 0
+      ? seed.contentType.trim()
+      : 'image/jpeg';
+  const cacheControl =
+    typeof seed.cacheControl === 'string' && seed.cacheControl.trim().length > 0
+      ? seed.cacheControl.trim()
+      : IMMUTABLE_CACHE_CONTROL;
+  return { contentType, cacheControl };
+}
+
+function mediaEntriesFor(
+  sourceObjects: Record<string, SeedObject>,
+  keys: string[]
+): MediaInventoryEntry[] {
+  const entries: MediaInventoryEntry[] = [];
+  for (const key of [...new Set(keys)].sort()) {
+    const seed = sourceObjects[key];
+    if (!seed) continue;
+    const bytes = bytesOf(seed.bytes);
+    const headers = normalizedSeedHeaders(seed);
+    entries.push({
+      key,
+      size: bytes.byteLength,
+      sha256: sha256Hex(bytes),
+      contentType: headers.contentType,
+      cacheControl: headers.cacheControl,
+    });
+  }
+  return entries;
 }
 
 function inventoryFor(keys: string[]) {
@@ -213,14 +325,20 @@ function singleKeyRows(key = GALLERY_KEY) {
   };
 }
 
-function gateRecord(inventory: { keys: string[] }, overrides: Record<string, unknown> = {}) {
+function gateRecord(
+  inventory: { keys: string[] },
+  sourceObjects: Record<string, SeedObject>,
+  overrides: Record<string, unknown> = {}
+) {
   return {
     gate: 'non_production_transfer',
     action: 'media-reconcile',
     environment: 'development',
     recordId: 'nonprod-media-record-0001',
     deadline: '2026-12-27T12:00:00.000Z',
-    inventoryDigest: media.computeMediaInventoryDigest(inventory.keys),
+    inventoryDigest: media.computeMediaInventoryDigest(
+      mediaEntriesFor(sourceObjects, inventory.keys)
+    ),
     direction: devDirection(),
     approval: {
       status: 'approved',
@@ -301,6 +419,7 @@ async function dryRunWith(
     observed?: unknown;
     environment?: string;
     action?: string;
+    inventoryIdentity?: unknown;
     storeOptions?: {
       source?: Partial<FakeS3Options>;
       destination?: Partial<FakeS3Options>;
@@ -308,12 +427,16 @@ async function dryRunWith(
   } = {}
 ) {
   const inventory = input.inventory ?? inventoryFor([GALLERY_KEY]);
+  const environment = (input.environment ?? 'development') as 'development' | 'v1-staging';
   const stores = storesFor(input.sourceObjects, input.destinationObjects, input.storeOptions);
   const result = await media.reconcileMediaDryRun({
-    environment: input.environment ?? 'development',
+    environment,
     action: input.action ?? 'media-reconcile',
-    direction: input.direction ?? devDirection(),
-    observedMedia: input.observed ?? observedMedia(),
+    direction:
+      input.direction ?? (environment === 'development' ? devDirection() : stagingDirection()),
+    observedMedia: input.observed ?? observedMedia(environment),
+    inventoryIdentity:
+      'inventoryIdentity' in input ? input.inventoryIdentity : inventoryIdentityFor(environment),
     inventory,
     source: stores.sourceStore,
     destination: stores.destinationStore,
@@ -333,6 +456,8 @@ async function applyWith(
     gateRecord?: unknown;
     readGateRecord?: () => unknown;
     now?: () => Date;
+    inventoryIdentity?: unknown;
+    sourceStore?: FakeStore;
     storeOptions?: {
       source?: Partial<FakeS3Options>;
       destination?: Partial<FakeS3Options>;
@@ -340,16 +465,30 @@ async function applyWith(
   } = {}
 ) {
   const inventory = input.inventory ?? inventoryFor([GALLERY_KEY]);
-  const stores = storesFor(input.sourceObjects, input.destinationObjects, input.storeOptions);
+  const environment = (input.environment ?? 'development') as 'development' | 'v1-staging';
+  const sourceObjects = input.sourceObjects ?? {};
+  const stores = storesFor(sourceObjects, input.destinationObjects, input.storeOptions);
   const result = await media.reconcileMediaApply({
-    environment: input.environment ?? 'development',
+    environment,
     action: input.action ?? 'media-reconcile',
-    direction: input.direction ?? devDirection(),
-    observedMedia: input.observed ?? observedMedia(),
+    direction:
+      input.direction ?? (environment === 'development' ? devDirection() : stagingDirection()),
+    observedMedia: input.observed ?? observedMedia(environment),
+    inventoryIdentity:
+      'inventoryIdentity' in input ? input.inventoryIdentity : inventoryIdentityFor(environment),
     inventory,
-    source: stores.sourceStore,
+    source: input.sourceStore ?? stores.sourceStore,
     destination: stores.destinationStore,
-    gateRecord: input.gateRecord ?? gateRecord(inventory),
+    gateRecord:
+      input.gateRecord ??
+      gateRecord(inventory, sourceObjects, {
+        ...(environment === 'v1-staging'
+          ? {
+              environment: 'v1-staging',
+              direction: stagingDirection(),
+            }
+          : {}),
+      }),
     readGateRecord: input.readGateRecord,
     now: input.now ?? (() => NOW),
   });
@@ -364,22 +503,24 @@ function validEnv(
   target: 'development' | 'v1-staging',
   overrides: Record<string, string | undefined> = {}
 ): Record<string, string | undefined> {
+  const destinationBucket = target === 'development' ? DEST_BUCKET : STAGING_BUCKET;
+  const destinationEndpoint = target === 'development' ? DEST_ENDPOINT : STAGING_ENDPOINT;
   return {
-    NON_PROD_SOURCE_DATABASE_URL:
-      'postgresql://postgres.teaserref0000000001:fake-password@aws-0-test.pooler.supabase.com:5432/postgres',
+    NON_PROD_SOURCE_DATABASE_URL: `postgresql://postgres.${SOURCE_REF}:fake-password@aws-0-test.pooler.supabase.com:5432/postgres`,
     NON_PROD_SOURCE_DATABASE_CA_FILE: '/tmp/opencode/nonprod-test-ca.pem',
     NON_PROD_SOURCE_PROJECT_REF: SOURCE_REF,
     ...(target === 'v1-staging' ? { NON_PROD_DESTINATION_PROJECT_REF: STAGING_REF } : {}),
     NON_PROD_SOURCE_MEDIA_ACCOUNT_ID: SOURCE_ACCOUNT,
     NON_PROD_SOURCE_MEDIA_BUCKET: SOURCE_BUCKET,
     NON_PROD_DESTINATION_MEDIA_ACCOUNT_ID: DEST_ACCOUNT,
-    NON_PROD_DESTINATION_MEDIA_BUCKET: DEST_BUCKET,
+    NON_PROD_DESTINATION_MEDIA_BUCKET: destinationBucket,
     NON_PROD_SOURCE_MEDIA_ENDPOINT_URL: SOURCE_ENDPOINT,
-    NON_PROD_DESTINATION_MEDIA_ENDPOINT_URL: DEST_ENDPOINT,
+    NON_PROD_DESTINATION_MEDIA_ENDPOINT_URL: destinationEndpoint,
     NON_PROD_SOURCE_R2_ACCESS_KEY_ID: 'fake-source-access-key',
     NON_PROD_SOURCE_R2_SECRET_ACCESS_KEY: 'fake-source-secret-key',
     NON_PROD_DESTINATION_R2_ACCESS_KEY_ID: 'fake-dest-access-key',
     NON_PROD_DESTINATION_R2_SECRET_ACCESS_KEY: 'fake-dest-secret-key',
+    NON_PROD_INVENTORY_FILE: inventoryFiles[target],
     NON_PROD_GATE_FILE: '/tmp/opencode/nonprod-gate.json',
     ...overrides,
   };
@@ -500,6 +641,7 @@ describe('create-only reconciliation semantics', () => {
       referenced: 1,
       identical: 0,
       missing: 0,
+      missingDestination: 1,
       conflicting: 0,
       copied: 0,
       verified: 0,
@@ -515,6 +657,7 @@ describe('create-only reconciliation semantics', () => {
       referenced: 1,
       identical: 0,
       missing: 0,
+      missingDestination: 1,
       conflicting: 0,
       copied: 1,
       verified: 1,
@@ -553,12 +696,17 @@ describe('create-only reconciliation semantics', () => {
       action: 'media-reconcile',
       direction: devDirection(),
       observedMedia: observedMedia(),
+      inventoryIdentity: inventoryIdentityFor('development'),
       inventory: inventoryFor([GALLERY_KEY]),
       source: first.stores.sourceStore,
       destination: first.stores.destinationStore,
-      gateRecord: gateRecord(inventoryFor([GALLERY_KEY]), {
-        recordId: 'nonprod-media-record-0002',
-      }),
+      gateRecord: gateRecord(
+        inventoryFor([GALLERY_KEY]),
+        { [GALLERY_KEY]: sourceObject },
+        {
+          recordId: 'nonprod-media-record-0002',
+        }
+      ),
       now: () => NOW,
     });
     expect(retry.status).toBe('ok');
@@ -566,6 +714,7 @@ describe('create-only reconciliation semantics', () => {
       referenced: 1,
       identical: 1,
       missing: 0,
+      missingDestination: 0,
       conflicting: 0,
       copied: 0,
       verified: 1,
@@ -607,6 +756,7 @@ describe('create-only reconciliation semantics', () => {
       referenced: 1,
       identical: 0,
       missing: 1,
+      missingDestination: 0,
       conflicting: 0,
       copied: 0,
       verified: 0,
@@ -746,10 +896,13 @@ describe('create-only reconciliation semantics', () => {
       action: 'media-reconcile',
       direction: devDirection(),
       observedMedia: observedMedia(),
+      inventoryIdentity: inventoryIdentityFor('development'),
       inventory,
       source: first.stores.sourceStore,
       destination: first.stores.destinationStore,
-      gateRecord: gateRecord(inventory, { recordId: 'nonprod-media-record-0003' }),
+      gateRecord: gateRecord(inventory, sourceObjects, {
+        recordId: 'nonprod-media-record-0003',
+      }),
       now: () => NOW,
     });
     expect(retry.status).toBe('ok');
@@ -757,6 +910,7 @@ describe('create-only reconciliation semantics', () => {
       referenced: 2,
       identical: 1,
       missing: 0,
+      missingDestination: 1,
       conflicting: 0,
       copied: 1,
       verified: 2,
@@ -809,10 +963,13 @@ describe('create-only reconciliation semantics', () => {
       action: 'media-reconcile',
       direction: devDirection(),
       observedMedia: observedMedia(),
+      inventoryIdentity: inventoryIdentityFor('development'),
       inventory,
       source: stores.source,
       destination: stores.destination,
-      gateRecord: gateRecord(inventory),
+      gateRecord: gateRecord(inventory, {
+        [GALLERY_KEY]: { bytes: sourceBytes },
+      }),
       now: () => NOW,
     });
     expect(result.status).toBe('ok');
@@ -820,6 +977,7 @@ describe('create-only reconciliation semantics', () => {
       referenced: 1,
       identical: 1,
       missing: 0,
+      missingDestination: 1,
       conflicting: 0,
       copied: 0,
       verified: 1,
@@ -865,10 +1023,13 @@ describe('create-only reconciliation semantics', () => {
       action: 'media-reconcile',
       direction: devDirection(),
       observedMedia: observedMedia(),
+      inventoryIdentity: inventoryIdentityFor('development'),
       inventory,
       source: stores.source,
       destination: stores.destination,
-      gateRecord: gateRecord(inventory),
+      gateRecord: gateRecord(inventory, {
+        [GALLERY_KEY]: { bytes: sourceBytes },
+      }),
       now: () => NOW,
     });
     expect(result.status).toBe('blocked');
@@ -886,7 +1047,7 @@ describe('gate freshness and authority', () => {
 
     const expiredApproval = await applyWith({
       sourceObjects,
-      gateRecord: gateRecord(inventory, {
+      gateRecord: gateRecord(inventory, sourceObjects, {
         approval: {
           status: 'approved',
           approver: 'jeius',
@@ -903,7 +1064,7 @@ describe('gate freshness and authority', () => {
 
     const expiredDeadline = await applyWith({
       sourceObjects,
-      gateRecord: gateRecord(inventory, {
+      gateRecord: gateRecord(inventory, sourceObjects, {
         deadline: '2026-12-27T10:15:00.000Z',
       }),
     });
@@ -913,13 +1074,22 @@ describe('gate freshness and authority', () => {
 
     const staleInventory = await applyWith({
       sourceObjects,
-      gateRecord: gateRecord(inventory, {
-        inventoryDigest: media.computeMediaInventoryDigest(['gallery/changed.jpg']),
+      gateRecord: gateRecord(inventory, sourceObjects, {
+        inventoryDigest: media.computeMediaInventoryDigest([
+          {
+            key: 'gallery/changed.jpg',
+            size: 4,
+            sha256: '7'.repeat(64),
+            contentType: 'image/jpeg',
+            cacheControl: IMMUTABLE_CACHE_CONTROL,
+          },
+        ]),
       }),
     });
     expect(staleInventory.result.status).toBe('blocked');
     expect(codes(staleInventory.result)).toContain('gate_inventory_mismatch');
-    expect(staleInventory.stores.source.requests).toHaveLength(0);
+    expect(staleInventory.stores.source.requests.length).toBeGreaterThan(0);
+    expect(staleInventory.stores.destination.requests).toHaveLength(0);
     expect(staleInventory.stores.destination.putRequests).toHaveLength(0);
 
     const oldGateB = await applyWith({
@@ -933,8 +1103,9 @@ describe('gate freshness and authority', () => {
 
   it('rechecks the fresh gate file before the first create', async () => {
     const inventory = inventoryFor([GALLERY_KEY]);
-    const valid = gateRecord(inventory);
-    const expired = gateRecord(inventory, {
+    const sourceObjects = { [GALLERY_KEY]: { bytes: 'source-bytes' } };
+    const valid = gateRecord(inventory, sourceObjects);
+    const expired = gateRecord(inventory, sourceObjects, {
       approval: {
         status: 'approved',
         approver: 'jeius',
@@ -943,7 +1114,7 @@ describe('gate freshness and authority', () => {
       },
     });
     const { result, stores } = await applyWith({
-      sourceObjects: { [GALLERY_KEY]: { bytes: 'source-bytes' } },
+      sourceObjects,
       gateRecord: valid,
       readGateRecord: () => expired,
     });
@@ -951,6 +1122,371 @@ describe('gate freshness and authority', () => {
     expect(codes(result)).toContain('approval_expired');
     expect(stores.destination.putRequests).toHaveLength(0);
     expect(stores.destination.get(GALLERY_KEY)).toBeUndefined();
+  });
+});
+
+describe('environment pinning and inventory authority', () => {
+  it('blocks matching wrong-environment bucket configuration and gate with zero storage access', async () => {
+    const inventory = inventoryFor([GALLERY_KEY]);
+    const sourceObjects = { [GALLERY_KEY]: { bytes: 'source-bytes' } };
+    const wrongStagingDirection = {
+      ...stagingDirection(),
+      destinationMedia: { accountId: DEST_ACCOUNT, bucket: DEST_BUCKET },
+    };
+    const wrongStagingObserved = {
+      source: { accountId: SOURCE_ACCOUNT, bucket: SOURCE_BUCKET },
+      destination: { accountId: DEST_ACCOUNT, bucket: DEST_BUCKET },
+    };
+    const wrongStagingGate = gateRecord(inventory, sourceObjects, {
+      environment: 'v1-staging',
+      direction: wrongStagingDirection,
+    });
+    const stagingStores = storesFor(sourceObjects, {});
+    const stagingInput = {
+      environment: 'v1-staging',
+      action: 'media-reconcile',
+      direction: wrongStagingDirection,
+      observedMedia: wrongStagingObserved,
+      inventoryIdentity: inventoryIdentityFor('v1-staging'),
+      inventory,
+      source: stagingStores.sourceStore,
+      destination: stagingStores.destinationStore,
+    };
+    const stagingDry = await media.reconcileMediaDryRun(stagingInput);
+    expect(stagingDry.status).toBe('blocked');
+    expect(codes(stagingDry)).toEqual(
+      expect.arrayContaining([
+        'destination_bucket_not_allowed',
+        'inventory_destination_bucket_mismatch',
+      ])
+    );
+    expect(stagingStores.source.requests).toHaveLength(0);
+    expect(stagingStores.destination.requests).toHaveLength(0);
+
+    const stagingApply = await media.reconcileMediaApply({
+      ...stagingInput,
+      gateRecord: wrongStagingGate,
+      readGateRecord: () => wrongStagingGate,
+      now: () => NOW,
+    });
+    expect(stagingApply.status).toBe('blocked');
+    expect(codes(stagingApply)).toEqual(
+      expect.arrayContaining([
+        'destination_bucket_not_allowed',
+        'inventory_destination_bucket_mismatch',
+      ])
+    );
+    expect(stagingStores.source.requests).toHaveLength(0);
+    expect(stagingStores.destination.requests).toHaveLength(0);
+    expect(stagingStores.destination.putRequests).toHaveLength(0);
+    expectRedacted(stagingApply);
+
+    const wrongDevelopmentDirection = {
+      ...devDirection(),
+      destinationMedia: { accountId: DEST_ACCOUNT, bucket: STAGING_BUCKET },
+    };
+    const wrongDevelopmentObserved = {
+      source: { accountId: SOURCE_ACCOUNT, bucket: SOURCE_BUCKET },
+      destination: { accountId: DEST_ACCOUNT, bucket: STAGING_BUCKET },
+    };
+    const developmentStores = storesFor(sourceObjects, {});
+    const developmentDry = await media.reconcileMediaDryRun({
+      environment: 'development',
+      action: 'media-reconcile',
+      direction: wrongDevelopmentDirection,
+      observedMedia: wrongDevelopmentObserved,
+      inventoryIdentity: inventoryIdentityFor('development'),
+      inventory,
+      source: developmentStores.sourceStore,
+      destination: developmentStores.destinationStore,
+    });
+    expect(developmentDry.status).toBe('blocked');
+    expect(codes(developmentDry)).toEqual(
+      expect.arrayContaining([
+        'destination_bucket_not_allowed',
+        'inventory_destination_bucket_mismatch',
+      ])
+    );
+    expect(developmentStores.source.requests).toHaveLength(0);
+    expect(developmentStores.destination.requests).toHaveLength(0);
+  });
+
+  it('cannot bypass the independent inventory identity through programmatic reconciliation', async () => {
+    const inventory = inventoryFor([GALLERY_KEY]);
+    const sourceObjects = { [GALLERY_KEY]: { bytes: 'source-bytes' } };
+    const stores = storesFor(sourceObjects, {});
+
+    const missingDry = await media.reconcileMediaDryRun({
+      environment: 'development',
+      action: 'media-reconcile',
+      direction: devDirection(),
+      observedMedia: observedMedia(),
+      inventory,
+      source: stores.sourceStore,
+      destination: stores.destinationStore,
+    });
+    expect(missingDry.status).toBe('blocked');
+    expect(codes(missingDry)).toContain('inventory_identity_missing');
+    expect(stores.source.requests).toHaveLength(0);
+    expect(stores.destination.requests).toHaveLength(0);
+
+    const validGate = gateRecord(inventory, sourceObjects);
+    const missingApply = await media.reconcileMediaApply({
+      environment: 'development',
+      action: 'media-reconcile',
+      direction: devDirection(),
+      observedMedia: observedMedia(),
+      inventory,
+      source: stores.sourceStore,
+      destination: stores.destinationStore,
+      gateRecord: validGate,
+      now: () => NOW,
+    });
+    expect(missingApply.status).toBe('blocked');
+    expect(codes(missingApply)).toContain('inventory_identity_missing');
+    expect(stores.source.requests).toHaveLength(0);
+    expect(stores.destination.requests).toHaveLength(0);
+    expect(stores.destination.putRequests).toHaveLength(0);
+
+    const driftedAccount = {
+      accountId: 'cccccccccccccccccccccccccccccccc',
+      bucket: DEST_BUCKET,
+    };
+    const driftedDirection = { ...devDirection(), destinationMedia: driftedAccount };
+    const driftedStores = storesFor(sourceObjects, {});
+    const driftDry = await media.reconcileMediaDryRun({
+      environment: 'development',
+      action: 'media-reconcile',
+      direction: driftedDirection,
+      observedMedia: {
+        source: { accountId: SOURCE_ACCOUNT, bucket: SOURCE_BUCKET },
+        destination: driftedAccount,
+      },
+      inventoryIdentity: inventoryIdentityFor('development'),
+      inventory,
+      source: driftedStores.sourceStore,
+      destination: driftedStores.destinationStore,
+    });
+    expect(driftDry.status).toBe('blocked');
+    expect(codes(driftDry)).toContain('inventory_destination_account_mismatch');
+    expect(driftedStores.source.requests).toHaveLength(0);
+    expect(driftedStores.destination.requests).toHaveLength(0);
+  });
+});
+
+describe('mutation-boundary gate authority', () => {
+  it('re-reads a revoked gate after the source download and blocks the create', async () => {
+    const inventory = inventoryFor([GALLERY_KEY]);
+    const sourceObjects = { [GALLERY_KEY]: { bytes: 'source-bytes' } };
+    const validGate = gateRecord(inventory, sourceObjects);
+    const revokedGate = gateRecord(inventory, sourceObjects, {
+      approval: {
+        status: 'approved',
+        approver: 'jeius',
+        approvedAt: '2026-12-27T08:00:00.000Z',
+        expiresAt: '2026-12-27T10:00:00.000Z',
+      },
+    });
+    const baseStores = storesFor(sourceObjects, {});
+    let currentGate = validGate;
+    let sourceReads = 0;
+    const sourceStore = {
+      async get(key: string) {
+        const object = await baseStores.sourceStore.get(key);
+        sourceReads += 1;
+        if (sourceReads === 2) currentGate = revokedGate;
+        return object;
+      },
+    };
+    const { result, stores } = await applyWith({
+      inventory,
+      sourceObjects,
+      sourceStore,
+      gateRecord: validGate,
+      readGateRecord: () => currentGate,
+    });
+    expect(sourceReads).toBeGreaterThanOrEqual(2);
+    expect(result.status).toBe('blocked');
+    expect(codes(result)).toContain('approval_expired');
+    expect(stores.destination.putRequests).toHaveLength(0);
+    expect(stores.destination.get(GALLERY_KEY)).toBeUndefined();
+    expectRedacted(result);
+  });
+
+  it('uses a fresh injected clock after the source download and refuses an expired grant', async () => {
+    const inventory = inventoryFor([GALLERY_KEY]);
+    const sourceObjects = { [GALLERY_KEY]: { bytes: 'source-bytes' } };
+    const validGate = gateRecord(inventory, sourceObjects);
+    const baseStores = storesFor(sourceObjects, {});
+    let currentTime = NOW;
+    let sourceReads = 0;
+    const sourceStore = {
+      async get(key: string) {
+        const object = await baseStores.sourceStore.get(key);
+        sourceReads += 1;
+        if (sourceReads === 2) currentTime = new Date('2026-12-27T11:31:00.000Z');
+        return object;
+      },
+    };
+    const { result, stores } = await applyWith({
+      inventory,
+      sourceObjects,
+      sourceStore,
+      gateRecord: validGate,
+      now: () => currentTime,
+    });
+    expect(sourceReads).toBeGreaterThanOrEqual(2);
+    expect(result.status).toBe('blocked');
+    expect(codes(result)).toContain('approval_expired');
+    expect(stores.destination.putRequests).toHaveLength(0);
+    expect(stores.destination.get(GALLERY_KEY)).toBeUndefined();
+  });
+});
+
+describe('media inventory digest approval binding', () => {
+  it('returns a redacted digest and counts missing destination objects in dry-run', async () => {
+    const inventory = inventoryFor([GALLERY_KEY, LOGO_KEY]);
+    const sourceObjects = {
+      [GALLERY_KEY]: {
+        bytes: 'gallery-bytes',
+        contentType: 'image/webp',
+        cacheControl: 'public, max-age=600, immutable',
+      },
+      [LOGO_KEY]: { bytes: 'logo-bytes', contentType: null, cacheControl: null },
+    };
+    const dry = await dryRunWith({ inventory, sourceObjects });
+    expect(dry.result.status).toBe('ok');
+    expect(dry.result.digest).toMatch(/^[0-9a-f]{64}$/);
+    const expectedDigest = media.computeMediaInventoryDigest(
+      mediaEntriesFor(sourceObjects, inventory.keys)
+    );
+    expect(dry.result.digest).toBe(expectedDigest);
+    expect(dry.result.counts).toEqual({
+      referenced: 2,
+      identical: 0,
+      missing: 0,
+      missingDestination: 2,
+      conflicting: 0,
+      copied: 0,
+      verified: 0,
+    });
+    expectRedacted(dry.result);
+
+    const identical = await dryRunWith({
+      inventory,
+      sourceObjects,
+      destinationObjects: {
+        [GALLERY_KEY]: sourceObjects[GALLERY_KEY],
+        [LOGO_KEY]: {
+          bytes: 'logo-bytes',
+          contentType: 'image/jpeg',
+          cacheControl: IMMUTABLE_CACHE_CONTROL,
+        },
+      },
+    });
+    expect(identical.result.status).toBe('ok');
+    expect(identical.result.counts).toEqual({
+      referenced: 2,
+      identical: 2,
+      missing: 0,
+      missingDestination: 0,
+      conflicting: 0,
+      copied: 0,
+      verified: 2,
+    });
+    expect(identical.result.digest).toBe(expectedDigest);
+  });
+
+  it('rejects bytes, size, header, and key drift across separate dry-run and apply invocations', async () => {
+    const inventory = inventoryFor([GALLERY_KEY]);
+    const baselineObject = {
+      bytes: 'source-v1',
+      contentType: 'image/webp',
+      cacheControl: 'public, max-age=600, immutable',
+    };
+    const baseline = { [GALLERY_KEY]: baselineObject };
+    const dryRun = await dryRunWith({ inventory, sourceObjects: baseline });
+    expect(dryRun.result.status).toBe('ok');
+    const approvedDigest = dryRun.result.digest;
+    expect(approvedDigest).toMatch(/^[0-9a-f]{64}$/);
+    const approvedGate = gateRecord(inventory, baseline, {
+      inventoryDigest: approvedDigest,
+    });
+
+    const unchanged = await applyWith({
+      inventory,
+      sourceObjects: baseline,
+      gateRecord: approvedGate,
+    });
+    expect(unchanged.result.status).toBe('ok');
+    expect(unchanged.result.counts.copied).toBe(1);
+    expect(unchanged.result.digest).toBe(approvedDigest);
+
+    const drifts: Array<{
+      name: string;
+      sourceObjects: Record<string, SeedObject>;
+      inventory?: { keys: string[]; counts: { total: number } };
+    }> = [
+      {
+        name: 'same-size bytes drift',
+        sourceObjects: { [GALLERY_KEY]: { ...baselineObject, bytes: 'source-v2' } },
+      },
+      {
+        name: 'size drift',
+        sourceObjects: { [GALLERY_KEY]: { ...baselineObject, bytes: 'source-v1-longer' } },
+      },
+      {
+        name: 'content-type drift',
+        sourceObjects: { [GALLERY_KEY]: { ...baselineObject, contentType: 'image/jpeg' } },
+      },
+      {
+        name: 'cache-control drift',
+        sourceObjects: {
+          [GALLERY_KEY]: { ...baselineObject, cacheControl: 'public, max-age=60' },
+        },
+      },
+      {
+        name: 'identity drift',
+        sourceObjects: {
+          [LOGO_KEY]: { ...baselineObject },
+        },
+        inventory: inventoryFor([LOGO_KEY]),
+      },
+    ];
+    for (const drift of drifts) {
+      const drifted = await applyWith({
+        inventory: drift.inventory ?? inventory,
+        sourceObjects: drift.sourceObjects,
+        gateRecord: approvedGate,
+      });
+      expect(drifted.result.status, drift.name).toBe('blocked');
+      expect(codes(drifted.result), drift.name).toContain('gate_inventory_mismatch');
+      expect(drifted.stores.destination.requests, drift.name).toHaveLength(0);
+      expect(drifted.stores.destination.putRequests, drift.name).toHaveLength(0);
+    }
+  });
+
+  it('rejects an old key-only approval digest before any destination access', async () => {
+    const inventory = inventoryFor([GALLERY_KEY]);
+    const sourceObjects = { [GALLERY_KEY]: { bytes: 'source-v1' } };
+    const dryRun = await dryRunWith({ inventory, sourceObjects });
+    const oldKeyOnlyDigest = createHash('sha256')
+      .update(JSON.stringify([GALLERY_KEY]))
+      .digest('hex');
+    expect(dryRun.result.digest).toBeDefined();
+    expect(dryRun.result.digest).not.toBe(oldKeyOnlyDigest);
+    const oldGate = gateRecord(inventory, sourceObjects, {
+      inventoryDigest: oldKeyOnlyDigest,
+    });
+    const applied = await applyWith({
+      inventory,
+      sourceObjects,
+      gateRecord: oldGate,
+    });
+    expect(applied.result.status).toBe('blocked');
+    expect(codes(applied.result)).toContain('gate_inventory_mismatch');
+    expect(applied.stores.destination.requests).toHaveLength(0);
+    expect(applied.stores.destination.putRequests).toHaveLength(0);
   });
 });
 
@@ -1041,6 +1577,7 @@ describe('explicit CLI, no .env fallback, and Development database exclusion', (
     );
     expect(dryConfig.environment).toBe('development');
     expect((dryConfig.direction as Record<string, unknown>).destinationProjectRef).toBe(SOURCE_REF);
+    expect(dryConfig.inventoryIdentity).toEqual(inventoryIdentityFor('development'));
     expect(dryConfig.gateFile).toBeNull();
     expect(dryConfig.destinationDb).toBeUndefined();
 
@@ -1049,6 +1586,7 @@ describe('explicit CLI, no .env fallback, and Development database exclusion', (
       validEnv('v1-staging')
     );
     expect(applyConfig.environment).toBe('v1-staging');
+    expect(applyConfig.inventoryIdentity).toEqual(inventoryIdentityFor('v1-staging'));
     expect(applyConfig.gateFile).toBe('/tmp/opencode/nonprod-gate.json');
 
     const envWithoutGate = validEnv('development');
@@ -1075,11 +1613,231 @@ describe('explicit CLI, no .env fallback, and Development database exclusion', (
     );
   });
 
+  it('requires a valid independently pinned inventory file before any DB, storage, or gate IO', async () => {
+    const temp = mkdtempSync(join(tmpdir(), 'nonprod-media-inventory-errors-'));
+    try {
+      const invalidJsonFile = join(temp, 'invalid.json');
+      writeFileSync(invalidJsonFile, '{not-json', 'utf8');
+      const wrongBucketFile = join(temp, 'wrong-bucket.json');
+      writeFileSync(
+        wrongBucketFile,
+        JSON.stringify({ ...releaseInventory('development'), bucket: STAGING_BUCKET }),
+        'utf8'
+      );
+
+      const runZero = async (
+        target: 'development' | 'v1-staging',
+        env: Record<string, string | undefined>
+      ) => {
+        const sourceStores = storesFor({}, {});
+        let readRowsCalls = 0;
+        let createStoresCalls = 0;
+        let gateReads = 0;
+        const { exitCode, result } = await media.runCli(['--target', target, '--apply'], {
+          env,
+          now: () => NOW,
+          readRows: async () => {
+            readRowsCalls += 1;
+            return singleKeyRows();
+          },
+          createStores: () => {
+            createStoresCalls += 1;
+            return {
+              source: sourceStores.sourceStore,
+              destination: sourceStores.destinationStore,
+            };
+          },
+          readGateFile: () => {
+            gateReads += 1;
+            return gateRecord(inventoryFor([GALLERY_KEY]), {});
+          },
+        });
+        return { exitCode, result, readRowsCalls, createStoresCalls, gateReads };
+      };
+
+      const missingEnv = validEnv('development');
+      delete missingEnv.NON_PROD_INVENTORY_FILE;
+      const missing = await runZero('development', missingEnv);
+      expect(missing.exitCode).toBe(1);
+      expect(missing.result.status).toBe('error');
+      expect(missing.result.errorCode).toBe('configuration_error');
+      expect(missing.result.detail).toContain('NON_PROD_INVENTORY_FILE');
+      expect(missing.readRowsCalls).toBe(0);
+      expect(missing.createStoresCalls).toBe(0);
+      expect(missing.gateReads).toBe(0);
+
+      const unreadable = await runZero(
+        'development',
+        validEnv('development', { NON_PROD_INVENTORY_FILE: join(temp, 'missing.json') })
+      );
+      expect(unreadable.exitCode).toBe(1);
+      expect(unreadable.result.errorCode).toBe('configuration_error');
+      expect(unreadable.readRowsCalls).toBe(0);
+      expect(unreadable.createStoresCalls).toBe(0);
+      expect(unreadable.gateReads).toBe(0);
+
+      const invalidJson = await runZero(
+        'development',
+        validEnv('development', { NON_PROD_INVENTORY_FILE: invalidJsonFile })
+      );
+      expect(invalidJson.exitCode).toBe(1);
+      expect(invalidJson.result.errorCode).toBe('configuration_error');
+      expect(invalidJson.result.detail).toContain('NON_PROD_INVENTORY_FILE');
+      expect(invalidJson.readRowsCalls).toBe(0);
+      expect(invalidJson.createStoresCalls).toBe(0);
+      expect(invalidJson.gateReads).toBe(0);
+
+      const wrongEnvironment = await runZero(
+        'development',
+        validEnv('development', {
+          NON_PROD_INVENTORY_FILE: inventoryFiles['v1-staging'],
+        })
+      );
+      expect(wrongEnvironment.exitCode).toBe(1);
+      expect(wrongEnvironment.result.errorCode).toBe('inventory_validation_failed');
+      expect(wrongEnvironment.readRowsCalls).toBe(0);
+      expect(wrongEnvironment.createStoresCalls).toBe(0);
+      expect(wrongEnvironment.gateReads).toBe(0);
+
+      const wrongBucket = await runZero(
+        'development',
+        validEnv('development', { NON_PROD_INVENTORY_FILE: wrongBucketFile })
+      );
+      expect(wrongBucket.exitCode).toBe(1);
+      expect(wrongBucket.result.errorCode).toBe('inventory_validation_failed');
+      expect(wrongBucket.readRowsCalls).toBe(0);
+      expect(wrongBucket.createStoresCalls).toBe(0);
+      expect(wrongBucket.gateReads).toBe(0);
+      expect(JSON.stringify(missing.result)).not.toContain(temp);
+      expect(JSON.stringify(wrongBucket.result)).not.toContain(wrongBucketFile);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects destination account, bucket, and project drift from the pinned inventory before IO', async () => {
+    const temp = mkdtempSync(join(tmpdir(), 'nonprod-media-inventory-drift-'));
+    try {
+      const driftProjectFile = join(temp, 'dev-project-drift.json');
+      writeFileSync(
+        driftProjectFile,
+        JSON.stringify({
+          ...releaseInventory('development'),
+          projectRef: STAGING_REF,
+        }),
+        'utf8'
+      );
+      const wrongStagingDirection = {
+        ...stagingDirection(),
+        destinationMedia: { accountId: DEST_ACCOUNT, bucket: DEST_BUCKET },
+      };
+      const wrongStagingGate = gateRecord(
+        inventoryFor([GALLERY_KEY]),
+        { [GALLERY_KEY]: { bytes: 'source-bytes' } },
+        {
+          environment: 'v1-staging',
+          direction: wrongStagingDirection,
+        }
+      );
+
+      const runZero = async (
+        target: 'development' | 'v1-staging',
+        env: Record<string, string | undefined>,
+        gate: unknown = wrongStagingGate
+      ) => {
+        const baseStores = storesFor({}, {});
+        let readRowsCalls = 0;
+        let createStoresCalls = 0;
+        let gateReads = 0;
+        const { exitCode, result } = await media.runCli(['--target', target, '--apply'], {
+          env,
+          now: () => NOW,
+          readRows: async () => {
+            readRowsCalls += 1;
+            return singleKeyRows();
+          },
+          createStores: () => {
+            createStoresCalls += 1;
+            return {
+              source: baseStores.sourceStore,
+              destination: baseStores.destinationStore,
+            };
+          },
+          readGateFile: () => {
+            gateReads += 1;
+            return gate;
+          },
+        });
+        expect(baseStores.source.requests).toHaveLength(0);
+        expect(baseStores.destination.requests).toHaveLength(0);
+        expect(baseStores.destination.putRequests).toHaveLength(0);
+        return { exitCode, result, readRowsCalls, createStoresCalls, gateReads };
+      };
+
+      const accountDrift = await runZero(
+        'development',
+        validEnv('development', {
+          NON_PROD_DESTINATION_MEDIA_ACCOUNT_ID: 'cccccccccccccccccccccccccccccccc',
+        })
+      );
+      expect(accountDrift.exitCode).toBe(1);
+      expect(accountDrift.result.status).toBe('blocked');
+      expect(codes(accountDrift.result)).toContain('inventory_destination_account_mismatch');
+      expect(accountDrift.readRowsCalls).toBe(0);
+      expect(accountDrift.createStoresCalls).toBe(0);
+      expect(accountDrift.gateReads).toBe(0);
+
+      const projectFileDrift = await runZero(
+        'development',
+        validEnv('development', { NON_PROD_INVENTORY_FILE: driftProjectFile })
+      );
+      expect(projectFileDrift.exitCode).toBe(1);
+      expect(projectFileDrift.result.status).toBe('blocked');
+      expect(codes(projectFileDrift.result)).toContain('inventory_destination_project_mismatch');
+      expect(projectFileDrift.readRowsCalls).toBe(0);
+      expect(projectFileDrift.createStoresCalls).toBe(0);
+      expect(projectFileDrift.gateReads).toBe(0);
+
+      const stagingBucketDrift = await runZero(
+        'v1-staging',
+        validEnv('v1-staging', {
+          NON_PROD_DESTINATION_MEDIA_BUCKET: DEST_BUCKET,
+          NON_PROD_DESTINATION_MEDIA_ENDPOINT_URL: DEST_ENDPOINT,
+        })
+      );
+      expect(stagingBucketDrift.exitCode).toBe(1);
+      expect(stagingBucketDrift.result.status).toBe('blocked');
+      expect(codes(stagingBucketDrift.result)).toEqual(
+        expect.arrayContaining([
+          'destination_bucket_not_allowed',
+          'inventory_destination_bucket_mismatch',
+        ])
+      );
+      expect(stagingBucketDrift.readRowsCalls).toBe(0);
+      expect(stagingBucketDrift.createStoresCalls).toBe(0);
+      expect(stagingBucketDrift.gateReads).toBe(0);
+
+      const stagingProjectDrift = await runZero(
+        'v1-staging',
+        validEnv('v1-staging', {
+          NON_PROD_DESTINATION_PROJECT_REF: 'thirdprojectref00001',
+        })
+      );
+      expect(stagingProjectDrift.exitCode).toBe(1);
+      expect(stagingProjectDrift.result.status).toBe('blocked');
+      expect(codes(stagingProjectDrift.result)).toContain('inventory_destination_project_mismatch');
+      expect(stagingProjectDrift.readRowsCalls).toBe(0);
+      expect(stagingProjectDrift.createStoresCalls).toBe(0);
+      expect(stagingProjectDrift.gateReads).toBe(0);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
   it('rejects any Development database destination or schema/DB apply request', async () => {
     for (const value of [
       {
-        NON_PROD_DESTINATION_DATABASE_URL:
-          'postgresql://postgres.destref00000000002:fake@db.test:5432/postgres',
+        NON_PROD_DESTINATION_DATABASE_URL: `postgresql://postgres.${STAGING_REF}:fake@db.test:5432/postgres`,
       },
       { NON_PROD_DESTINATION_DATABASE_CA_FILE: '/tmp/opencode/dest-ca.pem' },
       { NON_PROD_DESTINATION_PROJECT_REF: STAGING_REF },
@@ -1104,9 +1862,13 @@ describe('explicit CLI, no .env fallback, and Development database exclusion', (
         readRows: fail,
         createStores: fail,
         readGateFile: () =>
-          gateRecord(inventoryFor([GALLERY_KEY]), {
-            action,
-          }),
+          gateRecord(
+            inventoryFor([GALLERY_KEY]),
+            {},
+            {
+              action,
+            }
+          ),
       });
       expect(exitCode).toBe(1);
       expect(result.status).toBe('blocked');
@@ -1115,6 +1877,7 @@ describe('explicit CLI, no .env fallback, and Development database exclusion', (
         referenced: 0,
         identical: 0,
         missing: 0,
+        missingDestination: 0,
         conflicting: 0,
         copied: 0,
         verified: 0,
@@ -1127,8 +1890,7 @@ describe('explicit CLI, no .env fallback, and Development database exclusion', (
     let readRowsCalls = 0;
     const { exitCode, result } = await media.runCli(['--target', 'development', '--dry-run'], {
       env: validEnv('development', {
-        NON_PROD_SOURCE_DATABASE_URL:
-          'postgresql://postgres:fake-password@db.teaserref0000000001.supabase.co:5432/postgres',
+        NON_PROD_SOURCE_DATABASE_URL: `postgresql://postgres:fake-password@db.${SOURCE_REF}.supabase.co:5432/postgres`,
       }),
       now: () => NOW,
       readRows: async () => {
@@ -1146,7 +1908,7 @@ describe('explicit CLI, no .env fallback, and Development database exclusion', (
     expect(readRowsCalls).toBe(0);
     expect(stores.source.requests).toHaveLength(0);
     expect(stores.destination.requests).toHaveLength(0);
-    expectRedacted(result, ['fake-password', 'db.teaserref0000000001.supabase.co']);
+    expectRedacted(result, ['fake-password', `db.${SOURCE_REF}.supabase.co`]);
   });
 
   it('binds a loopback fixture source DB username to the single pinned Development project', async () => {
@@ -1246,7 +2008,7 @@ describe('explicit CLI, no .env fallback, and Development database exclusion', (
         source: stores.sourceStore,
         destination: stores.destinationStore,
       }),
-      readGateFile: () => gateRecord(inventory),
+      readGateFile: () => gateRecord(inventory, { [GALLERY_KEY]: { bytes: 'gallery-bytes' } }),
       write: (line: string) => outputs.push(line),
     });
     expect(code).toBe(0);
@@ -1258,6 +2020,7 @@ describe('explicit CLI, no .env fallback, and Development database exclusion', (
       referenced: 1,
       identical: 0,
       missing: 0,
+      missingDestination: 1,
       conflicting: 0,
       copied: 1,
       verified: 1,

@@ -24,6 +24,8 @@
 //   NON_PROD_DESTINATION_PROJECT_REF
 //   NON_PROD_SOURCE_MEDIA_ACCOUNT_ID, NON_PROD_SOURCE_MEDIA_BUCKET
 //   NON_PROD_DESTINATION_MEDIA_ACCOUNT_ID, NON_PROD_DESTINATION_MEDIA_BUCKET
+//   NON_PROD_INVENTORY_FILE (protected JSON mount; independently verified
+//     Staging inventory validated with scripts/non-production/target.mjs)
 //   NON_PROD_GATE_FILE (required for --upgrade-target, --apply and --verify;
 //     protected JSON mount)
 //
@@ -43,6 +45,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import postgres from 'postgres';
+import { validateInventoryForEnvironment } from '../../../scripts/non-production/target.mjs';
 import { migrateDatabase } from '../dist/migrate.js';
 import {
   compareContentSnapshots,
@@ -85,6 +88,7 @@ const ENV = {
   sourceMediaBucket: 'NON_PROD_SOURCE_MEDIA_BUCKET',
   destinationMediaAccount: 'NON_PROD_DESTINATION_MEDIA_ACCOUNT_ID',
   destinationMediaBucket: 'NON_PROD_DESTINATION_MEDIA_BUCKET',
+  inventoryFile: 'NON_PROD_INVENTORY_FILE',
   gateFile: 'NON_PROD_GATE_FILE',
 };
 
@@ -129,6 +133,37 @@ function requiredEnv(env, name) {
 function optionalEnvTrimmed(env, name) {
   const value = env?.[name];
   return typeof value === 'string' ? value.trim() : '';
+}
+
+function readInventoryFile(env, environment) {
+  const filePath = requiredEnv(env, ENV.inventoryFile);
+  let raw;
+  try {
+    raw = readFileSync(filePath, 'utf8');
+  } catch {
+    throw new SafeError('configuration_error', `${ENV.inventoryFile} is missing or unreadable`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new SafeError('configuration_error', `${ENV.inventoryFile} is invalid JSON`);
+  }
+  try {
+    validateInventoryForEnvironment(parsed, environment);
+  } catch {
+    throw new SafeError(
+      'inventory_validation_failed',
+      'independently pinned inventory is invalid for the selected environment'
+    );
+  }
+  return {
+    id: parsed.id,
+    environment: parsed.environment,
+    accountId: parsed.accountId,
+    bucket: parsed.bucket,
+    projectRef: parsed.projectRef,
+  };
 }
 
 function readCaFile(env, name) {
@@ -183,6 +218,7 @@ export function loadConfig(argv, env = process.env) {
     accountId: requiredEnv(env, ENV.destinationMediaAccount),
     bucket: requiredEnv(env, ENV.destinationMediaBucket),
   };
+  const inventoryIdentity = readInventoryFile(env, 'v1-staging');
   const direction = buildDirectionBinding({
     databasePin: { sourceProjectRef, destinationProjectRef },
     mediaPin: { source: sourceMedia, destination: destinationMedia },
@@ -210,9 +246,13 @@ export function loadConfig(argv, env = process.env) {
     sourceDb,
     destinationDb,
     direction,
+    inventoryIdentity,
     observedMedia: {
       source: { ...sourceMedia },
-      destination: { ...destinationMedia },
+      destination: {
+        accountId: inventoryIdentity.accountId,
+        bucket: inventoryIdentity.bucket,
+      },
     },
     observedDatabase: {
       source: {
@@ -1470,6 +1510,7 @@ export async function runCli(argv, options = {}) {
       direction: config.direction,
       observedMedia: config.observedMedia,
       observedDatabase: config.observedDatabase,
+      inventory: config.inventoryIdentity,
       request: config.request,
     });
     if (!identity.valid) {
