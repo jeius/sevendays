@@ -6,9 +6,15 @@ import type {
   StudioServiceWithBranches,
 } from '@sevendays/types';
 import type { QueryClient } from '@tanstack/react-query';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAppointment } from './api.functions';
-import { branchNameFor, confirmationTotalCents, offeringNameFor } from './booking-read';
+import { confirmationEmailNotice } from './booking';
+import {
+  branchNameFor,
+  confirmationTotalCents,
+  getBookingMailDisabled,
+  offeringNameFor,
+} from './booking-read';
 import { appointmentQueries } from './queries';
 
 // The ticket-08 read-back feature suite: query factory (Task 1) + the pure
@@ -19,6 +25,29 @@ import { appointmentQueries } from './queries';
 vi.mock('./api.functions', () => ({
   getAppointment: vi.fn(),
 }));
+
+// Run the actual handler without the Start RPC transport.
+vi.mock('@tanstack/react-start', () => ({
+  createServerFn: () => ({ handler: (fn: () => Promise<boolean>) => fn }),
+}));
+
+describe('booking read-back mail state (#445)', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('reads the current Worker flag each time and omits the address when mail is off', async () => {
+    const email = 'guest@example.com';
+    vi.stubEnv('APP_MAIL_ENABLED', 'false');
+    expect(confirmationEmailNotice(email, await getBookingMailDisabled())).toBe(
+      'Booking saved. Email is disabled in this environment.'
+    );
+    vi.stubEnv('APP_MAIL_ENABLED', undefined);
+    expect(confirmationEmailNotice(email, await getBookingMailDisabled())).toBe(
+      'A confirmation email was sent to guest@example.com.'
+    );
+  });
+});
 
 const mockedGet = vi.mocked(getAppointment);
 

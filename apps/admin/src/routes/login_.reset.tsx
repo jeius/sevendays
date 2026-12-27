@@ -16,6 +16,7 @@ import type { FormEvent } from 'react';
 import { useState } from 'react';
 import { z } from 'zod';
 import { PendingSpinner } from '#/components/cms/shared';
+import { getLoginUi } from '#/lib/api.functions';
 import { authClient } from '#/lib/auth-client';
 import { RESETTING_LABEL } from '#/lib/save-contract';
 
@@ -27,12 +28,14 @@ const resetSearchSchema = z.object({
 export const Route = createFileRoute('/login_/reset')({
   validateSearch: resetSearchSchema,
   head: () => ({ meta: [{ title: 'Reset password | Sevendays Admin' }] }),
+  loader: async () => (await getLoginUi()).passwordReset,
   component: ResetPasswordPage,
 });
 
 function ResetPasswordPage() {
   const navigate = useNavigate();
   const { token, error } = Route.useSearch();
+  const passwordReset = Route.useLoaderData();
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [failure, setFailure] = useState(false);
@@ -65,19 +68,25 @@ function ResetPasswordPage() {
     <main className='bg-background flex min-h-svh items-center justify-center p-6'>
       <Card className='w-full max-w-sm'>
         <CardHeader>
-          <h1 className='text-lg font-semibold'>Choose a new password</h1>
+          <h1 className='text-lg font-semibold'>
+            {passwordReset.available ? 'Choose a new password' : 'Password reset'}
+          </h1>
           <CardDescription>
             {/* Owner-ratified verbatim, 2026-10-19 (#221 round). */}
-            At least 12 characters. Every signed-in session is signed out when the password changes.
+            {passwordReset.available
+              ? 'At least 12 characters. Every signed-in session is signed out when the password changes.'
+              : passwordReset.message}
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {error || !token ? (
+          {!passwordReset.available || error || !token ? (
             <div className='space-y-3'>
-              <p role='alert' className='text-destructive text-sm'>
-                {/* Owner-ratified verbatim, 2026-10-19 (#221 round). */}
-                This reset link is invalid or has expired. Request a new one.
-              </p>
+              {passwordReset.available && (
+                <p role='alert' className='text-destructive text-sm'>
+                  {/* Owner-ratified verbatim, 2026-10-19 (#221 round). */}
+                  This reset link is invalid or has expired. Request a new one.
+                </p>
+              )}
               <Button
                 variant='outline'
                 className='w-full'
