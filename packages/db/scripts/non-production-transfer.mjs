@@ -32,7 +32,7 @@
 // credential material, connection strings, CA paths or file contents.
 //
 // Apply failure semantics: `apply_failed` means no commit was confirmed by
-// the client — it may be a pre-commit failure, or it may be ambiguous when a
+// the client; it may be a pre-commit failure, or it may be ambiguous when a
 // connection drops before the COMMIT acknowledgement; it does not guarantee
 // rollback. `post_apply_verification_failed` means the single transaction
 // resolved as committed but read-only post-commit verification failed or
