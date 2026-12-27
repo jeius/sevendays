@@ -22,7 +22,7 @@ export default withSentry<Env>((env) => {
   return {
     dsn: env.SENTRY_DSN,
     release: env.SENTRY_RELEASE,
-    environment: env.ENVIRONMENT ?? 'dev',
+    environment: env.ENVIRONMENT ?? 'local',
     sampleRate: 1,
     tracesSampleRate: 0,
     sendDefaultPii: false,

@@ -31,20 +31,20 @@ describe('buildSentryOptions (M6 #184)', () => {
     });
   });
 
-  it("defaults the environment to 'dev' when unset (local dev)", () => {
+  it("attributes local errors to a distinct 'local' environment when unset", () => {
     const options = buildSentryOptions({
       dsn: 'https://key@o0.ingest.sentry.io/0',
       release: undefined,
       environment: undefined,
     });
-    expect(options?.environment).toBe('dev');
+    expect(options?.environment).toBe('local');
   });
 
   it('omits the release key entirely when unset (no empty-string release tag)', () => {
     const options = buildSentryOptions({
       dsn: 'https://key@o0.ingest.sentry.io/0',
       release: undefined,
-      environment: 'dev',
+      environment: 'local',
     });
     expect(options && 'release' in options).toBe(false);
   });
@@ -56,5 +56,55 @@ describe('buildSentryOptions (M6 #184)', () => {
       environment: 'v1',
     });
     expect(options && 'release' in options).toBe(false);
+  });
+});
+
+describe('buildSentryOptions, private environments and project binding (#445 Task 2)', () => {
+  const RELEASE = '1234567890abcdef1234567890abcdef12345678';
+
+  it('keeps the delegated environment, exact release SHA and project tag for Development', () => {
+    const options = buildSentryOptions({
+      dsn: 'https://key@o0.ingest.sentry.io/0',
+      release: RELEASE,
+      environment: 'development',
+      project: 'sevendays-dev',
+    });
+    expect(options).toEqual({
+      dsn: 'https://key@o0.ingest.sentry.io/0',
+      release: RELEASE,
+      environment: 'development',
+      sampleRate: 1,
+      tracesSampleRate: 0,
+      sendDefaultPii: false,
+      sendClientReports: false,
+      dataCollection: { userInfo: false, httpBodies: [] },
+      initialScope: { tags: { app: 'admin', project: 'sevendays-dev' } },
+    });
+  });
+
+  it('keeps V1 Staging distinct from local and tags its own project', () => {
+    const options = buildSentryOptions({
+      dsn: 'https://key@o0.ingest.sentry.io/0',
+      release: RELEASE,
+      environment: 'v1-staging',
+      project: 'sevendays-v1-staging',
+    });
+    expect(options?.environment).toBe('v1-staging');
+    expect(options?.release).toBe(RELEASE);
+    expect(options?.initialScope.tags).toEqual({
+      app: 'admin',
+      project: 'sevendays-v1-staging',
+    });
+    expect(options?.environment).not.toBe('local');
+  });
+
+  it('omits an empty/blank project tag', () => {
+    const options = buildSentryOptions({
+      dsn: 'https://key@o0.ingest.sentry.io/0',
+      release: RELEASE,
+      environment: 'development',
+      project: '   ',
+    });
+    expect(options?.initialScope.tags).toEqual({ app: 'admin' });
   });
 });

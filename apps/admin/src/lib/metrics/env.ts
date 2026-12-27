@@ -56,7 +56,72 @@ function readHostList(env: Record<string, string | undefined>, key: string): str
     .filter((host) => host !== '');
 }
 
+const PRIVATE_METRICS_POLICY = {
+  development: {
+    scripts: {
+      api: 'sevendays-dev-api',
+      landing: 'sevendays-dev-landing',
+      admin: 'sevendays-dev-admin',
+    },
+    bucket: 'sevendays-dev-media',
+  },
+  'v1-staging': {
+    scripts: {
+      api: 'sevendays-v1-staging-api',
+      landing: 'sevendays-v1-staging-landing',
+      admin: 'sevendays-v1-staging-admin',
+    },
+    bucket: 'sevendays-v1-staging-media',
+  },
+} as const;
+
+function isPrivateTargetEnvironment(value: string | null): value is 'development' | 'v1-staging' {
+  return value === 'development' || value === 'v1-staging';
+}
+
+function readPrivateMetricsEnv(
+  env: Record<string, string | undefined>,
+  environment: 'development' | 'v1-staging'
+): MetricsEnv {
+  const policy = PRIVATE_METRICS_POLICY[environment];
+  const token = readTrimmed(env, 'CF_ANALYTICS_READ_TOKEN');
+  const accountId = readTrimmed(env, 'CLOUDFLARE_ACCOUNT_ID');
+  const scriptApi = readTrimmed(env, 'CF_ANALYTICS_SCRIPT_API');
+  const scriptLanding = readTrimmed(env, 'CF_ANALYTICS_SCRIPT_LANDING');
+  const scriptAdmin = readTrimmed(env, 'CF_ANALYTICS_SCRIPT_ADMIN');
+  const bucket = readTrimmed(env, 'CF_ANALYTICS_BUCKET');
+  const verified =
+    token !== null &&
+    accountId !== null &&
+    /^[0-9a-f]{32}$/.test(accountId) &&
+    scriptApi === policy.scripts.api &&
+    scriptLanding === policy.scripts.landing &&
+    scriptAdmin === policy.scripts.admin &&
+    bucket === policy.bucket;
+  // #445: private targets never inherit PostHog keys/query credentials and
+  // leave both Cloudflare datasets unconfigured unless every field matches
+  // the environment's own verified set.
+  return {
+    cf: verified
+      ? {
+          token: token as string,
+          accountId: accountId as string,
+          scripts: { ...policy.scripts },
+        }
+      : null,
+    r2: verified
+      ? { token: token as string, accountId: accountId as string, bucket: bucket as string }
+      : null,
+    posthog: null,
+    dbUrl: readTrimmed(env, 'DATABASE_URL'),
+  };
+}
+
 export function readMetricsEnv(env: Record<string, string | undefined> = process.env): MetricsEnv {
+  const environment = readTrimmed(env, 'ENVIRONMENT');
+  if (isPrivateTargetEnvironment(environment)) {
+    return readPrivateMetricsEnv(env, environment);
+  }
   const token = readTrimmed(env, 'CF_ANALYTICS_READ_TOKEN');
   const accountId = readTrimmed(env, 'CLOUDFLARE_ACCOUNT_ID');
   const scriptApi = readTrimmed(env, 'CF_ANALYTICS_SCRIPT_API');

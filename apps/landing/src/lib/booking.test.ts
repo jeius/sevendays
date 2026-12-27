@@ -9,9 +9,12 @@ import type { BookingCatalog } from './booking';
 import {
   addonTotalCents,
   applicableAddonsFor,
+  BOOKING_EMAIL_DISABLED_MESSAGE,
   branchChoicesFor,
   branchFilterServiceId,
   buildCreatePayload,
+  confirmationEmailNotice,
+  confirmationEmailNoticeForFlag,
   isPastPick,
   offeringPriceCents,
   phDateInputMin,
@@ -330,6 +333,33 @@ describe('rejectionFromApiClientError', () => {
       apiMessage: 'fetch failed',
     });
     expect(rejectionFromApiClientError('boom')).toEqual({ reason: 'unknown', apiMessage: '' });
+  });
+});
+
+describe('confirmation email notice (#445 Task 2 mail-off copy)', () => {
+  it('keeps the legacy sent notice when mail is enabled', () => {
+    expect(confirmationEmailNotice('juana@example.com', false)).toBe(
+      'A confirmation email was sent to juana@example.com.'
+    );
+    expect(confirmationEmailNoticeForFlag('juana@example.com', undefined)).toBe(
+      'A confirmation email was sent to juana@example.com.'
+    );
+  });
+
+  it('uses the pinned disabled copy when APP_MAIL_ENABLED is false', () => {
+    expect(BOOKING_EMAIL_DISABLED_MESSAGE).toBe(
+      'Booking saved. Email is disabled in this environment.'
+    );
+    expect(confirmationEmailNotice('juana@example.com', true)).toBe(
+      'Booking saved. Email is disabled in this environment.'
+    );
+    expect(confirmationEmailNoticeForFlag('juana@example.com', 'false')).toBe(
+      'Booking saved. Email is disabled in this environment.'
+    );
+    // Blank or unknown values never silently disable the legacy notice.
+    expect(confirmationEmailNoticeForFlag('juana@example.com', '')).toBe(
+      'A confirmation email was sent to juana@example.com.'
+    );
   });
 });
 

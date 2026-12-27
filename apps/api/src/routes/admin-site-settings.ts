@@ -4,7 +4,7 @@ import { logAdminMutation } from '../observability/events.js';
 import { auditActor } from '../services/audit.js';
 import type { ApiEnv } from '../services/db.js';
 import { badRequest } from '../services/errors.js';
-import { saveSiteSettings } from '../services/site-settings.js';
+import { getSiteSettings, saveSiteSettings } from '../services/site-settings.js';
 import { validatedJson } from '../services/validator.js';
 
 // The singleton full-object PUT (M7 #215) behind the admin root's one
@@ -12,10 +12,11 @@ import { validatedJson } from '../services/validator.js';
 // admin_mutation line carries entityId null, the order-PUT law: the
 // singleton is family-grain on the wire (the read carries no id); the
 // DURABLE audit row inside the save carries the real row id.
-export const adminSiteSettings = new Hono<ApiEnv>().put(
-  '/',
-  validatedJson(saveSiteSettingsSchema),
-  async (c) => {
+export const adminSiteSettings = new Hono<ApiEnv>()
+  .get('/', async (c) => {
+    return c.json(await getSiteSettings(c.get('db'), c.env, 'admin'));
+  })
+  .put('/', validatedJson(saveSiteSettingsSchema), async (c) => {
     const result = await saveSiteSettings(
       c.get('db'),
       c.env,
@@ -28,5 +29,4 @@ export const adminSiteSettings = new Hono<ApiEnv>().put(
     }
     logAdminMutation(c, { entity: 'site-settings', entityId: null });
     return c.json(result.row);
-  }
-);
+  });

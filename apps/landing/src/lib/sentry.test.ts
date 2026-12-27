@@ -31,20 +31,20 @@ describe('buildSentryOptions (M6 #184)', () => {
     });
   });
 
-  it("defaults the environment to 'dev' when unset (local dev)", () => {
+  it("attributes local errors to a distinct 'local' environment when unset", () => {
     const options = buildSentryOptions({
       dsn: 'https://key@o0.ingest.sentry.io/0',
       release: undefined,
       environment: undefined,
     });
-    expect(options?.environment).toBe('dev');
+    expect(options?.environment).toBe('local');
   });
 
   it('omits the release key entirely when unset (no empty-string release tag)', () => {
     const options = buildSentryOptions({
       dsn: 'https://key@o0.ingest.sentry.io/0',
       release: undefined,
-      environment: 'dev',
+      environment: 'local',
     });
     expect(options && 'release' in options).toBe(false);
   });

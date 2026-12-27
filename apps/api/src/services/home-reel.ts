@@ -16,7 +16,12 @@ import type { RequestLogger } from '../observability/logger.js';
 import { type AdminDetail, AdminSaveError, type AdminWriteFailure } from './admin-shared.js';
 import { type AuditActor, type AuditTx, writeAuditRow } from './audit.js';
 import { publicGalleryPhotoFilter } from './gallery.js';
-import { fetchStagingObject, putFinalObject, resolveMediaUrl } from './media.js';
+import {
+  fetchStagingObject,
+  type MediaSurface,
+  putFinalObject,
+  resolveMediaReference,
+} from './media.js';
 
 // The homepage reel seam (#380/#381, reel-only uploads #382): its own
 // ordered collection mixing Gallery picks and reel-owned uploads, plus
@@ -27,7 +32,14 @@ import { fetchStagingObject, putFinalObject, resolveMediaUrl } from './media.js'
 // for an upload (staging objects promoted by the Save become the frame's
 // immutable home-reel/ object).
 
-type ReelEnv = Pick<Env, 'MEDIA_PUBLIC_BASE_URL' | 'MEDIA_BUCKET'> & {
+type ReelEnv = Pick<
+  Env,
+  | 'MEDIA_PUBLIC_BASE_URL'
+  | 'MEDIA_BUCKET'
+  | 'ENVIRONMENT'
+  | 'MEDIA_SITE_ORIGIN'
+  | 'MEDIA_ADMIN_ORIGIN'
+> & {
   // Injectable retirement bound (#382 review): a slow bucket delete must
   // not hold the committed Save's confirmation hostage.
   MEDIA_RETIRE_TIMEOUT_MS?: string | number;
@@ -37,7 +49,8 @@ type ReelExecutor = Database | AuditTx;
 async function readReel(
   exec: ReelExecutor,
   env: ReelEnv,
-  publicOnly: boolean
+  publicOnly: boolean,
+  surface: MediaSurface
 ): Promise<AdminHomeReel> {
   // One statement: FULL JOIN the singleton to the frame subquery
   // (eligibility filtered INSIDE the public subquery: reel-only rows
@@ -99,7 +112,12 @@ async function readReel(
         // raw key or a null image on the wire.
         throw new Error('home reel read: a gallery photo row carried no r2Key');
       }
-      const photoUrl = resolveMediaUrl(env, row.r2Key);
+      const photoUrl = resolveMediaReference(
+        env,
+        surface,
+        { kind: 'home-reel-frame', id: row.id },
+        row.r2Key
+      );
       if (!photoUrl) {
         throw new Error('home reel read: a gallery photo row carried no r2Key');
       }
@@ -122,7 +140,12 @@ async function readReel(
     if (!row.reelPhotoKey || !row.reelPhotoAlt?.trim()) {
       throw new Error('home reel read: a reel-only frame carried no key or alt');
     }
-    const photoUrl = resolveMediaUrl(env, row.reelPhotoKey);
+    const photoUrl = resolveMediaReference(
+      env,
+      surface,
+      { kind: 'home-reel-frame', id: row.id },
+      row.reelPhotoKey
+    );
     if (!photoUrl) {
       throw new Error('home reel read: a reel-only frame carried no key');
     }
@@ -154,7 +177,7 @@ function framingFromColumns(row: {
 
 /** The public read: only currently-public picks, in position order. */
 export async function readHomeReel(db: Database, env: ReelEnv): Promise<HomeReel> {
-  const reel = await readReel(db, env, true);
+  const reel = await readReel(db, env, true, 'site');
   return {
     rotationEnabled: reel.rotationEnabled,
     // Framing rides only when set: an unframed body stays byte-compatible.
@@ -166,7 +189,7 @@ export async function readHomeReel(db: Database, env: ReelEnv): Promise<HomeReel
 
 /** The staff read: every saved pick (public or not), with its source. */
 export async function readAdminHomeReel(db: Database, env: ReelEnv): Promise<AdminHomeReel> {
-  return readReel(db, env, false);
+  return readReel(db, env, false, 'admin');
 }
 
 const GALLERY_PICK_MESSAGE = 'Choose a public Gallery photo.';
@@ -551,7 +574,7 @@ export async function saveHomeReel(
         );
       }
 
-      const row = await readReel(tx, env, false);
+      const row = await readReel(tx, env, false, 'admin');
       await writeAuditRow(tx, audit, {
         entity: 'home-reel',
         entityId: null,

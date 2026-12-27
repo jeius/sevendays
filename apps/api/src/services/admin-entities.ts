@@ -37,7 +37,7 @@ import {
 } from './admin-shared.js';
 import { type AuditActor, writeAuditRow } from './audit.js';
 import { groupChildren } from './group-children.js';
-import { commitUpload, resolveMediaUrl } from './media.js';
+import { commitUpload, resolveMediaReference } from './media.js';
 
 // Admin CRUD for the simple catalog entities (M5 #137): list/get/create/
 // update per entity, full-object PUTs, deactivation as the isActive flip,
@@ -60,13 +60,28 @@ const ADDON_UNIQUE: Record<string, string> = { addon_services_name_unique: 'name
 
 // --- branches ---------------------------------------------------------------
 
-type BranchEnv = Pick<Env, 'MEDIA_BUCKET' | 'MEDIA_PUBLIC_BASE_URL'>;
+type BranchEnv = Pick<
+  Env,
+  | 'MEDIA_BUCKET'
+  | 'MEDIA_PUBLIC_BASE_URL'
+  | 'ENVIRONMENT'
+  | 'MEDIA_SITE_ORIGIN'
+  | 'MEDIA_ADMIN_ORIGIN'
+>;
 
 type Detail = { path: string[]; message: string };
 
 function toBranchRead(row: typeof branches.$inferSelect, env: BranchEnv): BranchRead {
   const { coverImageKey, ...rest } = row;
-  return { ...rest, coverImageUrl: resolveMediaUrl(env, coverImageKey) };
+  return {
+    ...rest,
+    coverImageUrl: resolveMediaReference(
+      env,
+      'admin',
+      { kind: 'branch-cover', id: row.id },
+      coverImageKey
+    ),
+  };
 }
 
 // The branch-cover commit (M7 #214, admin-packages.ts's resolveCover
@@ -522,7 +537,12 @@ async function assembleAdminStudioServices(
     const { coverImageKey, ...rest } = s;
     return {
       ...rest,
-      coverImageUrl: resolveMediaUrl(env, coverImageKey),
+      coverImageUrl: resolveMediaReference(
+        env,
+        'admin',
+        { kind: 'service-cover', id: s.id },
+        coverImageKey
+      ),
       bookableBranchIds: branchesByService(s.id).map((l) => l.branchId),
       applicableAddonServiceIds: addonsByService(s.id).map((l) => l.addonServiceId),
     };

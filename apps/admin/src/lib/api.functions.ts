@@ -1,6 +1,8 @@
 import { startSpan } from '@sentry/tanstackstart-react';
 import { createServerFn } from '@tanstack/react-start';
-import { getApiClient } from './api.server';
+import { getRequestHeaders } from '@tanstack/react-start/server';
+import { getApiClient, getSessionScopedApiClient } from './api.server';
+import { loadAdminSiteSettings } from './site-settings-source';
 
 export const getBranches = createServerFn().handler(async () => {
   // .cursorrules: server functions get a Sentry span (no-op when Sentry is
@@ -16,6 +18,14 @@ export const getBranches = createServerFn().handler(async () => {
 // editor's load).
 export const getSiteSettings = createServerFn({ method: 'GET' }).handler(async () => {
   return startSpan({ name: 'GET /api/v1/site-settings' }, async () => {
-    return getApiClient().siteSettings.get();
+    const cookie = getRequestHeaders().get('cookie');
+    return loadAdminSiteSettings({
+      environment: process.env.ENVIRONMENT,
+      hasSessionCookie:
+        typeof cookie === 'string' &&
+        /(?:^|;\s*)(?:__Secure-)?better-auth\.session_token=/.test(cookie),
+      readPublic: () => getApiClient().siteSettings.get(),
+      readStaff: () => getSessionScopedApiClient(cookie).admin.siteSettings.get(),
+    });
   });
 });

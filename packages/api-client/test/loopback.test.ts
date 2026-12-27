@@ -24,6 +24,8 @@ import {
   mockApiBrokenTestimonials,
   mockGalleryPageCapture,
   mockHomeReelCapture,
+  mockMediaCapture,
+  mockMediaPublicBytes,
   mockPackageThumbBytes,
   mockPackageThumbCapture,
 } from './mock-api.js';
@@ -725,4 +727,38 @@ it('admin.servicePackages.thumbResponse surfaces a non-2xx envelope as ApiClient
   expect(err).toBeInstanceOf(ApiClientError);
   expect((err as ApiClientError).status).toBe(404);
   expect((err as ApiClientError).details).toEqual({ error: 'Package not found.' });
+});
+
+it('media.mediaResponse streams the public binary endpoint for site-logo and package widths (#445 Task 2)', async () => {
+  const client = clientFor(mockApi);
+  mockMediaCapture.lastMethod = null;
+  mockMediaCapture.lastPath = null;
+  const logo = await client.media.mediaResponse({ kind: 'site-logo' });
+  expect(mockMediaCapture.lastMethod).toBe('GET');
+  expect(mockMediaCapture.lastPath).toBe('/api/v1/media/site-logo');
+  expect(logo.status).toBe(200);
+  expect(logo.headers.get('content-type')).toBe('image/jpeg');
+  expect(new Uint8Array(await logo.arrayBuffer())).toEqual(mockMediaPublicBytes);
+
+  const id = '00000000-0000-4000-8000-000000000000';
+  const cover = await client.media.mediaResponse({ kind: 'package-cover', id, width: 1600 });
+  expect(mockMediaCapture.lastPath).toBe(`/api/v1/media/package-cover/${id}?width=1600`);
+  expect(new Uint8Array(await cover.arrayBuffer())).toEqual(mockMediaPublicBytes);
+});
+
+it('admin.media.mediaResponse streams the staff binary endpoint and surfaces errors (#445 Task 2)', async () => {
+  const client = clientFor(mockApi);
+  const id = '00000000-0000-4000-8000-000000000000';
+  const ok = await client.admin.media.mediaResponse({ kind: 'gallery-photo', id });
+  expect(mockMediaCapture.lastMethod).toBe('GET');
+  expect(mockMediaCapture.lastPath).toBe(`/api/v1/admin/media/gallery-photo/${id}`);
+  expect(ok.status).toBe(200);
+  expect(new Uint8Array(await ok.arrayBuffer())).toEqual(mockMediaPublicBytes);
+
+  const err = await client.admin.media
+    .mediaResponse({ kind: 'gallery-photo', id: 'f0000000-0000-4000-8000-000000000000' })
+    .catch((e) => e);
+  expect(err).toBeInstanceOf(ApiClientError);
+  expect((err as ApiClientError).status).toBe(404);
+  expect((err as ApiClientError).details).toEqual({ error: 'Media not found.' });
 });

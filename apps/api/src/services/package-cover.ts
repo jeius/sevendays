@@ -5,10 +5,13 @@ import { and, eq, getTableColumns } from 'drizzle-orm';
 import type { Env } from '../env.js';
 import { logMediaFailure } from '../observability/events.js';
 import type { RequestLogger } from '../observability/logger.js';
-import { resolveMediaUrl, THUMBNAIL_WIDTH_PX } from './media.js';
+import { type MediaSurface, resolveMediaReference, THUMBNAIL_WIDTH_PX } from './media.js';
 import { coverWidths } from './package-cover-renditions.js';
 
-type MediaEnv = Pick<Env, 'MEDIA_PUBLIC_BASE_URL'>;
+type MediaEnv = Pick<
+  Env,
+  'MEDIA_PUBLIC_BASE_URL' | 'ENVIRONMENT' | 'MEDIA_SITE_ORIGIN' | 'MEDIA_ADMIN_ORIGIN'
+>;
 type CoverMediaEnv = Pick<Env, 'MEDIA_BUCKET'>;
 type ThumbMediaEnv = Pick<Env, 'MEDIA_BUCKET' | 'IMAGES'>;
 type ImageRow = typeof images.$inferSelect;
@@ -19,8 +22,19 @@ function isPositiveInteger(value: number | null): value is number {
   return value !== null && Number.isInteger(value) && value > 0;
 }
 
-function toCandidate(env: MediaEnv, rendition: StoredRendition): Candidate | null {
-  const src = resolveMediaUrl(env, rendition.key);
+type CoverTarget = { id: string; surface: MediaSurface };
+
+function toCandidate(
+  env: MediaEnv,
+  rendition: StoredRendition,
+  target: CoverTarget
+): Candidate | null {
+  const src = resolveMediaReference(
+    env,
+    target.surface,
+    { kind: 'package-cover', id: target.id, width: rendition.width },
+    rendition.key
+  );
   if (!src) return null;
   return { src, width: rendition.width, height: rendition.height };
 }
@@ -31,7 +45,7 @@ function toCandidate(env: MediaEnv, rendition: StoredRendition): Candidate | nul
  * stored set only carries wider candidates, fall back to the smallest one;
  * null when nothing usable exists.
  */
-function pickDefaultCandidate(candidates: Candidate[]): Candidate | null {
+function pickDefaultByWidth<T extends { width: number }>(candidates: T[]): T | null {
   const capped = candidates.filter((candidate) => candidate.width <= 1600);
   const [firstCapped, ...restCapped] = capped;
   if (firstCapped) {
@@ -73,13 +87,24 @@ function validStoredRenditions(value: unknown, sourceWidth: number): StoredRendi
 }
 
 /** Individually validated candidates from a malformed stored set. */
-function usableCandidatesFromStored(env: MediaEnv, value: unknown): Candidate[] {
+function usableRenditionsFromStored(value: unknown): StoredRendition[] {
   if (!Array.isArray(value)) return [];
-  const candidates: Candidate[] = [];
+  const renditions: StoredRendition[] = [];
   for (const item of value) {
     const parsed = storedRenditionSchema.safeParse(item);
-    if (!parsed.success) continue;
-    const candidate = toCandidate(env, parsed.data);
+    if (parsed.success) renditions.push(parsed.data);
+  }
+  return renditions;
+}
+
+function usableCandidatesFromStored(
+  env: MediaEnv,
+  value: unknown,
+  target: CoverTarget
+): Candidate[] {
+  const candidates: Candidate[] = [];
+  for (const rendition of usableRenditionsFromStored(value)) {
+    const candidate = toCandidate(env, rendition, target);
     if (candidate) candidates.push(candidate);
   }
   return candidates;
@@ -99,21 +124,27 @@ function usableCandidatesFromStored(env: MediaEnv, value: unknown): Candidate[] 
 export function packageCoverRead(
   env: MediaEnv,
   key: string | null,
-  image: ImageRow | null
+  image: ImageRow | null,
+  target: CoverTarget
 ): CoverProjection {
+  const baseSelector = { kind: 'package-cover' as const, id: target.id };
   if (!image || key === null || image.imageKey !== key || image.purpose !== 'package-cover') {
-    return { coverImageUrl: resolveMediaUrl(env, key), coverImage: null };
+    return {
+      coverImageUrl: resolveMediaReference(env, target.surface, baseSelector, key),
+      coverImage: null,
+    };
   }
 
   if (image.status === 'underived') {
+    const objectKey = image.originalKey ?? key;
     return {
-      coverImageUrl: resolveMediaUrl(env, image.originalKey ?? key),
+      coverImageUrl: resolveMediaReference(env, target.surface, baseSelector, objectKey),
       coverImage: null,
     };
   }
 
   const malformedFallback = (): CoverProjection => {
-    const candidate = pickDefaultCandidate(usableCandidatesFromStored(env, image.renditions));
+    const candidate = pickDefaultByWidth(usableCandidatesFromStored(env, image.renditions, target));
     return { coverImageUrl: candidate?.src ?? null, coverImage: null };
   };
 
@@ -126,11 +157,11 @@ export function packageCoverRead(
 
   const candidates: Candidate[] = [];
   for (const rendition of renditions) {
-    const candidate = toCandidate(env, rendition);
+    const candidate = toCandidate(env, rendition, target);
     if (!candidate) return malformedFallback();
     candidates.push(candidate);
   }
-  const defaultCandidate = pickDefaultCandidate(candidates);
+  const defaultCandidate = pickDefaultByWidth(candidates);
   if (!defaultCandidate) return malformedFallback();
 
   const cover = coverImageReadSchema.safeParse({
@@ -142,6 +173,37 @@ export function packageCoverRead(
   if (!cover.success) return malformedFallback();
 
   return { coverImageUrl: cover.data.src, coverImage: cover.data };
+}
+
+/**
+ * Resolve the current eligible package cover to a stored object key for the
+ * media-read route (#445): legacy/underived covers serve their retained
+ * object only without a width; derived covers serve the selected width from
+ * their verified candidates (default candidate when width is omitted), even
+ * after the Original was pruned. Unknown widths and malformed sets answer null.
+ */
+export function resolvePackageCoverObjectKey(
+  key: string | null,
+  image: ImageRow | null,
+  width: number | undefined
+): string | null {
+  if (key === null) return null;
+  if (!image || image.imageKey !== key || image.purpose !== 'package-cover') {
+    return width === undefined ? key : null;
+  }
+  if (image.status === 'underived') {
+    return width === undefined ? (image.originalKey ?? key) : null;
+  }
+  const strict =
+    isPositiveInteger(image.width) && isPositiveInteger(image.height)
+      ? validStoredRenditions(image.renditions, image.width)
+      : null;
+  const renditions = strict ?? usableRenditionsFromStored(image.renditions);
+  if (renditions.length === 0) return null;
+  if (width !== undefined) {
+    return renditions.find((rendition) => rendition.width === width)?.key ?? null;
+  }
+  return pickDefaultByWidth(renditions)?.key ?? null;
 }
 
 /**

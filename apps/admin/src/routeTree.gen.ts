@@ -23,6 +23,7 @@ import { Route as ShellSettingsRouteImport } from './routes/_shell.settings'
 import { Route as ShellStudioServicesRouteImport } from './routes/_shell.studio-services'
 import { Route as ShellTestimonialsRouteImport } from './routes/_shell.testimonials'
 import { Route as LoginResetRouteImport } from './routes/login_.reset'
+import { Route as MediaSplatRouteImport } from './routes/media/$'
 import { Route as ShellPackagesIndexRouteImport } from './routes/_shell.packages.index'
 import { Route as ShellPackagesNewRouteImport } from './routes/_shell.packages.new'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
@@ -99,6 +100,11 @@ const LoginResetRoute = LoginResetRouteImport.update({
   path: '/login/reset',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MediaSplatRoute = MediaSplatRouteImport.update({
+  id: '/media/$',
+  path: '/media/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ShellPackagesIndexRoute = ShellPackagesIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -147,6 +153,7 @@ export interface FileRoutesByFullPath {
   '/studio-services': typeof ShellStudioServicesRoute
   '/testimonials': typeof ShellTestimonialsRoute
   '/login/reset': typeof LoginResetRoute
+  '/media/$': typeof MediaSplatRoute
   '/packages/new': typeof ShellPackagesNewRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/packages/': typeof ShellPackagesIndexRoute
@@ -166,6 +173,7 @@ export interface FileRoutesByTo {
   '/studio-services': typeof ShellStudioServicesRoute
   '/testimonials': typeof ShellTestimonialsRoute
   '/login/reset': typeof LoginResetRoute
+  '/media/$': typeof MediaSplatRoute
   '/': typeof ShellIndexRoute
   '/packages/new': typeof ShellPackagesNewRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -189,6 +197,7 @@ export interface FileRoutesById {
   '/_shell/studio-services': typeof ShellStudioServicesRoute
   '/_shell/testimonials': typeof ShellTestimonialsRoute
   '/login_/reset': typeof LoginResetRoute
+  '/media/$': typeof MediaSplatRoute
   '/_shell/': typeof ShellIndexRoute
   '/_shell/packages/new': typeof ShellPackagesNewRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -213,6 +222,7 @@ export interface FileRouteTypes {
     | '/studio-services'
     | '/testimonials'
     | '/login/reset'
+    | '/media/$'
     | '/packages/new'
     | '/api/auth/$'
     | '/packages/'
@@ -232,6 +242,7 @@ export interface FileRouteTypes {
     | '/studio-services'
     | '/testimonials'
     | '/login/reset'
+    | '/media/$'
     | '/'
     | '/packages/new'
     | '/api/auth/$'
@@ -254,6 +265,7 @@ export interface FileRouteTypes {
     | '/_shell/studio-services'
     | '/_shell/testimonials'
     | '/login_/reset'
+    | '/media/$'
     | '/_shell/'
     | '/_shell/packages/new'
     | '/api/auth/$'
@@ -267,6 +279,7 @@ export interface RootRouteChildren {
   ShellRoute: typeof ShellRouteWithChildren
   LoginRoute: typeof LoginRoute
   LoginResetRoute: typeof LoginResetRoute
+  MediaSplatRoute: typeof MediaSplatRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiAdminGalleryPhotosIdThumbRoute: typeof ApiAdminGalleryPhotosIdThumbRoute
   ApiAdminServicePackagesIdThumbRoute: typeof ApiAdminServicePackagesIdThumbRoute
@@ -372,6 +385,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginResetRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/media/$': {
+      id: '/media/$'
+      path: '/media/$'
+      fullPath: '/media/$'
+      preLoaderRoute: typeof MediaSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_shell/packages/': {
       id: '/_shell/packages/'
       path: '/'
@@ -467,6 +487,7 @@ const rootRouteChildren: RootRouteChildren = {
   ShellRoute: ShellRouteWithChildren,
   LoginRoute: LoginRoute,
   LoginResetRoute: LoginResetRoute,
+  MediaSplatRoute: MediaSplatRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiAdminGalleryPhotosIdThumbRoute: ApiAdminGalleryPhotosIdThumbRoute,
   ApiAdminServicePackagesIdThumbRoute: ApiAdminServicePackagesIdThumbRoute,
@@ -474,12 +495,3 @@ const rootRouteChildren: RootRouteChildren = {
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
-
-import type { getRouter } from './router.tsx'
-import type { createStart } from '@tanstack/react-start'
-declare module '@tanstack/react-start' {
-  interface Register {
-    ssr: true
-    router: Awaited<ReturnType<typeof getRouter>>
-  }
-}

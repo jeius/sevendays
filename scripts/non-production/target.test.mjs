@@ -42,6 +42,7 @@ const DEVELOPMENT_INPUT = {
       api: 'https://sevendays-dev-api.sevendays-nonprod.workers.dev',
     },
     sentryProject: 'sevendays-dev',
+    rateLimitNamespaces: { development: '2001', 'v1-staging': '2002' },
   },
   build: {
     environment: 'development',
@@ -64,6 +65,7 @@ const DEVELOPMENT_INPUT = {
       api: 'https://sevendays-dev-api.sevendays-nonprod.workers.dev',
     },
     sentryProject: 'sevendays-dev',
+    rateLimitNamespace: '2001',
   },
 };
 
@@ -98,6 +100,7 @@ const STAGING_INPUT = {
       api: 'https://sevendays-v1-staging-api.sevendays-nonprod.workers.dev',
     },
     sentryProject: 'sevendays-v1-staging',
+    rateLimitNamespaces: { development: '2001', 'v1-staging': '2002' },
   },
   build: {
     environment: 'v1-staging',
@@ -120,6 +123,7 @@ const STAGING_INPUT = {
       api: 'https://sevendays-v1-staging-api.sevendays-nonprod.workers.dev',
     },
     sentryProject: 'sevendays-v1-staging',
+    rateLimitNamespace: '2002',
   },
 };
 
@@ -916,5 +920,69 @@ test('rejects unexpected role keys in inventory and build maps and never calls t
       true,
       `${row.name}: refusal reason category`
     );
+  }
+});
+
+test('rejects reused or Production rate-limit namespaces and requires the verified pair', () => {
+  const BASE_INVENTORY = {
+    development: '2001',
+    'v1-staging': '2002',
+  };
+  const withNamespaces = (base, overrides = {}) => {
+    const input = base === 'v1-staging' ? stagingInput() : developmentInput();
+    input.inventory.rateLimitNamespaces = { ...BASE_INVENTORY };
+    input.build.rateLimitNamespace = base === 'v1-staging' ? '2002' : '2001';
+    Object.assign(input.inventory.rateLimitNamespaces, overrides.inventory ?? {});
+    if (overrides.build !== undefined) input.build.rateLimitNamespace = overrides.build;
+    if (overrides.deleteInventory !== undefined) delete input.inventory[overrides.deleteInventory];
+    if (overrides.deleteBuild) delete input.build.rateLimitNamespace;
+    return input;
+  };
+
+  const goodDev = resolveAndMaybeMutate(withNamespaces('development'), createMutatingAdapter());
+  assert.equal(goodDev, null);
+  const goodStaging = resolveAndMaybeMutate(withNamespaces('v1-staging'), createMutatingAdapter());
+  assert.equal(goodStaging, null);
+
+  const rows = [
+    {
+      name: 'reused namespace in inventory',
+      input: withNamespaces('development', { inventory: { 'v1-staging': '2001' } }),
+    },
+    {
+      name: 'staging build reuses development namespace',
+      input: withNamespaces('v1-staging', { build: '2001' }),
+    },
+    {
+      name: 'development build reuses staging namespace',
+      input: withNamespaces('development', { build: '2002' }),
+    },
+    {
+      name: 'production namespace reused',
+      input: withNamespaces('development', { inventory: { development: '1001' }, build: '1001' }),
+    },
+    {
+      name: 'missing inventory namespaces',
+      input: withNamespaces('development', { deleteInventory: 'rateLimitNamespaces' }),
+    },
+    {
+      name: 'missing build namespace',
+      input: withNamespaces('development', { deleteBuild: true }),
+    },
+    {
+      name: 'malformed namespace',
+      input: withNamespaces('development', {
+        inventory: { development: 'ratelimit' },
+        build: 'ratelimit',
+      }),
+    },
+  ];
+
+  for (const row of rows) {
+    const adapter = createMutatingAdapter();
+    const error = resolveAndMaybeMutate(row.input, adapter);
+    assert.equal(error instanceof Error, true, `${row.name}: expected rejection`);
+    assert.equal(adapter.calls.length, 0, `${row.name}: mutating adapter must not be called`);
+    assert.match(error.message, /namespace|rate/i, row.name);
   }
 });

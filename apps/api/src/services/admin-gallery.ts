@@ -24,7 +24,7 @@ import {
 } from './admin-shared.js';
 import { type AuditActor, writeAuditRow } from './audit.js';
 import { publicGalleryPhotoFilter } from './gallery.js';
-import { commitUpload, resolveMediaUrl } from './media.js';
+import { commitUpload, resolveMediaReference } from './media.js';
 
 // The positioned collections (M5 #137): position is SERVER-assigned and
 // never client-supplied, create assigns max+1, the order PUT full-replaces
@@ -297,12 +297,24 @@ export async function setTestimonialOrder(
 // --- gallery photos ---------------------------------------------------------
 
 type PhotoRow = typeof galleryPhotos.$inferSelect;
-export type PhotoEnv = Pick<Env, 'MEDIA_BUCKET' | 'MEDIA_PUBLIC_BASE_URL'>;
+export type PhotoEnv = Pick<
+  Env,
+  | 'MEDIA_BUCKET'
+  | 'MEDIA_PUBLIC_BASE_URL'
+  | 'ENVIRONMENT'
+  | 'MEDIA_SITE_ORIGIN'
+  | 'MEDIA_ADMIN_ORIGIN'
+>;
 
 function toPhotoRead(env: PhotoEnv, row: PhotoRow): GalleryPhoto {
   // The wire rename (ADR-0019): strip the raw key, resolve the absolute URL.
   const { r2Key, ...rest } = row;
-  const photoUrl = resolveMediaUrl(env, r2Key);
+  const photoUrl = resolveMediaReference(
+    env,
+    'admin',
+    { kind: 'gallery-photo', id: row.id },
+    r2Key
+  );
   if (!photoUrl) throw new Error(`gallery photo ${row.id} has no r2Key`);
   return { ...rest, photoUrl };
 }

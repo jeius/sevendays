@@ -22,7 +22,10 @@ import { packageCoverRead } from './package-cover.js';
 // inclusionId), a projected shape, not a table row type.
 type JunctionRow = { inclusionId: string; id: string; name: string };
 
-type MediaEnv = Pick<Env, 'MEDIA_PUBLIC_BASE_URL'>;
+type MediaEnv = Pick<
+  Env,
+  'MEDIA_PUBLIC_BASE_URL' | 'ENVIRONMENT' | 'MEDIA_SITE_ORIGIN' | 'MEDIA_ADMIN_ORIGIN'
+>;
 
 /**
  * Shared assembly for both package reads (M2 ticket 04): the list and the
@@ -91,7 +94,10 @@ function toPublicRead(
   image: typeof images.$inferSelect | null
 ): ServicePackageRead {
   const { coverImageKey, ...rest } = row;
-  return { ...rest, ...packageCoverRead(env, coverImageKey, image) };
+  return {
+    ...rest,
+    ...packageCoverRead(env, coverImageKey, image, { id: row.id, surface: 'site' }),
+  };
 }
 
 /**

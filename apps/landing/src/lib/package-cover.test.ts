@@ -115,3 +115,43 @@ describe('packageCoverImage (#411 responsive Service Package covers)', () => {
     expect(packageCoverImage({ coverImageUrl: null, coverImage: null }, 'viewer')).toBeNull();
   });
 });
+
+describe('packageCoverImage private media selector URLs (#445 Task 2)', () => {
+  const site = 'https://sevendays-dev-landing.sevendays-nonprod.workers.dev';
+  const id = '00000000-0000-4000-8000-000000000000';
+  const mediaUrl = (width: number) => `${site}/media/package-cover/${id}?width=${width}`;
+  const privateCover: CoverImageRead = {
+    src: mediaUrl(1600),
+    width: 1600,
+    height: 1200,
+    srcset: [
+      { src: mediaUrl(800), width: 800, height: 600 },
+      { src: mediaUrl(1600), width: 1600, height: 1200 },
+      { src: mediaUrl(2048), width: 2048, height: 1536 },
+    ],
+  };
+
+  it('preserves the exact query-bearing candidate URLs, selected default and every width', () => {
+    const image = requireCover(
+      { coverImageUrl: mediaUrl(1600), coverImage: privateCover },
+      'detail'
+    );
+    const attrs = responsiveImageAttrs(image);
+    expect(attrs.src).toBe(mediaUrl(1600));
+    expect(attrs.srcSet).toBe(
+      `${mediaUrl(800)} 800w, ${mediaUrl(1600)} 1600w, ${mediaUrl(2048)} 2048w`
+    );
+    expect(attrs.width).toBe(1600);
+    expect(attrs.height).toBe(1200);
+    expect(attrs.sizes).toBe(
+      '(min-width: 1024px) 586px, (min-width: 768px) calc(60vw - 29px), calc(100vw - 48px)'
+    );
+  });
+
+  it('keeps a legacy private media URL (no candidates) and null (missing original) intact', () => {
+    expect(packageCoverImage({ coverImageUrl: mediaUrl(1600) }, 'catalog')).toEqual({
+      src: mediaUrl(1600),
+    });
+    expect(packageCoverImage({ coverImageUrl: null, coverImage: null }, 'catalog')).toBeNull();
+  });
+});

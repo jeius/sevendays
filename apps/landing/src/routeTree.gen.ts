@@ -16,6 +16,7 @@ import { Route as BranchesRouteImport } from './routes/branches'
 import { Route as ServicesRouteImport } from './routes/services'
 import { Route as ShareYourStoryRouteImport } from './routes/share-your-story'
 import { Route as BookingIdRouteImport } from './routes/booking.$id'
+import { Route as MediaSplatRouteImport } from './routes/media/$'
 import { Route as PackagesIndexRouteImport } from './routes/packages/index'
 import { Route as PackagesSlugRouteImport } from './routes/packages/$slug'
 
@@ -54,6 +55,11 @@ const BookingIdRoute = BookingIdRouteImport.update({
   path: '/booking/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MediaSplatRoute = MediaSplatRouteImport.update({
+  id: '/media/$',
+  path: '/media/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PackagesIndexRoute = PackagesIndexRouteImport.update({
   id: '/packages/',
   path: '/packages/',
@@ -73,6 +79,7 @@ export interface FileRoutesByFullPath {
   '/services': typeof ServicesRoute
   '/share-your-story': typeof ShareYourStoryRoute
   '/booking/$id': typeof BookingIdRoute
+  '/media/$': typeof MediaSplatRoute
   '/packages/$slug': typeof PackagesSlugRoute
   '/packages/': typeof PackagesIndexRoute
 }
@@ -84,6 +91,7 @@ export interface FileRoutesByTo {
   '/services': typeof ServicesRoute
   '/share-your-story': typeof ShareYourStoryRoute
   '/booking/$id': typeof BookingIdRoute
+  '/media/$': typeof MediaSplatRoute
   '/packages/$slug': typeof PackagesSlugRoute
   '/packages': typeof PackagesIndexRoute
 }
@@ -96,6 +104,7 @@ export interface FileRoutesById {
   '/services': typeof ServicesRoute
   '/share-your-story': typeof ShareYourStoryRoute
   '/booking/$id': typeof BookingIdRoute
+  '/media/$': typeof MediaSplatRoute
   '/packages/$slug': typeof PackagesSlugRoute
   '/packages/': typeof PackagesIndexRoute
 }
@@ -109,6 +118,7 @@ export interface FileRouteTypes {
     | '/services'
     | '/share-your-story'
     | '/booking/$id'
+    | '/media/$'
     | '/packages/$slug'
     | '/packages/'
   fileRoutesByTo: FileRoutesByTo
@@ -120,6 +130,7 @@ export interface FileRouteTypes {
     | '/services'
     | '/share-your-story'
     | '/booking/$id'
+    | '/media/$'
     | '/packages/$slug'
     | '/packages'
   id:
@@ -131,6 +142,7 @@ export interface FileRouteTypes {
     | '/services'
     | '/share-your-story'
     | '/booking/$id'
+    | '/media/$'
     | '/packages/$slug'
     | '/packages/'
   fileRoutesById: FileRoutesById
@@ -143,6 +155,7 @@ export interface RootRouteChildren {
   ServicesRoute: typeof ServicesRoute
   ShareYourStoryRoute: typeof ShareYourStoryRoute
   BookingIdRoute: typeof BookingIdRoute
+  MediaSplatRoute: typeof MediaSplatRoute
   PackagesSlugRoute: typeof PackagesSlugRoute
   PackagesIndexRoute: typeof PackagesIndexRoute
 }
@@ -198,6 +211,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof BookingIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/media/$': {
+      id: '/media/$'
+      path: '/media/$'
+      fullPath: '/media/$'
+      preLoaderRoute: typeof MediaSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/packages/': {
       id: '/packages/'
       path: '/packages'
@@ -223,18 +243,10 @@ const rootRouteChildren: RootRouteChildren = {
   ServicesRoute: ServicesRoute,
   ShareYourStoryRoute: ShareYourStoryRoute,
   BookingIdRoute: BookingIdRoute,
+  MediaSplatRoute: MediaSplatRoute,
   PackagesSlugRoute: PackagesSlugRoute,
   PackagesIndexRoute: PackagesIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
-
-import type { getRouter } from './router.tsx'
-import type { createStart } from '@tanstack/react-start'
-declare module '@tanstack/react-start' {
-  interface Register {
-    ssr: true
-    router: Awaited<ReturnType<typeof getRouter>>
-  }
-}

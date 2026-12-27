@@ -22,6 +22,7 @@
  * @property {string} projectRef - 20-character Supabase project ref.
  * @property {{landing: string, admin: string, api: string}} origins - Exact HTTPS workers.dev origins.
  * @property {string} sentryProject - Approved Sentry project identifier (lowercase letters, digits, hyphens, underscores; 1-64 chars, starting and ending alphanumeric).
+ * @property {{development: string, 'v1-staging': string}} rateLimitNamespaces - Independently pinned rate-limit namespace IDs for both environments; distinct from each other and from Production's 1001.
  *
  * @typedef {object} TargetApproval
  * @property {string} status - Must be `"approved"`.
@@ -42,6 +43,7 @@
  * @property {string} projectRef - Observed Supabase project ref.
  * @property {{landing: string, admin: string, api: string}} origins - Observed origins.
  * @property {string} sentryProject - Observed Sentry project identifier in the approved format.
+ * @property {string} rateLimitNamespace - Observed rate-limit namespace ID compiled into this build.
  *
  * @typedef {object} TargetInput
  * @property {string} event - GitHub event name; only `push` and `workflow_dispatch` can resolve.
@@ -73,6 +75,9 @@ const ACCOUNT_ID_PATTERN = /^[0-9a-f]{32}$/;
 const PROJECT_REF_PATTERN = /^[a-z0-9]{20}$/;
 const SUBDOMAIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 const SENTRY_PROJECT_PATTERN = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/;
+const NAMESPACE_PATTERN = /^[1-9][0-9]{0,8}$/;
+const NAMESPACE_ENVIRONMENTS = Object.freeze(['development', 'v1-staging']);
+const PRODUCTION_RATE_LIMIT_NAMESPACE = '1001';
 
 const TARGET_POLICY = Object.freeze({
   development: Object.freeze({
@@ -215,6 +220,26 @@ function validateInventory(inventory, environment, policy) {
   ) {
     fail('inventory sentryProject must be an approved Sentry project identifier');
   }
+  validateRateLimitNamespaces(inventory.rateLimitNamespaces);
+}
+
+function validateRateLimitNamespaces(namespaces) {
+  if (!isRecord(namespaces)) {
+    fail('inventory rateLimitNamespaces must pin both environments');
+  }
+  assertExactRoleKeys(namespaces, NAMESPACE_ENVIRONMENTS, 'inventory.rateLimitNamespaces');
+  for (const environment of NAMESPACE_ENVIRONMENTS) {
+    const value = namespaces[environment];
+    if (typeof value !== 'string' || !NAMESPACE_PATTERN.test(value)) {
+      fail('inventory rateLimitNamespaces must be positive integer identifiers');
+    }
+    if (value === PRODUCTION_RATE_LIMIT_NAMESPACE) {
+      fail('inventory rateLimitNamespaces must not reuse the Production namespace');
+    }
+  }
+  if (namespaces.development === namespaces['v1-staging']) {
+    fail('inventory rateLimitNamespaces must be distinct across environments');
+  }
 }
 
 function validateApproval(approval, sha) {
@@ -283,6 +308,16 @@ function validateBuild(build, { environment, sha, inventory }) {
   }
   if (build.sentryProject !== inventory.sentryProject) {
     fail('build sentryProject does not match pinned inventory');
+  }
+  const namespace = build.rateLimitNamespace;
+  if (typeof namespace !== 'string' || !NAMESPACE_PATTERN.test(namespace)) {
+    fail('build rateLimitNamespace must be a positive integer identifier');
+  }
+  if (namespace === PRODUCTION_RATE_LIMIT_NAMESPACE) {
+    fail('build rateLimitNamespace must not reuse the Production namespace');
+  }
+  if (namespace !== inventory.rateLimitNamespaces[environment]) {
+    fail('build rateLimitNamespace does not match pinned inventory');
   }
 }
 

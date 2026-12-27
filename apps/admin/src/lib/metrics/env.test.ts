@@ -4,7 +4,7 @@
 // tokens plus the deployment-identity vars (#186's script trio; #187's
 // bucket + landing-hosts + region host, owner-reviewable at PR, the
 // CF_ANALYTICS_SCRIPT_* precedent).
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readMetricsEnv } from './env';
 
 const FULL = {
@@ -83,5 +83,100 @@ describe('readMetricsEnv', () => {
       posthog: null,
       dbUrl: null,
     });
+  });
+});
+
+describe('readMetricsEnv, private non-production targets (#445 Task 2)', () => {
+  const PRIVATE = {
+    ENVIRONMENT: 'development',
+    CF_ANALYTICS_READ_TOKEN: 'cf-read-token',
+    CLOUDFLARE_ACCOUNT_ID: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    CF_ANALYTICS_SCRIPT_API: 'sevendays-dev-api',
+    CF_ANALYTICS_SCRIPT_LANDING: 'sevendays-dev-landing',
+    CF_ANALYTICS_SCRIPT_ADMIN: 'sevendays-dev-admin',
+    CF_ANALYTICS_BUCKET: 'sevendays-dev-media',
+    POSTHOG_PERSONAL_API_KEY: 'ph-key',
+    POSTHOG_PROJECT_ID: 'ph-project',
+    POSTHOG_LANDING_HOSTS: 'sevendays-dev-landing.sevendays-nonprod.workers.dev',
+    DATABASE_URL: 'postgres://example',
+  };
+
+  it('a verified Development metrics set resolves cf/r2 and omits PostHog completely', () => {
+    const env = readMetricsEnv(PRIVATE);
+    expect(env.cf).toEqual({
+      token: 'cf-read-token',
+      accountId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      scripts: {
+        api: 'sevendays-dev-api',
+        landing: 'sevendays-dev-landing',
+        admin: 'sevendays-dev-admin',
+      },
+    });
+    expect(env.r2).toEqual({
+      token: 'cf-read-token',
+      accountId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      bucket: 'sevendays-dev-media',
+    });
+    expect(env.posthog).toBeNull();
+    expect(JSON.stringify(env)).not.toContain('ph-key');
+    expect(JSON.stringify(env)).not.toContain('ph-project');
+  });
+
+  it('a verified V1 Staging metrics set resolves cf/r2 and omits PostHog', () => {
+    const env = readMetricsEnv({
+      ...PRIVATE,
+      ENVIRONMENT: 'v1-staging',
+      CF_ANALYTICS_SCRIPT_API: 'sevendays-v1-staging-api',
+      CF_ANALYTICS_SCRIPT_LANDING: 'sevendays-v1-staging-landing',
+      CF_ANALYTICS_SCRIPT_ADMIN: 'sevendays-v1-staging-admin',
+      CF_ANALYTICS_BUCKET: 'sevendays-v1-staging-media',
+    });
+    expect(env.cf?.scripts.api).toBe('sevendays-v1-staging-api');
+    expect(env.r2?.bucket).toBe('sevendays-v1-staging-media');
+    expect(env.posthog).toBeNull();
+  });
+
+  it('rejects cross-environment, Production and unverified sets as cf:null and r2:null', () => {
+    const cases = [
+      {
+        CF_ANALYTICS_SCRIPT_API: 'sevendays-dev-api',
+        CF_ANALYTICS_BUCKET: 'sevendays-v1-staging-media',
+      },
+      { CF_ANALYTICS_SCRIPT_LANDING: 'sevendays-v1-staging-landing' },
+      { CF_ANALYTICS_SCRIPT_ADMIN: 'sevendays-admin' },
+      { CF_ANALYTICS_BUCKET: 'sevendays-media' },
+      { CF_ANALYTICS_READ_TOKEN: '' },
+      { CLOUDFLARE_ACCOUNT_ID: 'not-an-account-id' },
+      { CF_ANALYTICS_BUCKET: undefined },
+    ];
+    for (const overrides of cases) {
+      const env = readMetricsEnv({ ...PRIVATE, ...overrides });
+      expect(env.cf).toBeNull();
+      expect(env.r2).toBeNull();
+    }
+    const staging = readMetricsEnv({
+      ...PRIVATE,
+      ENVIRONMENT: 'v1-staging',
+      CF_ANALYTICS_SCRIPT_API: 'sevendays-dev-api',
+    });
+    expect(staging.cf).toBeNull();
+    expect(staging.r2).toBeNull();
+  });
+
+  it('a private target never reads PostHog traffic even when legacy PostHog keys are present', async () => {
+    const { fetchTrafficMetrics } = await import('./posthog');
+    const fetchSpy = vi.fn();
+    const env = readMetricsEnv(PRIVATE);
+    const result = await fetchTrafficMetrics(env, '24h', fetchSpy as unknown as typeof fetch);
+    expect(result).toEqual({ ok: false, reason: 'not-configured' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('a deployed Development fixture stays deployed (verified metrics configured), distinct from local mode', () => {
+    expect(readMetricsEnv({ ...PRIVATE, ENVIRONMENT: 'development' }).cf).not.toBeNull();
+    // Local/legacy mode keeps its prior tolerance; an undeclared fixture is not a private target.
+    expect(readMetricsEnv({ ...PRIVATE, ENVIRONMENT: undefined }).cf?.scripts.api).toBe(
+      'sevendays-dev-api'
+    );
   });
 });

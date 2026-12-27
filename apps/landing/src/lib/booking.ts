@@ -249,7 +249,7 @@ export function buildCreatePayload(details: BookingDetails): CreateAppointmentAr
 // ---------------------------------------------------------------------------
 export const contactSchema = z.object({
   name: z.string().trim().min(1, 'Please enter your full name.'),
-  email: z.string().trim().min(1, 'Please enter your email, and your confirmation goes there.'),
+  email: z.string().trim().min(1, 'Please enter your email.'),
   phone: z.string().trim().min(1, 'Please enter a phone number.'),
   notes: z.string(),
 });
@@ -273,6 +273,32 @@ export function contactFieldErrors(fields: unknown): Partial<Record<ContactField
 export type WizardSubmitResult =
   | { ok: true; appointmentId: string }
   | { ok: false; rejection: { reason: RejectionReason; apiMessage: string } };
+
+/** #445: the owner-ratified mail-off confirmation copy (private environments). */
+export const BOOKING_EMAIL_DISABLED_MESSAGE =
+  'Booking saved. Email is disabled in this environment.';
+
+/** True only for the explicit mail-off flag; absent/blank/unknown leave legacy mail enabled. */
+export function isMailDisabledFlag(flag: string | undefined): boolean {
+  return flag === 'false';
+}
+
+/**
+ * The confirmation card's one notice rule: mail-off private targets never
+ * promise a nonexistent email; legacy deployments keep the pinned sent line.
+ */
+export function confirmationEmailNotice(customerEmail: string, mailDisabled: boolean): string {
+  return mailDisabled
+    ? BOOKING_EMAIL_DISABLED_MESSAGE
+    : `A confirmation email was sent to ${customerEmail}.`;
+}
+
+export function confirmationEmailNoticeForFlag(
+  customerEmail: string,
+  flag: string | undefined
+): string {
+  return confirmationEmailNotice(customerEmail, isMailDisabledFlag(flag));
+}
 
 /**
  * Thin stateful shell around the pure functions above, deliberately

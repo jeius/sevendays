@@ -10,13 +10,17 @@ import { describe, expect, it, vi } from 'vitest';
 import app from '../src/index.js';
 import { EMAIL_FROM } from '../src/services/confirmation-email.js';
 import { buildResetEmail } from '../src/services/reset-email.js';
-import { testEnv } from './helpers/env.js';
+import { mailOffTestEnv, testEnv } from './helpers/env.js';
 
 // The Resend SDK is vi.mock'ed (the appointments/branches posture): no key,
 // no network. `send` is a spy the route tests drive per-case.
-const sendMock = vi.fn();
+const { sendMock, resendCtorMock } = vi.hoisted(() => ({
+  sendMock: vi.fn(),
+  resendCtorMock: vi.fn(),
+}));
 vi.mock('resend', () => ({
   Resend: vi.fn(function Resend() {
+    resendCtorMock();
     return { emails: { send: sendMock } };
   }),
 }));
@@ -69,6 +73,21 @@ describe('buildResetEmail (M7 #221, the pinned copy)', () => {
   it('the URL is machine text and rides unescaped (the booking-URL precedent)', () => {
     const email = buildResetEmail({ to: 'a@b.ph', url: URL_IN, name: 'A', from: EMAIL_FROM });
     expect(email.html).toContain(`"${URL_IN}"`);
+  });
+});
+
+describe('POST /internal/reset-email (mail-off private target, #445 Task 2)', () => {
+  it('answers 503 and never constructs the provider even when the internal token is provisioned', async () => {
+    sendMock.mockClear();
+    resendCtorMock.mockClear();
+    const env = {
+      ...mailOffTestEnv('postgres://stub:stub@localhost/db'),
+      INTERNAL_SEND_TOKEN: 't'.repeat(40),
+    };
+    const res = await post(env, BODY, 't'.repeat(40));
+    expect(res.status).toBe(503);
+    expect(sendMock).not.toHaveBeenCalled();
+    expect(resendCtorMock).not.toHaveBeenCalled();
   });
 });
 

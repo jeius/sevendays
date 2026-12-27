@@ -5,7 +5,13 @@
 // every failure resolves { sent: false } and the caller logs. The mocked
 // boundary is the deps.fetch the seam actually calls.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { makeSendResetPassword, sendResetEmailOverApi } from './reset-email';
+import {
+  guardPasswordResetRequest,
+  makeSendResetPassword,
+  PASSWORD_RESET_UNAVAILABLE_COPY,
+  passwordResetUiState,
+  sendResetEmailOverApi,
+} from './reset-email';
 
 const input = {
   to: 'owner@sevendays.ph',
@@ -74,5 +80,80 @@ describe('makeSendResetPassword (M7 #221, the BetterAuth callback wrapper)', () 
     ).resolves.toBeUndefined();
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(errorSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('mail-off reset suppression (#445 Task 2)', () => {
+  it('never forwards a reset email when mail is disabled, and never logs a send failure', async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ status: true })));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const disabledDeps = { ...deps(fetchImpl), mailEnabled: false };
+    const result = await sendResetEmailOverApi(input, disabledDeps);
+    expect(result).toEqual({ sent: false });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    const sendResetPassword = makeSendResetPassword(disabledDeps);
+    await expect(
+      sendResetPassword({
+        user: { email: 'owner@sevendays.ph', name: 'Test Owner' },
+        url: input.url,
+        token: 'tok',
+      })
+    ).resolves.toBeUndefined();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
+  it('pins the unavailable copy and reports the disabled UI state', () => {
+    expect(PASSWORD_RESET_UNAVAILABLE_COPY).toBe(
+      'Password reset is unavailable here. Contact the owner for help.'
+    );
+    expect(passwordResetUiState(false)).toEqual({
+      available: false,
+      message: 'Password reset is unavailable here. Contact the owner for help.',
+    });
+    expect(passwordResetUiState(true)).toEqual({ available: true });
+  });
+
+  it('blocks direct auth reset requests when mail is off with a fixed, non-account-disclosing 503', async () => {
+    const env = { APP_MAIL_ENABLED: 'false' };
+    const requestA = new Request(
+      'https://admin.example.workers.dev/api/auth/request-password-reset',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'a@example.com' }),
+      }
+    );
+    const requestB = new Request(
+      'https://admin.example.workers.dev/api/auth/request-password-reset',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'nobody@example.com' }),
+      }
+    );
+    const blockedA = guardPasswordResetRequest(requestA, env);
+    const blockedB = guardPasswordResetRequest(requestB, env);
+    expect(blockedA?.status).toBe(503);
+    expect(blockedB?.status).toBe(503);
+    expect(await blockedA?.json()).toEqual({ error: PASSWORD_RESET_UNAVAILABLE_COPY });
+    expect(await blockedB?.json()).toEqual({ error: PASSWORD_RESET_UNAVAILABLE_COPY });
+
+    const resetLink = guardPasswordResetRequest(
+      new Request('https://admin.example.workers.dev/api/auth/reset-password/tok', {
+        method: 'GET',
+      }),
+      env
+    );
+    expect(resetLink?.status).toBe(503);
+
+    const signIn = guardPasswordResetRequest(
+      new Request('https://admin.example.workers.dev/api/auth/sign-in/email', { method: 'POST' }),
+      env
+    );
+    expect(signIn).toBeNull();
+    const enabled = guardPasswordResetRequest(requestA, {});
+    expect(enabled).toBeNull();
   });
 });
