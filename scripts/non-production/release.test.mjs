@@ -224,6 +224,40 @@ function frontendConfig(role, environment, inventory, sourceSha) {
   return base;
 }
 
+const PLUGIN_INERT_CONFIG = {
+  agent_memory: [],
+  ai_search: [],
+  ai_search_namespaces: [],
+  analytics_engine_datasets: [],
+  artifacts: [],
+  cloudchamber: {},
+  connect: [],
+  d1_databases: [],
+  dispatch_namespaces: [],
+  durable_objects: { bindings: [] },
+  exports: {},
+  flagship: [],
+  hyperdrive: [],
+  kv_namespaces: [],
+  logfwdr: { bindings: [] },
+  migrations: [],
+  mtls_certificates: [],
+  pipelines: [],
+  python_modules: { exclude: ['**/*.pyc'] },
+  queues: { producers: [], consumers: [] },
+  r2_buckets: [],
+  ratelimits: [],
+  secrets_store_secrets: [],
+  send_email: [],
+  triggers: {},
+  unsafe_hello_world: [],
+  vectorize: [],
+  vpc_networks: [],
+  vpc_services: [],
+  worker_loaders: [],
+  workflows: [],
+};
+
 function bundleTokens(role, environment, inventory, sourceSha) {
   const tokens = [inventory.sentryDsn, inventory.sentryProject, sourceSha, environment];
   if (role === 'admin') tokens.push(inventory.sentryOrg);
@@ -710,6 +744,90 @@ test('rejects every manifest, trusted-run, artifact and environment mutation wit
         f.resync();
       },
       error: /posthog/i,
+    },
+    {
+      name: 'routes binding in frontend config',
+      mutate: (f) => {
+        f.mutateArtifactJson('landing/server/wrangler.json', (config) => {
+          config.routes = [{ pattern: 'example.com/*', custom_domain: true }];
+        });
+        f.resync();
+      },
+      error: /forbidden|key|route/i,
+    },
+    {
+      name: 'kv namespace binding in frontend config',
+      mutate: (f) => {
+        f.mutateArtifactJson('landing/server/wrangler.json', (config) => {
+          config.kv_namespaces = [{ binding: 'KV', id: 'synthetic-kv' }];
+        });
+        f.resync();
+      },
+      error: /kv|binding|forbidden|key/i,
+    },
+    {
+      name: 'durable objects migrations in frontend config',
+      mutate: (f) => {
+        f.mutateArtifactJson('landing/server/wrangler.json', (config) => {
+          config.durable_objects = {
+            bindings: [],
+            migrations: [{ tag: 'v1', new_classes: ['Synthetic'] }],
+          };
+          config.migrations = [{ tag: 'v1', new_classes: ['Synthetic'] }];
+        });
+        f.resync();
+      },
+      error: /durable|migration|forbidden|key/i,
+    },
+    {
+      name: 'extra rules glob in frontend config',
+      mutate: (f) => {
+        f.mutateArtifactJson('landing/server/wrangler.json', (config) => {
+          config.rules[0].globs.push('**/*.txt');
+        });
+        f.resync();
+      },
+      error: /rules|glob|forbidden/i,
+    },
+    {
+      name: 'cron trigger in frontend config',
+      mutate: (f) => {
+        f.mutateArtifactJson('landing/server/wrangler.json', (config) => {
+          config.triggers = { crons: ['0 0 * * *'] };
+        });
+        f.resync();
+      },
+      error: /trigger|cron|forbidden/i,
+    },
+    {
+      name: 'extra compatibility flag',
+      mutate: (f) => {
+        f.mutateArtifactJson('landing/server/wrangler.json', (config) => {
+          config.compatibility_flags.push('nodejs_compat_v2');
+        });
+        f.resync();
+      },
+      error: /compat|flag|forbidden/i,
+    },
+    {
+      name: 'unsafe binding in frontend config',
+      mutate: (f) => {
+        f.mutateArtifactJson('landing/server/wrangler.json', (config) => {
+          config.unsafe = { bindings: [{ name: 'X', type: 'x' }] };
+        });
+        f.resync();
+      },
+      error: /unsafe|forbidden|key/i,
+    },
+    {
+      name: 'non-default assets directory',
+      mutate: (f) => {
+        f.mutateArtifactJson('landing/server/wrangler.json', (config) => {
+          config.assets.directory = '../other';
+        });
+        f.resync();
+      },
+      error: /asset|directory|forbidden/i,
     },
     {
       name: 'unauthorized reviewer',
@@ -1201,9 +1319,15 @@ test('sealRelease sanitizes configs, binds digest and passes verifyRelease', asy
       writeFileSync(join(artifactDir, 'api', 'index.js'), 'export default {};\n');
       for (const role of ['landing', 'admin']) {
         const raw = {
+          ...PLUGIN_INERT_CONFIG,
           ...frontendConfig(role, environment, inventory, sourceSha),
           configPath: '/synthetic/checkout/wrangler.json',
           userConfigPath: '/synthetic/checkout/wrangler.json',
+          definedEnvironments: [],
+          topLevelName: inventory.workers[role],
+          jsx_factory: 'React.createElement',
+          jsx_fragment: 'React.Fragment',
+          dev: { ip: 'localhost', local_protocol: 'http' },
         };
         writeFileSync(join(artifactDir, role, 'server', 'wrangler.json'), JSON.stringify(raw));
         writeFileSync(
@@ -1247,6 +1371,11 @@ test('sealRelease sanitizes configs, binds digest and passes verifyRelease', asy
       );
       assert.equal('configPath' in config, false);
       assert.equal('userConfigPath' in config, false);
+      assert.equal('definedEnvironments' in config, false);
+      assert.equal('topLevelName' in config, false);
+      assert.equal('jsx_factory' in config, false);
+      assert.equal('jsx_fragment' in config, false);
+      assert.equal('dev' in config, false);
     }
     const independentFiles = listArtifactFiles(fixture.artifactDir);
     const independentDigest = artifactDigest(independentFiles);
@@ -1309,6 +1438,58 @@ test('sealRelease refuses custom build hooks, secrets and missing Sentry tokens'
         );
       },
       error: /sentry/i,
+    },
+    {
+      name: 'routes binding in sealed frontend config',
+      prepare: ({ artifactDir, inventory, sourceSha, environment }) => {
+        const config = frontendConfig('landing', environment, inventory, sourceSha);
+        config.routes = [{ pattern: 'example.com/*', custom_domain: true }];
+        writeFileSync(
+          join(artifactDir, 'landing', 'server', 'wrangler.json'),
+          JSON.stringify(config)
+        );
+      },
+      error: /forbidden|key|route/i,
+    },
+    {
+      name: 'kv namespace binding in sealed frontend config',
+      prepare: ({ artifactDir, inventory, sourceSha, environment }) => {
+        const config = frontendConfig('landing', environment, inventory, sourceSha);
+        config.kv_namespaces = [{ binding: 'KV', id: 'synthetic-kv' }];
+        writeFileSync(
+          join(artifactDir, 'landing', 'server', 'wrangler.json'),
+          JSON.stringify(config)
+        );
+      },
+      error: /kv|binding|forbidden|key/i,
+    },
+    {
+      name: 'durable objects migrations in sealed frontend config',
+      prepare: ({ artifactDir, inventory, sourceSha, environment }) => {
+        const config = frontendConfig('landing', environment, inventory, sourceSha);
+        config.durable_objects = {
+          bindings: [],
+          migrations: [{ tag: 'v1', new_classes: ['Synthetic'] }],
+        };
+        config.migrations = [{ tag: 'v1', new_classes: ['Synthetic'] }];
+        writeFileSync(
+          join(artifactDir, 'landing', 'server', 'wrangler.json'),
+          JSON.stringify(config)
+        );
+      },
+      error: /durable|migration|forbidden|key/i,
+    },
+    {
+      name: 'extra rules glob in sealed frontend config',
+      prepare: ({ artifactDir, inventory, sourceSha, environment }) => {
+        const config = frontendConfig('landing', environment, inventory, sourceSha);
+        config.rules[0].globs.push('**/*.txt');
+        writeFileSync(
+          join(artifactDir, 'landing', 'server', 'wrangler.json'),
+          JSON.stringify(config)
+        );
+      },
+      error: /rules|glob|forbidden/i,
     },
   ];
   for (const row of rows) {
@@ -1801,31 +1982,28 @@ test('e2e smoke helpers enforce explicit HTTPS origins, edition split and exact-
     ),
     null
   );
-  assert.equal(
-    accessModule.accessHeadersForRequest(
-      {
-        url: `${DEV_INVENTORY.origins.landing}/`,
-        method: 'GET',
-        headers: {},
-        redirectedFromUrl: 'https://example.invalid/',
-      },
-      config
-    ),
-    null,
-    'foreign redirects do not receive service credentials'
+  const fetchCalls = [];
+  const fakeFetch = async (url, init) => {
+    fetchCalls.push({ url, init });
+    return new Response(null, { status: 302 });
+  };
+  await accessModule.fetchWithAccess(
+    `${DEV_INVENTORY.origins.api}/api/v1/gallery`,
+    config,
+    {},
+    fakeFetch
   );
   assert.equal(
-    accessModule.accessHeadersForRequest(
-      {
-        url: `${DEV_INVENTORY.origins.landing}/`,
-        method: 'GET',
-        headers: {},
-        redirectedFromUrl: `${DEV_INVENTORY.origins.landing}/login`,
-      },
-      config
-    )?.['CF-Access-Client-Id'],
-    'synthetic-client-id',
-    'same-origin same-allowed-host redirects stay protected'
+    fetchCalls[0].init.redirect,
+    'manual',
+    'visual/API fetch must not follow redirects with Access headers'
+  );
+  assert.equal(fetchCalls[0].init.headers['CF-Access-Client-Id'], 'synthetic-client-id');
+  await accessModule.fetchWithAccess('https://example.invalid/asset', config, {}, fakeFetch);
+  assert.equal(
+    Object.hasOwn(fetchCalls[1].init.headers ?? {}, 'CF-Access-Client-Id'),
+    false,
+    'foreign fetch receives no Access headers'
   );
   assert.equal(
     accessModule.accessHeadersForRequest(
@@ -1889,6 +2067,87 @@ test('smoke status reporter keeps only sanitized pass/fail statuses', async () =
     assert.equal(JSON.stringify(json).includes('trace'), false);
     assert.equal(JSON.stringify(json).includes('screenshot'), false);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('requestWithAccess does not follow redirects from an allowed host', async () => {
+  const { requestWithAccess } = await import('../../e2e/smoke/access.ts');
+  const { request: playwrightRequest } = await import('@playwright/test');
+  const fs = await import('node:fs');
+  const https = await import('node:https');
+  const dir = mkdtempSync(join(tmpdir(), '445-redirect-'));
+  let allowedServer;
+  let foreignServer;
+  try {
+    const keyPath = join(dir, 'key.pem');
+    const certPath = join(dir, 'cert.pem');
+    const openssl = spawnSync(
+      'openssl',
+      [
+        'req',
+        '-x509',
+        '-newkey',
+        'rsa:2048',
+        '-nodes',
+        '-keyout',
+        keyPath,
+        '-out',
+        certPath,
+        '-days',
+        '1',
+        '-subj',
+        '/CN=localhost',
+      ],
+      { encoding: 'utf8' }
+    );
+    assert.equal(openssl.status, 0, openssl.stderr);
+    const foreignHits = [];
+    let allowedHeaders = null;
+    foreignServer = https.createServer(
+      { key: fs.readFileSync(keyPath), cert: fs.readFileSync(certPath) },
+      (request, response) => {
+        foreignHits.push({ url: request.url, headers: request.headers });
+        response.writeHead(200);
+        response.end('foreign');
+      }
+    );
+    await new Promise((resolve) => foreignServer.listen(0, '127.0.0.1', resolve));
+    const foreignOrigin = `https://127.0.0.1:${foreignServer.address().port}`;
+    allowedServer = https.createServer(
+      { key: fs.readFileSync(keyPath), cert: fs.readFileSync(certPath) },
+      (request, response) => {
+        if (request.url === '/start') {
+          allowedHeaders = request.headers;
+          response.writeHead(302, { Location: `${foreignOrigin}/target` });
+          response.end();
+          return;
+        }
+        response.writeHead(500);
+        response.end('unexpected');
+      }
+    );
+    await new Promise((resolve) => allowedServer.listen(0, '127.0.0.1', resolve));
+    const allowedOrigin = `https://127.0.0.1:${allowedServer.address().port}`;
+    const config = {
+      environment: 'development',
+      allowedOrigins: [allowedOrigin],
+      accessClientId: 'synthetic-client-id',
+      accessClientSecret: 'synthetic-client-secret',
+    };
+    const apiRequest = await playwrightRequest.newContext({ ignoreHTTPSErrors: true });
+    try {
+      const response = await requestWithAccess(apiRequest, config, `${allowedOrigin}/start`);
+      assert.equal(response.status(), 302);
+      assert.equal(foreignHits.length, 0, 'foreign redirect target must not be requested');
+      assert.equal(allowedHeaders['cf-access-client-id'], 'synthetic-client-id');
+      assert.equal(allowedHeaders['cf-access-client-secret'], 'synthetic-client-secret');
+    } finally {
+      await apiRequest.dispose();
+    }
+  } finally {
+    if (allowedServer) await new Promise((resolve) => allowedServer.close(resolve));
+    if (foreignServer) await new Promise((resolve) => foreignServer.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   }
 });

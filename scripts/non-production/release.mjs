@@ -26,6 +26,7 @@ import {
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { resolveTarget, validateInventoryForEnvironment } from './target.mjs';
 
 const PREFIX = 'non-production release refused: ';
@@ -92,6 +93,96 @@ const SECRET_VALUE_PATTERNS = [
   /https:\/\/[A-Za-z0-9_-]+@o[0-9]+\.ingest(?:\.[a-z]{2})?\.sentry\.io\//,
 ];
 const FORBIDDEN_ARTIFACT_NAMES = new Set(['.dev.vars', '.env', '.env.local']);
+const CONFIG_NOISE_KEYS = Object.freeze([
+  'configPath',
+  'userConfigPath',
+  'definedEnvironments',
+  'topLevelName',
+  'jsx_factory',
+  'jsx_fragment',
+  'dev',
+]);
+const CONFIG_COMPATIBILITY = Object.freeze({
+  api: Object.freeze({
+    compatibility_date: '2025-01-01',
+    compatibility_flags: Object.freeze(['nodejs_compat']),
+  }),
+  landing: Object.freeze({
+    compatibility_date: '2025-09-02',
+    compatibility_flags: Object.freeze(['nodejs_compat', 'nodejs_compat_populate_process_env']),
+  }),
+  admin: Object.freeze({
+    compatibility_date: '2025-09-02',
+    compatibility_flags: Object.freeze(['nodejs_compat', 'nodejs_compat_populate_process_env']),
+  }),
+});
+const FRONTEND_INERT_CONFIG = Object.freeze({
+  agent_memory: [],
+  ai_search: [],
+  ai_search_namespaces: [],
+  analytics_engine_datasets: [],
+  artifacts: [],
+  cloudchamber: {},
+  connect: [],
+  d1_databases: [],
+  dispatch_namespaces: [],
+  durable_objects: { bindings: [] },
+  exports: {},
+  flagship: [],
+  hyperdrive: [],
+  kv_namespaces: [],
+  logfwdr: { bindings: [] },
+  migrations: [],
+  mtls_certificates: [],
+  pipelines: [],
+  python_modules: { exclude: ['**/*.pyc'] },
+  queues: { producers: [], consumers: [] },
+  r2_buckets: [],
+  ratelimits: [],
+  secrets_store_secrets: [],
+  send_email: [],
+  triggers: {},
+  unsafe_hello_world: [],
+  vectorize: [],
+  vpc_networks: [],
+  vpc_services: [],
+  worker_loaders: [],
+  workflows: [],
+});
+const FRONTEND_COMMON_ALLOWED_KEYS = Object.freeze([
+  'name',
+  'account_id',
+  'main',
+  'no_bundle',
+  'compatibility_date',
+  'compatibility_flags',
+  'services',
+  'vars',
+  'assets',
+  'rules',
+  ...Object.keys(FRONTEND_INERT_CONFIG),
+]);
+const ALLOWED_CONFIG_KEYS = Object.freeze({
+  api: new Set([
+    'name',
+    'account_id',
+    'main',
+    'no_bundle',
+    'compatibility_date',
+    'compatibility_flags',
+    'placement',
+    'r2_buckets',
+    'images',
+    'ratelimits',
+    'observability',
+    'vars',
+  ]),
+  landing: new Set(FRONTEND_COMMON_ALLOWED_KEYS),
+  admin: new Set([...FRONTEND_COMMON_ALLOWED_KEYS, 'observability']),
+});
+const FRONTEND_RULES = Object.freeze([
+  Object.freeze({ type: 'ESModule', globs: Object.freeze(['**/*.js', '**/*.mjs']) }),
+]);
 
 function refuse(message) {
   throw new Error(`${PREFIX}${message}`);
@@ -428,7 +519,20 @@ function validatePrebundledConfig(role, config, inventory, dir, { assets = false
   for (const key of ['configPath', 'userConfigPath', 'definedEnvironments']) {
     if (key in config) refuse(`${role} configuration is not sanitized`);
   }
+  const allowedKeys = ALLOWED_CONFIG_KEYS[role];
+  for (const key of Object.keys(config)) {
+    if (!allowedKeys.has(key)) {
+      refuse(`${role} configuration contains a forbidden configuration key`);
+    }
+  }
   scanNoSecretsOrPosthog(config, `${role} configuration`);
+  const compatibility = CONFIG_COMPATIBILITY[role];
+  if (
+    config.compatibility_date !== compatibility.compatibility_date ||
+    !isDeepStrictEqual(config.compatibility_flags, compatibility.compatibility_flags)
+  ) {
+    refuse(`${role} configuration compatibility settings do not match the pinned target`);
+  }
   if (config.name !== inventory.workers[role]) {
     refuse(`${role} worker name does not match pinned inventory`);
   }
@@ -443,12 +547,13 @@ function validatePrebundledConfig(role, config, inventory, dir, { assets = false
   if (!existsSync(join(dir, config.main)))
     refuse(`${role} main entry is missing from the artifact`);
   if (assets) {
-    if (!isRecord(config.assets) || typeof config.assets.directory !== 'string') {
-      refuse(`${role} configuration is missing its static assets directory`);
+    if (
+      !isRecord(config.assets) ||
+      !isDeepStrictEqual(Object.keys(config.assets), ['directory']) ||
+      config.assets.directory !== '../client'
+    ) {
+      refuse(`${role} configuration assets directory does not match the pinned target`);
     }
-    assertSafeRelativePath(config.assets.directory, `${role} assets directory`, {
-      allowParent: true,
-    });
     const assetsPath = resolve(dir, config.assets.directory);
     const roleRoot = resolve(dir, '..');
     if (assetsPath !== roleRoot && !assetsPath.startsWith(`${roleRoot}${sep}`)) {
@@ -460,33 +565,64 @@ function validatePrebundledConfig(role, config, inventory, dir, { assets = false
   }
 }
 
+function validateInertFrontendKeys(role, config) {
+  for (const [key, expected] of Object.entries(FRONTEND_INERT_CONFIG)) {
+    if (!(key in config)) continue;
+    if (isDeepStrictEqual(config[key], expected)) continue;
+    if (key === 'kv_namespaces') {
+      refuse(`${role} configuration carries a forbidden kv namespace binding`);
+    }
+    if (key === 'durable_objects' || key === 'migrations') {
+      refuse(`${role} configuration carries forbidden durable object or migration settings`);
+    }
+    if (key === 'triggers') {
+      refuse(`${role} configuration carries forbidden trigger settings`);
+    }
+    if (key === 'r2_buckets') {
+      refuse(`${role} frontend carries an unexpected R2 binding`);
+    }
+    if (key === 'ratelimits') {
+      refuse(`${role} configuration carries a forbidden rate-limit binding`);
+    }
+    refuse(`${role} configuration contains a forbidden binding key ${key}`);
+  }
+}
+
 function validateApiConfig(config, environment, inventory, sourceSha, artifactDir) {
   validatePrebundledConfig('api', config, inventory, join(artifactDir, 'api'));
+  if (!isDeepStrictEqual(config.placement, { region: 'aws:ap-southeast-1' })) {
+    refuse('API configuration placement does not match the pinned target');
+  }
+  if (!isDeepStrictEqual(config.observability, { enabled: true })) {
+    refuse('API configuration observability does not match the pinned target');
+  }
   if (!Array.isArray(config.r2_buckets) || config.r2_buckets.length !== 1) {
     refuse('API configuration must bind exactly one R2 bucket');
   }
-  const r2 = config.r2_buckets[0];
-  if (!isRecord(r2) || r2.binding !== 'MEDIA_BUCKET' || r2.bucket_name !== inventory.bucket) {
+  if (
+    !isDeepStrictEqual(config.r2_buckets[0], {
+      binding: 'MEDIA_BUCKET',
+      bucket_name: inventory.bucket,
+    })
+  ) {
     refuse('API configuration bucket does not match pinned inventory');
   }
-  if (!isRecord(config.images) || config.images.binding !== 'IMAGES') {
+  if (!isDeepStrictEqual(config.images, { binding: 'IMAGES' })) {
     refuse('API configuration Images binding does not match the pinned target');
   }
   if (!Array.isArray(config.ratelimits) || config.ratelimits.length !== 1) {
     refuse('API configuration must bind exactly one rate-limit namespace');
   }
-  const limiter = config.ratelimits[0];
   const expectedNamespace = inventory.rateLimitNamespaces[environment];
   if (
-    !isRecord(limiter) ||
-    limiter.name !== 'RATE_LIMITER' ||
-    limiter.namespace_id !== expectedNamespace ||
-    limiter.namespace_id === '1001'
+    expectedNamespace === '1001' ||
+    !isDeepStrictEqual(config.ratelimits[0], {
+      name: 'RATE_LIMITER',
+      namespace_id: expectedNamespace,
+      simple: { limit: 5, period: 60 },
+    })
   ) {
     refuse('API configuration rate-limit namespace does not match pinned inventory');
-  }
-  if (Array.isArray(config.services) && config.services.length > 0) {
-    refuse('API configuration carries unexpected service bindings');
   }
   validateConfigVars('API', config, expectedApiVars(environment, inventory, sourceSha));
 }
@@ -494,15 +630,26 @@ function validateApiConfig(config, environment, inventory, sourceSha, artifactDi
 function validateFrontendConfig(role, config, environment, inventory, artifactDir) {
   const serverDir = join(artifactDir, role, 'server');
   validatePrebundledConfig(role, config, inventory, serverDir, { assets: true });
+  validateInertFrontendKeys(role, config);
+  if (!isDeepStrictEqual(config.rules, FRONTEND_RULES)) {
+    refuse(`${role} configuration rules do not match the pinned target`);
+  }
   if (!Array.isArray(config.services) || config.services.length !== 1) {
     refuse(`${role} frontend API binding is missing or ambiguous`);
   }
   const service = config.services[0];
-  if (!isRecord(service) || service.binding !== 'API' || service.service !== inventory.apiBinding) {
+  if (
+    !isRecord(service) ||
+    !isDeepStrictEqual(Object.keys(service).sort(), ['binding', 'service']) ||
+    service.binding !== 'API' ||
+    service.service !== inventory.apiBinding
+  ) {
     refuse(`${role} frontend API binding does not match pinned inventory`);
   }
-  if (Array.isArray(config.r2_buckets) && config.r2_buckets.length > 0) {
-    refuse(`${role} frontend carries an unexpected R2 binding`);
+  if (role === 'admin') {
+    if (!isDeepStrictEqual(config.observability, { enabled: true })) {
+      refuse('admin configuration observability does not match the pinned target');
+    }
   }
   validateConfigVars(
     role,
@@ -1134,9 +1281,7 @@ export function sealRelease({ artifactDir, inventory, meta, apiMain = 'index.js'
     const config = readArtifactJson(artifactDir, rel);
     if (!isRecord(config)) refuse(`${role} configuration must be an object`);
     if ('build' in config) refuse(`${role} configuration must not contain a custom build command`);
-    delete config.configPath;
-    delete config.userConfigPath;
-    delete config.definedEnvironments;
+    for (const key of CONFIG_NOISE_KEYS) delete config[key];
     if (role === 'api') {
       config.main = apiMain;
       config.no_bundle = true;

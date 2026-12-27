@@ -1,6 +1,6 @@
 import { expect, type Page, test } from '@playwright/test';
 
-import { accessHeadersForRequest, attachAccessServiceToken } from '../smoke/access';
+import { attachAccessServiceToken, fetchWithAccess } from '../smoke/access';
 import { readSmokeConfig, requiredEnvironment } from '../smoke/env';
 
 // ADR-0022's flagship consumer (#225): the redesigned public surfaces
@@ -289,11 +289,7 @@ test.describe('the redesigned landing, visual baselines', () => {
   test.beforeAll(async () => {
     const config = readSmokeConfig();
     const packagesUrl = `${config.apiUrl}/api/v1/service-packages`;
-    const headers = accessHeadersForRequest(
-      { url: packagesUrl, method: 'GET', headers: {} },
-      config
-    );
-    const response = await fetch(packagesUrl, headers ? { headers } : undefined);
+    const response = await fetchWithAccess(packagesUrl, config);
     if (!response.ok) {
       throw new Error(
         `E2E_API_URL's /api/v1/service-packages answered ${response.status}: the detail surface derives its slug from the live packages payload`
