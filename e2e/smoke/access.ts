@@ -1,3 +1,12 @@
+import type {
+  APIRequestContext,
+  APIResponse,
+  Browser,
+  BrowserContext,
+  Request as PlaywrightRequest,
+  Route,
+} from '@playwright/test';
+
 // Access service-token attachment limited to the exact allowed HTTPS hosts.
 // Credentials are never installed as global extraHTTPHeaders: third-party
 // requests and R2 PUTs receive no service credentials. API and visual fetch
@@ -7,7 +16,25 @@
 // allowed host can still carry headers attached to the original request; use
 // only hosts that do not redirect to foreign origins. A separate
 // credential-free context remains available for denial checks.
-function parseUrl(value) {
+type AccessConfig = {
+  allowedOrigins: string[];
+  accessClientId?: string;
+  accessClientSecret?: string;
+};
+
+type AccessRequest = {
+  url: string;
+  method: string;
+  headers?: Record<string, string>;
+};
+
+type AccessFetchOptions = Omit<RequestInit, 'headers'> & {
+  headers?: Record<string, string>;
+};
+
+type PlaywrightFetchOptions = NonNullable<Parameters<APIRequestContext['fetch']>[1]>;
+
+function parseUrl(value: string): URL | null {
   try {
     return new URL(value);
   } catch {
@@ -15,7 +42,10 @@ function parseUrl(value) {
   }
 }
 
-export function accessHeadersForRequest(request, config) {
+export function accessHeadersForRequest(
+  request: AccessRequest,
+  config: AccessConfig
+): Record<string, string> | null {
   if (!config?.accessClientId || !config.accessClientSecret) return null;
   const url = parseUrl(request.url);
   if (!url) return null;
@@ -26,7 +56,7 @@ export function accessHeadersForRequest(request, config) {
   if (request.method === 'PUT' && /(?:^|\.)r2\.cloudflarestorage\.com$/i.test(url.hostname)) {
     return null;
   }
-  const headers = {};
+  const headers: Record<string, string> = {};
   for (const [key, value] of Object.entries(request.headers ?? {})) {
     if (/^cf-access-client-(?:id|secret)$/i.test(key)) continue;
     headers[key] = value;
@@ -36,9 +66,12 @@ export function accessHeadersForRequest(request, config) {
   return headers;
 }
 
-export async function attachAccessServiceToken(context, config) {
+export async function attachAccessServiceToken(
+  context: BrowserContext,
+  config: AccessConfig
+): Promise<void> {
   if (!config?.accessClientId || !config.accessClientSecret) return;
-  await context.route('**/*', async (route, request) => {
+  await context.route('**/*', async (route: Route, request: PlaywrightRequest) => {
     const headers = accessHeadersForRequest(
       {
         url: request.url(),
@@ -55,11 +88,15 @@ export async function attachAccessServiceToken(context, config) {
   });
 }
 
-export function createCredentialFreeContext(browser) {
+export function createCredentialFreeContext(browser: Browser): Promise<BrowserContext> {
   return browser.newContext();
 }
 
-export function accessFetchInit(url, config, options = {}) {
+export function accessFetchInit(
+  url: string,
+  config: AccessConfig,
+  options: AccessFetchOptions = {}
+): RequestInit {
   const method = options.method ?? 'GET';
   const headers = accessHeadersForRequest(
     {
@@ -73,7 +110,12 @@ export function accessFetchInit(url, config, options = {}) {
   return { ...options, method, headers, redirect: 'manual' };
 }
 
-export async function requestWithAccess(request, config, url, options = {}) {
+export async function requestWithAccess(
+  request: APIRequestContext,
+  config: AccessConfig,
+  url: string,
+  options: PlaywrightFetchOptions = {}
+): Promise<APIResponse> {
   const method = options.method ?? 'GET';
   const headers = accessHeadersForRequest(
     {
@@ -87,6 +129,11 @@ export async function requestWithAccess(request, config, url, options = {}) {
   return request.fetch(url, { ...options, method, headers, maxRedirects: 0 });
 }
 
-export async function fetchWithAccess(url, config, options = {}, fetchImpl = fetch) {
+export async function fetchWithAccess(
+  url: string,
+  config: AccessConfig,
+  options: AccessFetchOptions = {},
+  fetchImpl: typeof fetch = fetch
+): Promise<Response> {
   return fetchImpl(url, accessFetchInit(url, config, options));
 }
