@@ -7,6 +7,7 @@ import {
   type Page,
   type Response as PageResponse,
   type Request as PlaywrightRequest,
+  type TestInfo,
   test,
 } from '@playwright/test';
 
@@ -660,6 +661,18 @@ async function expectNoAccessChallenge(page: Page, label: string): Promise<void>
   ).toBe(false);
 }
 
+function annotateUnprovenAdminCache(
+  testInfo: TestInfo,
+  label: string,
+  unprovenCount: number
+): void {
+  if (unprovenCount <= 0) return;
+  testInfo.annotations.push({
+    type: 'admin-cache-unproven',
+    description: `${label}: ${unprovenCount} Admin HTML/server-function response(s) had missing or ambiguous Cache-Control. Operator read-only deployed header and cf-cache-status proof is required; green smoke is not acceptance.`,
+  });
+}
+
 function cacheDirectiveState(cacheControl: string): 'shared' | 'explicit-private' | 'unproven' {
   const trimmed = cacheControl.trim();
   if (trimmed === '') return 'unproven';
@@ -1019,6 +1032,46 @@ function expectAdminMediaSummary(
   ).toBe(true);
   expect(summary.byteLength > 0, `${label}: image response must not be empty.`).toBe(true);
   expectSummaryPrivateNoStore(summary, label);
+}
+
+async function openExactStudioServiceEditor(page: Page, serviceName: string): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate((name) => {
+          const rows = Array.from(document.querySelectorAll('tbody tr'));
+          const matches = rows.filter((row) =>
+            Array.from(row.querySelectorAll('td p')).some(
+              (paragraph) => (paragraph.textContent ?? '').trim() === name
+            )
+          );
+          if (matches.length === 0) return 'missing';
+          if (matches.length > 1) return 'duplicate';
+          return matches[0]?.querySelector('button[aria-label="Edit"]') instanceof HTMLElement
+            ? 'ready'
+            : 'no-edit';
+        }, serviceName),
+      {
+        timeout: 30_000,
+        message:
+          'the exact public studio-service row was not uniquely rendered with its Edit control.',
+      }
+    )
+    .toBe('ready');
+  const clicked = await page.evaluate((name) => {
+    const rows = Array.from(document.querySelectorAll('tbody tr'));
+    const matches = rows.filter((row) =>
+      Array.from(row.querySelectorAll('td p')).some(
+        (paragraph) => (paragraph.textContent ?? '').trim() === name
+      )
+    );
+    if (matches.length !== 1) return false;
+    const button = matches[0]?.querySelector('button[aria-label="Edit"]');
+    if (!(button instanceof HTMLElement)) return false;
+    button.click();
+    return true;
+  }, serviceName);
+  expect(clicked, 'the exact studio-service row Edit control must open the editor.').toBe(true);
 }
 
 async function collectRenderedImageUrls(page: Page): Promise<string[]> {
@@ -2260,7 +2313,7 @@ test.describe('private environment proof (opt-in)', () => {
   test('admin login and unavailable recovery copy are disabled; direct reset guards are manual', async ({
     browser,
     request,
-  }) => {
+  }, testInfo) => {
     const config = currentConfig();
     const smoke = config.smoke;
     const access = accessConfigFor(config, smoke.allowedOrigins);
@@ -2306,13 +2359,14 @@ test.describe('private environment proof (opt-in)', () => {
         cacheTracker.sharedViolations() === 0,
         'Admin SSR auth pages must not carry shared-cache directives; missing Cache-Control requires operator deployed cache proof.'
       ).toBe(true);
+      annotateUnprovenAdminCache(testInfo, 'Admin auth pages', cacheTracker.unprovenResponses());
     });
   });
 
   test('ordinary staff and owner roles are separated: staff cannot read Audit Log while owner can', async ({
     browser,
     request,
-  }) => {
+  }, testInfo) => {
     const config = currentConfig();
     const smoke = config.smoke;
     const access = accessConfigFor(config, smoke.allowedOrigins);
@@ -2348,6 +2402,7 @@ test.describe('private environment proof (opt-in)', () => {
         cacheTracker.sharedViolations() === 0,
         'Admin SSR/server-fn responses must not carry shared-cache directives; missing Cache-Control requires operator proof.'
       ).toBe(true);
+      annotateUnprovenAdminCache(testInfo, 'staff Admin pages', cacheTracker.unprovenResponses());
     });
 
     await withRoleSessionContext(browser, config, access, 'owner', async (context) => {
@@ -2378,13 +2433,14 @@ test.describe('private environment proof (opt-in)', () => {
         cacheTracker.sharedViolations() === 0,
         'Admin SSR/server-fn responses must not carry shared-cache directives; missing Cache-Control requires operator proof.'
       ).toBe(true);
+      annotateUnprovenAdminCache(testInfo, 'owner Admin pages', cacheTracker.unprovenResponses());
     });
   });
 
   test('staff session reads Admin content, media origins, thumbnails and cache directives without session writes', async ({
     browser,
     request,
-  }) => {
+  }, testInfo) => {
     const config = currentConfig();
     const smoke = config.smoke;
     const access = accessConfigFor(config, smoke.allowedOrigins);
@@ -2458,14 +2514,18 @@ test.describe('private environment proof (opt-in)', () => {
     );
     const servicesList = Array.isArray(publicServices) ? publicServices : [];
     let publicServiceId = '';
+    let publicServiceName = '';
     for (const item of servicesList) {
       if (
         isRecord(item) &&
         typeof item.id === 'string' &&
+        typeof item.name === 'string' &&
+        item.name.trim() !== '' &&
         typeof item.coverImageUrl === 'string' &&
         sameOriginMediaSelector(item.coverImageUrl, smoke.landingUrl, '/media/service-cover/')
       ) {
         publicServiceId = item.id;
+        publicServiceName = item.name;
         break;
       }
     }
@@ -2707,6 +2767,10 @@ test.describe('private environment proof (opt-in)', () => {
       }
 
       if (publicServiceId !== '') {
+        expect(
+          publicServiceName !== '',
+          'the selected public studio service must expose its name for exact row selection.'
+        ).toBe(true);
         const servicesResponse = await gotoApproved(
           page,
           request,
@@ -2719,9 +2783,16 @@ test.describe('private environment proof (opt-in)', () => {
         await expect(
           page.getByRole('heading', { name: 'Studio services', exact: true })
         ).toBeVisible();
-        const serviceRow = page.locator(`tr[data-row-id="${publicServiceId}"]`);
-        await expect(serviceRow).toHaveCount(1);
-        await serviceRow.locator("button[aria-label='Edit']").first().click();
+        await openExactStudioServiceEditor(page, publicServiceName);
+        const serviceNameInput = page.getByLabel('Name', { exact: true });
+        await expect(serviceNameInput).toBeVisible();
+        expect(
+          await serviceNameInput.evaluate(
+            (input, expected) => input instanceof HTMLInputElement && input.value === expected,
+            publicServiceName
+          ),
+          'the opened studio-service editor must match the exact public service row.'
+        ).toBe(true);
         const serviceCover = page.locator('img[alt$=" cover"]').first();
         await expect(serviceCover).toBeVisible({ timeout: 30_000 });
         const serviceSrc = await serviceCover.getAttribute('src');
@@ -2759,9 +2830,38 @@ test.describe('private environment proof (opt-in)', () => {
       await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
       await page.getByRole('button', { name: 'Site', exact: true }).click();
       await expect(page.getByRole('heading', { name: 'Brand', exact: true })).toBeVisible();
-      await expect(page.getByText('Homepage Reel', { exact: true }).first()).toBeVisible({
-        timeout: 30_000,
-      });
+      const reelSection = page.locator('[data-settings-section="homepage-reel"]');
+      await expect(
+        reelSection.getByRole('heading', { name: 'Homepage Reel', exact: true })
+      ).toBeVisible({ timeout: 30_000 });
+      await reelSection.scrollIntoViewIfNeeded();
+      await expect
+        .poll(
+          () =>
+            reelSection.evaluate((section) => {
+              const images = Array.from(section.querySelectorAll('img'));
+              for (const image of images) {
+                if (image instanceof HTMLImageElement && image.loading !== 'eager') {
+                  image.loading = 'eager';
+                }
+              }
+              if (images.length > 0) {
+                return images.every(
+                  (image) =>
+                    image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0
+                );
+              }
+              return (section.textContent ?? '').includes(
+                'No frames yet. Choose public Gallery photos or upload one below; until then the built-in photo leads.'
+              );
+            }),
+          {
+            timeout: 30_000,
+            message:
+              'Homepage Reel did not finish loading its images or show its genuine empty state.',
+          }
+        )
+        .toBe(true);
       expectAdminImageOrigins(
         await collectRenderedImageUrls(page),
         smoke.adminUrl,
@@ -2823,6 +2923,11 @@ test.describe('private environment proof (opt-in)', () => {
         cacheTracker.sharedViolations() === 0,
         'Admin SSR/server-fn responses must not carry shared-cache directives; missing Cache-Control/cf-cache-status requires operator deployed cache proof.'
       ).toBe(true);
+      annotateUnprovenAdminCache(
+        testInfo,
+        'staff Admin CMS/media pages',
+        cacheTracker.unprovenResponses()
+      );
     });
   });
 
