@@ -42,21 +42,20 @@ import {
 // cookies, response bodies or error messages containing them. Failure
 // messages use role labels, booleans and numeric statuses only.
 //
-// Redirect limitation: Playwright route handlers are not invoked for
-// browser-followed redirects, so an allowed host that unexpectedly
-// redirects cross-origin could carry headers on the original browser
-// request. Every browser navigation is therefore pre-checked with a
-// no-follow API request that rejects any non-approved redirect target, and
-// only approved hosts are ever navigated. Operator precondition: approved
-// hosts do not redirect to foreign origins.
-// @ts-expect-error -- the plain ESM policy module ships without a type declaration.
-import { validateE2eTargets } from '../../scripts/non-production/release.mjs';
+// Redirect safety: Browser route interception requests each approved hop with
+// maxRedirects: 0, validates every Location against the exact approved HTTPS
+// origins, and aborts untrusted redirects before any credentialed request.
+// Service workers are blocked so they cannot bypass route interception. Every
+// browser navigation is also pre-flighted with no-follow API requests that
+// walk and validate every approved hop before calling page.goto on the final
+// approved URL.
 import {
   accessFetchInit,
   accessHeadersForRequest,
   attachAccessServiceToken,
   createCredentialFreeContext,
   fetchWithAccess,
+  guardApprovedNavigation,
   requestWithAccess,
 } from './access';
 import { bookingExpectation } from './edition';
@@ -207,68 +206,13 @@ function readPrivateConfig(): PrivateConfig {
     );
   }
 
-  const rawInventory = requireEnvValue('E2E_INVENTORY_JSON');
-  let inventoryValue: unknown;
-  try {
-    inventoryValue = JSON.parse(rawInventory);
-  } catch {
-    throw new Error(
-      'E2E_INVENTORY_JSON must contain valid JSON from the independently pinned inventory.'
-    );
-  }
-  if (!isRecord(inventoryValue)) {
-    throw new Error('E2E_INVENTORY_JSON must be a JSON object.');
-  }
-  try {
-    validateE2eTargets({
-      environment: smoke.environment,
-      inventory: inventoryValue,
-      baseUrl: smoke.landingUrl,
-      apiUrl: smoke.apiUrl,
-      adminUrl: smoke.adminUrl,
-    });
-  } catch {
-    throw new Error(
-      'E2E_INVENTORY_JSON does not match the explicit private target origins or the pinned inventory contract.'
-    );
-  }
-  const accountId = typeof inventoryValue.accountId === 'string' ? inventoryValue.accountId : '';
-  const bucket = typeof inventoryValue.bucket === 'string' ? inventoryValue.bucket : '';
-  const projectRef = typeof inventoryValue.projectRef === 'string' ? inventoryValue.projectRef : '';
-  const sentryDsn = typeof inventoryValue.sentryDsn === 'string' ? inventoryValue.sentryDsn : '';
-  const sentryProjectId =
-    typeof inventoryValue.sentryProjectId === 'string' ? inventoryValue.sentryProjectId : '';
-  let sentryUrl: URL | null = null;
-  try {
-    sentryUrl = new URL(sentryDsn);
-  } catch {
-    sentryUrl = null;
-  }
-  if (
-    !/^[0-9a-f]{32}$/.test(accountId) ||
-    bucket === '' ||
-    !/^[a-z0-9]{20}$/.test(projectRef) ||
-    sentryUrl === null ||
-    sentryProjectId === '' ||
-    sentryUrl.username === ''
-  ) {
-    throw new Error(
-      'E2E_INVENTORY_JSON is missing the pinned account, bucket, project or Sentry identity.'
-    );
-  }
-  if (!/^o[0-9]+\.ingest(?:\.[a-z]{2})?\.sentry\.io$/.test(sentryUrl.hostname)) {
-    throw new Error('E2E_INVENTORY_JSON Sentry DSN is not on the pinned Sentry ingest host.');
-  }
-  if (smoke.allowedOrigins.includes(sentryUrl.origin)) {
-    throw new Error('the pinned Sentry origin must be distinct from the approved app origins.');
-  }
-  const sentry: SentryTarget = {
-    origin: sentryUrl.origin,
-    projectId: sentryProjectId,
-    publicKey: sentryUrl.username,
-  };
+  const { inventory } = baseSmoke;
   const sentryHeaders = accessHeadersForRequest(
-    { url: `${sentry.origin}/api/${sentry.projectId}/envelope/`, method: 'POST', headers: {} },
+    {
+      url: `${inventory.sentry.origin}/api/${inventory.sentry.projectId}/envelope/`,
+      method: 'POST',
+      headers: {},
+    },
     smoke
   ) as Record<string, string> | null;
   if (sentryHeaders !== null) {
@@ -293,7 +237,7 @@ function readPrivateConfig(): PrivateConfig {
 
   return {
     smoke,
-    inventory: { accountId, bucket, projectRef, sentry },
+    inventory,
     reviewerAccess: { clientId: reviewerClientId, clientSecret: reviewerClientSecret },
     staffSession,
     ownerSession,
@@ -397,25 +341,6 @@ function isAccessLoginLocation(location: string | null, requestOrigin: string): 
       return true;
     }
     return resolved.origin === requestOrigin && resolved.pathname.startsWith('/cdn-cgi/access/');
-  } catch {
-    return false;
-  }
-}
-
-function isApprovedRedirectTarget(
-  location: string | null,
-  requestUrl: string,
-  allowedOrigins: readonly string[]
-): boolean {
-  if (!location) return false;
-  try {
-    const resolved = new URL(location, requestUrl);
-    return (
-      resolved.protocol === 'https:' &&
-      resolved.username === '' &&
-      resolved.password === '' &&
-      allowedOrigins.includes(resolved.origin)
-    );
   } catch {
     return false;
   }
@@ -567,7 +492,7 @@ async function withAccessContext<T>(
   accessConfig: AccessConfig,
   run: (context: BrowserContext) => Promise<T>
 ): Promise<T> {
-  const context = await browser.newContext();
+  const context = await browser.newContext({ serviceWorkers: 'block' });
   try {
     await attachAccessServiceToken(context, accessConfig);
     return await run(context);
@@ -593,25 +518,8 @@ async function guardNoForeignRedirect(
   accessConfig: AccessConfig,
   url: string,
   label: string
-): Promise<void> {
-  const response = await fetchApproved(request, accessConfig, url, { method: 'GET' });
-  const status = response.status();
-  if (status >= 300 && status < 400) {
-    const location = headerValue(response.headers(), 'location') || null;
-    expect(
-      isApprovedRedirectTarget(location, url, accessConfig.allowedOrigins),
-      `${label}: approved host returned an untrusted redirect; refusing browser navigation.`
-    ).toBe(true);
-    return;
-  }
-  if (status === 401 || status === 403) {
-    throw new Error(
-      `${label}: the configured Access identity did not reach the approved private page.`
-    );
-  }
-  if (status >= 500) {
-    throw new Error(`${label}: approved private page answered with a server error.`);
-  }
+): Promise<string> {
+  return guardApprovedNavigation(request, accessConfig, url, label);
 }
 
 async function gotoApproved(
@@ -622,10 +530,11 @@ async function gotoApproved(
   label: string
 ): Promise<PageResponse> {
   assertAllowedUrl(url, accessConfig.allowedOrigins);
-  await guardNoForeignRedirect(request, accessConfig, url, label);
+  const probeRequest = (page as Page & { request?: APIRequestContext }).request ?? request;
+  const finalUrl = await guardNoForeignRedirect(probeRequest, accessConfig, url, label);
   let response: Awaited<ReturnType<Page['goto']>>;
   try {
-    response = await page.goto(url, { waitUntil: 'domcontentloaded' });
+    response = await page.goto(finalUrl, { waitUntil: 'domcontentloaded' });
   } catch {
     throw new Error(`${label}: browser navigation failed on the approved private target.`);
   }
@@ -1182,6 +1091,9 @@ function currentConfig(): PrivateConfig {
 }
 
 test.describe('private environment proof (opt-in)', () => {
+  // Validate the protected target and pinned inventory contract before the
+  // opt-in gate so no client-controlled flag can skip safety validation.
+  readSmokeConfig();
   test.skip(
     process.env[PRIVATE_OPT_IN_ENV] !== PRIVATE_OPT_IN_VALUE,
     `private-environment scenarios require ${PRIVATE_OPT_IN_ENV}=${PRIVATE_OPT_IN_VALUE}; otherwise they are explicitly skipped and never counted as passes.`

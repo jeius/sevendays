@@ -2,7 +2,12 @@ import { expect, test } from '@playwright/test';
 
 import { attachAccessServiceToken, requestWithAccess } from './access';
 import { bookingExpectation } from './edition';
-import { readSmokeConfig, requiredEnv } from './env';
+import {
+  isExactHttpsMediaAssetUrl,
+  isExactHttpsUrlOnOrigin,
+  readSmokeConfig,
+  requiredEnv,
+} from './env';
 
 // The private-environment smoke (M6 #190 plus #445): presence/status-level
 // assertions over a deployed private stack, never content-text or real
@@ -56,6 +61,10 @@ test('a media asset loads from the live gallery payload', async ({ request }) =>
       'the live gallery payload carries no photoUrl: an empty gallery is a red smoke, not a skip'
     );
   }
+  expect(
+    isExactHttpsMediaAssetUrl(assetUrl, config.landingUrl),
+    'the live gallery photoUrl must be on the exact approved Landing origin under /media/.'
+  ).toBe(true);
   const asset = await requestWithAccess(request, config, assetUrl);
   expect(asset.status()).toBe(200);
   expect(asset.headers()['content-type']?.startsWith('image/')).toBe(true);
@@ -95,9 +104,13 @@ test('a smoke-staff sign-in reaches the authenticated surface', async ({ page })
   const password = requiredEnv('E2E_SMOKE_STAFF_PASSWORD');
 
   await page.goto(`${config.adminUrl}/login`);
+  expect(
+    isExactHttpsUrlOnOrigin(page.url(), config.adminUrl, '/login'),
+    'the sign-in page must remain on the exact Admin origin and /login path before credentials are entered.'
+  ).toBe(true);
   const signIn = page.waitForResponse(
     (response) =>
-      new URL(response.url()).pathname === '/api/auth/sign-in/email' &&
+      isExactHttpsUrlOnOrigin(response.url(), config.adminUrl, '/api/auth/sign-in/email') &&
       response.request().method() === 'POST'
   );
   await page.locator('#login-email').fill(email);

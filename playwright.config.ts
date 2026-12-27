@@ -3,8 +3,11 @@ import { defineConfig, devices } from '@playwright/test';
 // The Playwright foundation (M6 #189, ADR-0022): one root config,
 // chromium-only, walking DEPLOYED environments, no webServer orchestration
 // by design. The private-environment contract requires an explicit exact
-// HTTPS origin and never defaults a target. Traces, screenshots and video
-// are disabled so protected runs retain only the sanitized status report.
+// HTTPS origin and never defaults a target. Protected diagnostics are
+// status-only: no raw list/error reporter is configured, traces, screenshots
+// and video are disabled, and service workers are blocked so they cannot
+// bypass route interception. Explicit visual evidence stays a separate opt-in
+// in the visual suite.
 // The root package is not a pnpm workspace member, so turbo's `test` task
 // cannot see `test:e2e`, `pnpm check` stays browserless by construction,
 // and that is the ruling, not an accident.
@@ -42,15 +45,13 @@ export default defineConfig({
   testDir: './e2e',
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
-  reporter: [
-    ['list'],
-    ['./e2e/smoke/status-reporter.ts', { outputFile: 'playwright-report/status.json' }],
-  ],
+  reporter: [['./e2e/smoke/status-reporter.ts', { outputFile: 'playwright-report/status.json' }]],
   use: {
     baseURL,
     trace: 'off',
     screenshot: 'off',
     video: 'off',
+    serviceWorkers: 'block',
   },
   expect: {
     toHaveScreenshot: {

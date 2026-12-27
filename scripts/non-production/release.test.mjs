@@ -1840,16 +1840,32 @@ test('e2e.yml exposes only Development/V1 Staging, protects targets, uses exact-
   assert.equal(env.E2E_BASE_URL, '${{ vars.E2E_BASE_URL }}');
   assert.equal(env.E2E_API_URL, '${{ vars.E2E_API_URL }}');
   assert.equal(env.E2E_ADMIN_URL, '${{ vars.E2E_ADMIN_URL }}');
+  assert.equal(env.E2E_INVENTORY_JSON, '${{ vars.E2E_INVENTORY_JSON }}');
   assert.equal(env.E2E_ACCESS_CLIENT_ID, '${{ secrets.E2E_ACCESS_CLIENT_ID }}');
   assert.equal(env.E2E_ACCESS_CLIENT_SECRET, '${{ secrets.E2E_ACCESS_CLIENT_SECRET }}');
   assert.equal(env.E2E_SMOKE_STAFF_EMAIL, '${{ secrets.E2E_SMOKE_STAFF_EMAIL }}');
   assert.equal(env.E2E_SMOKE_STAFF_PASSWORD, '${{ secrets.E2E_SMOKE_STAFF_PASSWORD }}');
+  assert.equal(
+    Object.hasOwn(env, 'E2E_VISUAL_EVIDENCE'),
+    false,
+    'ordinary protected smoke must not opt into visual evidence'
+  );
+  assert.equal(
+    Object.hasOwn(env, 'E2E_PRIVATE_SCENARIOS'),
+    false,
+    'ordinary protected smoke must not opt into private scenarios'
+  );
   const runs = jobRuns(doc, 'smoke');
   assert.match(runs, /release\.mjs verify-e2e/);
   assert.match(runs, /--base-url/);
   assert.match(runs, /--api-url/);
   assert.match(runs, /--admin-url/);
-  assert.match(runs, /pnpm test:e2e/);
+  assert.match(runs, /pnpm test:e2e e2e\/smoke\/production\.spec\.ts/);
+  assert.equal(
+    /e2e\/visual|E2E_VISUAL_EVIDENCE|E2E_PRIVATE_SCENARIOS/.test(runs),
+    false,
+    'ordinary smoke workflow must stay separate from visual/private opt-ins'
+  );
   assert.equal(
     /wrangler deploy|wrangler secret|r2 bucket create|workers.*create/i.test(runs),
     false
@@ -1905,8 +1921,13 @@ test('playwright config requires explicit HTTPS origins and disables raw failure
   assert.equal(parsed.use.trace, 'off');
   assert.equal(parsed.use.screenshot, 'off');
   assert.equal(parsed.use.video, 'off');
+  assert.equal(parsed.use.serviceWorkers, 'block');
   assert.equal(/test-results/.test(JSON.stringify(parsed)), false);
+  assert.equal(Array.isArray(parsed.reporter), true);
+  assert.equal(parsed.reporter.length, 1, 'protected runs keep only the status reporter');
   assert.equal(JSON.stringify(parsed.reporter).includes('status.json'), true);
+  assert.equal(JSON.stringify(parsed.reporter).includes('status-reporter.ts'), true);
+  assert.equal(/'list'|"list"/.test(JSON.stringify(parsed.reporter)), false);
   assert.equal(JSON.stringify(parsed.reporter).includes('html'), false);
 });
 
@@ -2032,6 +2053,851 @@ test('e2e smoke helpers enforce explicit HTTPS origins, edition split and exact-
     null
   );
   assert.equal(typeof accessModule.createCredentialFreeContext, 'function');
+});
+
+const PROTECTED_SMOKE_ENV_KEYS = [
+  'E2E_ENVIRONMENT',
+  'E2E_BASE_URL',
+  'E2E_API_URL',
+  'E2E_ADMIN_URL',
+  'E2E_INVENTORY_JSON',
+  'E2E_ACCESS_CLIENT_ID',
+  'E2E_ACCESS_CLIENT_SECRET',
+];
+
+function protectedSmokeEnv(overrides = {}) {
+  return {
+    E2E_ENVIRONMENT: 'development',
+    E2E_BASE_URL: DEV_INVENTORY.origins.landing,
+    E2E_API_URL: DEV_INVENTORY.origins.api,
+    E2E_ADMIN_URL: DEV_INVENTORY.origins.admin,
+    E2E_INVENTORY_JSON: JSON.stringify(DEV_INVENTORY),
+    E2E_ACCESS_CLIENT_ID: 'synthetic-client-id',
+    E2E_ACCESS_CLIENT_SECRET: 'synthetic-client-secret',
+    ...overrides,
+  };
+}
+
+async function withProtectedSmokeEnv(overrides, run) {
+  const saved = new Map();
+  for (const key of PROTECTED_SMOKE_ENV_KEYS) {
+    saved.set(key, process.env[key]);
+    const value = Object.hasOwn(overrides, key) ? overrides[key] : undefined;
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    return await run();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+function syntheticResponse(status, headers = {}) {
+  return {
+    status: () => status,
+    headers: () => headers,
+  };
+}
+
+function syntheticHeaderValue(headers, name) {
+  if (!headers) return undefined;
+  const target = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === target) return value;
+  }
+  return undefined;
+}
+
+function createSyntheticRoute() {
+  const calls = { continue: [], fulfill: [], abort: [] };
+  return {
+    calls,
+    route: {
+      continue: async (options) => {
+        calls.continue.push(options);
+      },
+      fulfill: async (options) => {
+        calls.fulfill.push(options);
+      },
+      abort: async (code) => {
+        calls.abort.push(code);
+      },
+    },
+  };
+}
+
+function createSyntheticRequest(url, options = {}) {
+  const method = options.method ?? 'GET';
+  const headers = options.headers ?? {};
+  const body = options.body ?? null;
+  return {
+    url: () => url,
+    method: () => method,
+    headers: () => headers,
+    postDataBuffer: () => body,
+  };
+}
+
+function createSyntheticRequestContext(handler) {
+  const calls = [];
+  return {
+    calls,
+    context: {
+      fetch: async (url, options = {}) => {
+        calls.push({ url, options });
+        return handler(url, options, calls.length);
+      },
+    },
+  };
+}
+
+test('protected smoke env requires validated pinned inventory and derives Sentry identity', async () => {
+  const { readSmokeConfig } = await import('../../e2e/smoke/env.ts');
+
+  const config = await withProtectedSmokeEnv(protectedSmokeEnv(), () => readSmokeConfig());
+  assert.equal(config.environment, 'development');
+  assert.deepEqual(config.inventory, {
+    accountId: NONPROD_ACCOUNT,
+    bucket: DEV_INVENTORY.bucket,
+    projectRef: DEV_PROJECT_REF,
+    sentry: {
+      origin: 'https://o123.ingest.us.sentry.io',
+      projectId: DEV_INVENTORY.sentryProjectId,
+      publicKey: 'synthetic',
+    },
+  });
+
+  await withProtectedSmokeEnv(protectedSmokeEnv({ E2E_INVENTORY_JSON: undefined }), async () => {
+    await assert.rejects(async () => readSmokeConfig(), /E2E_INVENTORY_JSON/);
+  });
+  await withProtectedSmokeEnv(protectedSmokeEnv({ E2E_INVENTORY_JSON: '{invalid' }), async () => {
+    await assert.rejects(async () => readSmokeConfig(), /E2E_INVENTORY_JSON/);
+  });
+  await withProtectedSmokeEnv(
+    protectedSmokeEnv({ E2E_INVENTORY_JSON: JSON.stringify(STAGING_INVENTORY) }),
+    async () => {
+      await assert.rejects(async () => readSmokeConfig(), /E2E_INVENTORY_JSON/);
+    }
+  );
+  await withProtectedSmokeEnv(
+    protectedSmokeEnv({
+      E2E_INVENTORY_JSON: JSON.stringify({
+        ...DEV_INVENTORY,
+        sentryDsn: 'https://synthetic@o123.ingest.us.sentry.io/999',
+      }),
+    }),
+    async () => {
+      await assert.rejects(async () => readSmokeConfig(), /E2E_INVENTORY_JSON/);
+    }
+  );
+  await withProtectedSmokeEnv(
+    protectedSmokeEnv({
+      E2E_INVENTORY_JSON: JSON.stringify({
+        ...DEV_INVENTORY,
+        sentryDsn: 'https://synthetic@foreign.example/12345678901234567',
+      }),
+    }),
+    async () => {
+      await assert.rejects(async () => readSmokeConfig(), /E2E_INVENTORY_JSON/);
+    }
+  );
+  await withProtectedSmokeEnv(
+    protectedSmokeEnv({
+      E2E_INVENTORY_JSON: JSON.stringify({
+        ...DEV_INVENTORY,
+        sentryDsn: 'https://synthetic@foreign.example/12345678901234567',
+      }),
+    }),
+    async () => {
+      let message = '';
+      try {
+        readSmokeConfig();
+      } catch (error) {
+        message = String(error);
+      }
+      assert.match(message, /E2E_INVENTORY_JSON/);
+      assert.equal(
+        message.includes(DEV_DSN),
+        false,
+        'inventory errors must not echo the Sentry DSN'
+      );
+      assert.equal(
+        message.includes('synthetic-client-secret'),
+        false,
+        'inventory errors must not echo Access secrets'
+      );
+    }
+  );
+});
+
+test('Access browser routing validates every hop, uses maxRedirects 0 and never calls route.continue with credentials', async () => {
+  const accessModule = await import('../../e2e/smoke/access.ts');
+  assert.equal(
+    typeof accessModule.createAccessRouteHandler,
+    'function',
+    'safe Access browser route handler must be exported'
+  );
+  const config = {
+    allowedOrigins: [
+      DEV_INVENTORY.origins.landing,
+      DEV_INVENTORY.origins.api,
+      DEV_INVENTORY.origins.admin,
+    ],
+    accessClientId: 'synthetic-client-id',
+    accessClientSecret: 'synthetic-client-secret',
+  };
+  const landing = DEV_INVENTORY.origins.landing;
+  const api = DEV_INVENTORY.origins.api;
+
+  // Final 200 on an approved origin.
+  {
+    const { route, calls } = createSyntheticRoute();
+    const finalResponse = syntheticResponse(200, {
+      'content-type': 'text/html',
+      'content-encoding': 'gzip',
+      'content-length': '42',
+    });
+    const { context, calls: fetches } = createSyntheticRequestContext(() => finalResponse);
+    await accessModule.createAccessRouteHandler(config, context)(
+      route,
+      createSyntheticRequest(`${landing}/`, {
+        headers: { 'accept-encoding': 'gzip, br' },
+      })
+    );
+    assert.equal(fetches.length, 1);
+    assert.equal(fetches[0].url, `${landing}/`);
+    assert.equal(fetches[0].options.method, 'GET');
+    assert.equal(fetches[0].options.maxRedirects, 0);
+    assert.equal(
+      syntheticHeaderValue(fetches[0].options.headers, 'cf-access-client-id'),
+      'synthetic-client-id'
+    );
+    assert.equal(
+      syntheticHeaderValue(fetches[0].options.headers, 'cf-access-client-secret'),
+      'synthetic-client-secret'
+    );
+    assert.equal(
+      syntheticHeaderValue(fetches[0].options.headers, 'accept-encoding'),
+      undefined,
+      'upstream fetch must request identity encoding for safe fulfilment'
+    );
+    assert.equal(calls.fulfill.length, 1);
+    assert.equal(calls.fulfill[0].response, finalResponse);
+    assert.equal(syntheticHeaderValue(calls.fulfill[0].headers, 'content-type'), 'text/html');
+    assert.equal(syntheticHeaderValue(calls.fulfill[0].headers, 'content-encoding'), undefined);
+    assert.equal(syntheticHeaderValue(calls.fulfill[0].headers, 'content-length'), undefined);
+    assert.equal(calls.continue.length, 0);
+    assert.equal(calls.abort.length, 0);
+  }
+
+  // Approved host to approved host redirect followed with credentials on each hop.
+  {
+    const { route, calls } = createSyntheticRoute();
+    const redirectResponse = syntheticResponse(302, { location: `${api}/next` });
+    const finalResponse = syntheticResponse(200, { 'content-type': 'application/json' });
+    const { context, calls: fetches } = createSyntheticRequestContext((url) =>
+      url === `${landing}/start` ? redirectResponse : finalResponse
+    );
+    await accessModule.createAccessRouteHandler(config, context)(
+      route,
+      createSyntheticRequest(`${landing}/start`, {
+        headers: { authorization: 'Bearer synthetic-app-token' },
+      })
+    );
+    assert.deepEqual(
+      fetches.map((call) => call.url),
+      [`${landing}/start`, `${api}/next`]
+    );
+    for (const call of fetches) {
+      assert.equal(call.options.maxRedirects, 0);
+      assert.equal(
+        syntheticHeaderValue(call.options.headers, 'cf-access-client-id'),
+        'synthetic-client-id'
+      );
+      assert.equal(
+        syntheticHeaderValue(call.options.headers, 'cf-access-client-secret'),
+        'synthetic-client-secret'
+      );
+    }
+    assert.equal(
+      syntheticHeaderValue(fetches[0].options.headers, 'authorization'),
+      'Bearer synthetic-app-token'
+    );
+    assert.equal(
+      syntheticHeaderValue(fetches[1].options.headers, 'authorization'),
+      undefined,
+      'cross-origin redirect hops must drop Authorization'
+    );
+    assert.equal(calls.fulfill.length, 1);
+    assert.equal(calls.fulfill[0].response, finalResponse);
+    assert.equal(calls.continue.length, 0);
+    assert.equal(calls.abort.length, 0);
+  }
+
+  // POST redirect (302) switches the followed hop to GET without forwarding a body.
+  {
+    const { route, calls } = createSyntheticRoute();
+    const body = Buffer.from('{"probe":true}');
+    const redirectResponse = syntheticResponse(302, { location: `${landing}/next` });
+    const finalResponse = syntheticResponse(200);
+    const { context, calls: fetches } = createSyntheticRequestContext((url) =>
+      url === `${landing}/submit` ? redirectResponse : finalResponse
+    );
+    await accessModule.createAccessRouteHandler(config, context)(
+      route,
+      createSyntheticRequest(`${landing}/submit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+      })
+    );
+    assert.equal(fetches.length, 2);
+    assert.equal(fetches[0].options.method, 'POST');
+    assert.equal(Buffer.from(fetches[0].options.data).toString('utf8'), '{"probe":true}');
+    assert.equal(
+      syntheticHeaderValue(fetches[0].options.headers, 'content-type'),
+      'application/json'
+    );
+    assert.equal(fetches[1].options.method, 'GET');
+    assert.equal(fetches[1].options.data, undefined);
+    assert.equal(syntheticHeaderValue(fetches[1].options.headers, 'content-type'), undefined);
+    for (const call of fetches) {
+      assert.equal(call.options.maxRedirects, 0);
+      assert.equal(
+        syntheticHeaderValue(call.options.headers, 'cf-access-client-id'),
+        'synthetic-client-id'
+      );
+    }
+    assert.equal(calls.fulfill.length, 1);
+    assert.equal(calls.abort.length, 0);
+    assert.equal(calls.continue.length, 0);
+  }
+});
+
+test('Access browser routing blocks foreign origins and untrusted redirects without leaking credentials', async () => {
+  const accessModule = await import('../../e2e/smoke/access.ts');
+  assert.equal(
+    typeof accessModule.createAccessRouteHandler,
+    'function',
+    'safe Access browser route handler must be exported'
+  );
+  const landing = DEV_INVENTORY.origins.landing;
+  const api = DEV_INVENTORY.origins.api;
+  const foreign = 'https://foreign.invalid';
+  const config = {
+    allowedOrigins: [landing, api, DEV_INVENTORY.origins.admin],
+    accessClientId: 'synthetic-client-id',
+    accessClientSecret: 'synthetic-client-secret',
+  };
+  const tokenJsonFragment = 'synthetic-client';
+
+  // Foreign request is passed through untouched and uncredentialed.
+  {
+    const { route, calls } = createSyntheticRoute();
+    const { context, calls: fetches } = createSyntheticRequestContext(() => syntheticResponse(200));
+    await accessModule.createAccessRouteHandler(config, context)(
+      route,
+      createSyntheticRequest(`${foreign}/probe`)
+    );
+    assert.equal(fetches.length, 0);
+    assert.equal(calls.continue.length, 1);
+    assert.equal(JSON.stringify(calls.continue[0] ?? {}).includes(tokenJsonFragment), false);
+    assert.equal(calls.fulfill.length, 0);
+    assert.equal(calls.abort.length, 0);
+  }
+
+  // R2 PUT is passed through untouched even if its origin were allowed.
+  {
+    const r2Origin = `https://${'0'.repeat(32)}.r2.cloudflarestorage.com`;
+    const r2Config = { ...config, allowedOrigins: [r2Origin] };
+    const { route, calls } = createSyntheticRoute();
+    const { context, calls: fetches } = createSyntheticRequestContext(() => syntheticResponse(200));
+    await accessModule.createAccessRouteHandler(r2Config, context)(
+      route,
+      createSyntheticRequest(`${r2Origin}/bucket/tmp/probe.jpg`, { method: 'PUT' })
+    );
+    assert.equal(fetches.length, 0);
+    assert.equal(calls.continue.length, 1);
+    assert.equal(JSON.stringify(calls.continue[0] ?? {}).includes(tokenJsonFragment), false);
+  }
+
+  // Approved host redirect to a foreign origin: only the approved hop is fetched, then aborted.
+  {
+    const { route, calls } = createSyntheticRoute();
+    const { context, calls: fetches } = createSyntheticRequestContext(() =>
+      syntheticResponse(302, { location: `${foreign}/target` })
+    );
+    await accessModule.createAccessRouteHandler(config, context)(
+      route,
+      createSyntheticRequest(`${landing}/start`)
+    );
+    assert.equal(fetches.length, 1);
+    assert.equal(fetches[0].url, `${landing}/start`);
+    assert.equal(fetches[0].options.maxRedirects, 0);
+    assert.equal(
+      syntheticHeaderValue(fetches[0].options.headers, 'cf-access-client-id'),
+      'synthetic-client-id'
+    );
+    assert.equal(calls.abort.length, 1);
+    assert.equal(calls.fulfill.length, 0);
+    assert.equal(calls.continue.length, 0);
+    assert.equal(
+      fetches.some((call) => call.url.startsWith(foreign)),
+      false,
+      'foreign redirect target must never be fetched'
+    );
+    assert.equal(JSON.stringify(calls).includes(tokenJsonFragment), false);
+  }
+
+  // Approved -> approved -> foreign: validate every hop, stop before the foreign target.
+  {
+    const { route, calls } = createSyntheticRoute();
+    const { context, calls: fetches } = createSyntheticRequestContext((url) =>
+      url === `${landing}/start`
+        ? syntheticResponse(302, { location: `${api}/next` })
+        : syntheticResponse(302, { location: `${foreign}/target` })
+    );
+    await accessModule.createAccessRouteHandler(config, context)(
+      route,
+      createSyntheticRequest(`${landing}/start`)
+    );
+    assert.deepEqual(
+      fetches.map((call) => call.url),
+      [`${landing}/start`, `${api}/next`]
+    );
+    for (const call of fetches) {
+      assert.equal(call.options.maxRedirects, 0);
+      assert.equal(
+        syntheticHeaderValue(call.options.headers, 'cf-access-client-id'),
+        'synthetic-client-id'
+      );
+      assert.equal(
+        syntheticHeaderValue(call.options.headers, 'cf-access-client-secret'),
+        'synthetic-client-secret'
+      );
+    }
+    assert.equal(calls.abort.length, 1);
+    assert.equal(calls.fulfill.length, 0);
+    assert.equal(calls.continue.length, 0);
+    assert.equal(
+      fetches.some((call) => call.url.startsWith(foreign)),
+      false
+    );
+    assert.equal(JSON.stringify(calls).includes(tokenJsonFragment), false);
+  }
+
+  // Untrusted redirect locations are never followed.
+  const untrustedLocations = [
+    `${landing.replace('https:', 'http:')}/insecure`,
+    `https://user:pass@${new URL(landing).host}/credentials`,
+    `//foreign.invalid/protocol-relative`,
+    'https://[invalid-host',
+    undefined,
+  ];
+  for (const location of untrustedLocations) {
+    const { route, calls } = createSyntheticRoute();
+    const { context, calls: fetches } = createSyntheticRequestContext(() =>
+      syntheticResponse(302, location === undefined ? {} : { location })
+    );
+    await accessModule.createAccessRouteHandler(config, context)(
+      route,
+      createSyntheticRequest(`${landing}/start`)
+    );
+    assert.equal(fetches.length, 1, `untrusted location must not be fetched: ${location}`);
+    assert.equal(calls.abort.length, 1);
+    assert.equal(calls.fulfill.length, 0);
+    assert.equal(calls.continue.length, 0);
+    assert.equal(JSON.stringify(calls).includes(tokenJsonFragment), false);
+  }
+
+  // Redirect loops and oversized chains fail closed.
+  {
+    const { route, calls } = createSyntheticRoute();
+    const { context, calls: fetches } = createSyntheticRequestContext(() =>
+      syntheticResponse(302, { location: `${landing}/loop` })
+    );
+    await accessModule.createAccessRouteHandler(config, context)(
+      route,
+      createSyntheticRequest(`${landing}/loop`)
+    );
+    assert.equal(fetches.length >= 1 && fetches.length <= 2, true);
+    assert.equal(calls.abort.length, 1);
+    assert.equal(calls.fulfill.length, 0);
+  }
+  {
+    const { route, calls } = createSyntheticRoute();
+    const { context, calls: fetches } = createSyntheticRequestContext((url) => {
+      const hop = Number(new URL(url).pathname.split('/').at(-1));
+      return syntheticResponse(302, { location: `${landing}/hop/${hop + 1}` });
+    });
+    await accessModule.createAccessRouteHandler(config, context)(
+      route,
+      createSyntheticRequest(`${landing}/hop/0`)
+    );
+    assert.equal(fetches.length >= 2 && fetches.length <= 11, true);
+    assert.equal(
+      fetches.every((call) => call.url.startsWith(landing)),
+      true
+    );
+    assert.equal(calls.abort.length, 1);
+    assert.equal(calls.fulfill.length, 0);
+  }
+});
+
+test('attachAccessServiceToken installs the safe handler only with credentials and credential-free contexts block service workers', async () => {
+  const accessModule = await import('../../e2e/smoke/access.ts');
+  let registered = null;
+  const fakeContext = {
+    route: async (pattern, handler) => {
+      registered = { pattern, handler };
+    },
+    request: { fetch: async () => syntheticResponse(200) },
+  };
+  await accessModule.attachAccessServiceToken(fakeContext, {
+    allowedOrigins: [DEV_INVENTORY.origins.landing],
+    accessClientId: 'synthetic-client-id',
+    accessClientSecret: 'synthetic-client-secret',
+  });
+  assert.ok(registered, 'route handler must be registered when credentials are configured');
+  assert.equal(registered.pattern, '**/*');
+  assert.equal(typeof registered.handler, 'function');
+
+  let registeredWithoutCredentials = false;
+  await accessModule.attachAccessServiceToken(
+    {
+      route: async () => {
+        registeredWithoutCredentials = true;
+      },
+      request: {},
+    },
+    { allowedOrigins: [DEV_INVENTORY.origins.landing] }
+  );
+  assert.equal(registeredWithoutCredentials, false);
+
+  let contextOptions = null;
+  const fakeBrowser = {
+    newContext: async (options) => {
+      contextOptions = options;
+      return { close: async () => {} };
+    },
+  };
+  await accessModule.createCredentialFreeContext(fakeBrowser);
+  assert.equal(contextOptions?.serviceWorkers, 'block');
+});
+
+test('approved navigation guard validates every hop and rejects foreign or looping redirects before navigation', async () => {
+  const accessModule = await import('../../e2e/smoke/access.ts');
+  assert.equal(
+    typeof accessModule.guardApprovedNavigation,
+    'function',
+    'shared navigation guard must be exported'
+  );
+  const landing = DEV_INVENTORY.origins.landing;
+  const api = DEV_INVENTORY.origins.api;
+  const foreign = 'https://foreign.invalid';
+  const config = {
+    allowedOrigins: [landing, api, DEV_INVENTORY.origins.admin],
+    accessClientId: 'synthetic-client-id',
+    accessClientSecret: 'synthetic-client-secret',
+  };
+  const makeGuardRequest = (responses) => {
+    const calls = [];
+    return {
+      calls,
+      request: {
+        fetch: async (url, options = {}) => {
+          calls.push({ url, options });
+          const next = responses[calls.length - 1];
+          assert.ok(next, `unexpected request ${calls.length}`);
+          return syntheticResponse(next.status, next.headers ?? {});
+        },
+      },
+    };
+  };
+
+  // Approved -> approved -> foreign rejects and never requests the foreign target.
+  {
+    const { request, calls } = makeGuardRequest([
+      { status: 302, headers: { location: `${api}/next` } },
+      { status: 302, headers: { location: `${foreign}/target` } },
+    ]);
+    await assert.rejects(
+      () =>
+        accessModule.guardApprovedNavigation(
+          request,
+          config,
+          `${landing}/start`,
+          'synthetic guard'
+        ),
+      /untrusted redirect/
+    );
+    assert.deepEqual(
+      calls.map((call) => call.url),
+      [`${landing}/start`, `${api}/next`]
+    );
+    for (const call of calls) {
+      assert.equal(call.options.maxRedirects, 0);
+      assert.equal(
+        syntheticHeaderValue(call.options.headers, 'cf-access-client-id'),
+        'synthetic-client-id'
+      );
+      assert.equal(
+        syntheticHeaderValue(call.options.headers, 'cf-access-client-secret'),
+        'synthetic-client-secret'
+      );
+    }
+  }
+
+  // Approved -> approved -> 200 returns the final approved URL after validating every hop.
+  {
+    const { request, calls } = makeGuardRequest([
+      { status: 302, headers: { location: `${api}/next` } },
+      { status: 302, headers: { location: `${landing}/final?x=1` } },
+      { status: 200 },
+    ]);
+    const finalUrl = await accessModule.guardApprovedNavigation(
+      request,
+      config,
+      `${landing}/start`,
+      'synthetic guard'
+    );
+    assert.equal(finalUrl, `${landing}/final?x=1`);
+    assert.deepEqual(
+      calls.map((call) => call.url),
+      [`${landing}/start`, `${api}/next`, `${landing}/final?x=1`]
+    );
+    for (const call of calls) {
+      assert.equal(call.options.maxRedirects, 0);
+      assert.equal(
+        syntheticHeaderValue(call.options.headers, 'cf-access-client-id'),
+        'synthetic-client-id'
+      );
+    }
+  }
+
+  // Self-loop rejects after one probe.
+  {
+    const { request, calls } = makeGuardRequest([
+      { status: 302, headers: { location: `${landing}/loop` } },
+    ]);
+    await assert.rejects(
+      () =>
+        accessModule.guardApprovedNavigation(request, config, `${landing}/loop`, 'synthetic guard'),
+      /redirect loop/
+    );
+    assert.equal(calls.length, 1);
+  }
+
+  // Oversized chain fails closed within the hop limit and never leaves approved origins.
+  {
+    const calls = [];
+    const request = {
+      fetch: async (url, options = {}) => {
+        calls.push({ url, options });
+        const hop = Number(new URL(url).pathname.split('/').at(-1));
+        return syntheticResponse(302, { location: `${landing}/hop/${hop + 1}` });
+      },
+    };
+    await assert.rejects(
+      () =>
+        accessModule.guardApprovedNavigation(
+          request,
+          config,
+          `${landing}/hop/0`,
+          'synthetic guard'
+        ),
+      /redirect hop limit|untrusted redirect/
+    );
+    assert.equal(calls.length >= 2 && calls.length <= 11, true);
+    assert.equal(
+      calls.every((call) => call.url.startsWith(landing)),
+      true
+    );
+    for (const call of calls) {
+      assert.equal(call.options.maxRedirects, 0);
+    }
+  }
+
+  // First-hop untrusted redirect rejects without following.
+  {
+    const { request, calls } = makeGuardRequest([
+      { status: 302, headers: { location: `${foreign}/login` } },
+    ]);
+    await assert.rejects(
+      () =>
+        accessModule.guardApprovedNavigation(
+          request,
+          config,
+          `${landing}/start`,
+          'synthetic guard'
+        ),
+      /untrusted redirect/
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, `${landing}/start`);
+  }
+});
+
+test('production smoke verifies the Admin origin before credentials and validates media asset origin', async () => {
+  const envModule = await import('../../e2e/smoke/env.ts');
+  assert.equal(
+    typeof envModule.isExactHttpsUrlOnOrigin,
+    'function',
+    'origin verification helper must be exported'
+  );
+  assert.equal(
+    typeof envModule.isExactHttpsMediaAssetUrl,
+    'function',
+    'media asset origin helper must be exported'
+  );
+  const admin = DEV_INVENTORY.origins.admin;
+  const landing = DEV_INVENTORY.origins.landing;
+  assert.equal(envModule.isExactHttpsUrlOnOrigin(`${admin}/login`, admin, '/login'), true);
+  assert.equal(envModule.isExactHttpsUrlOnOrigin(`${admin}/login`, admin, '/other'), false);
+  assert.equal(envModule.isExactHttpsUrlOnOrigin(`${landing}/login`, admin, '/login'), false);
+  assert.equal(
+    envModule.isExactHttpsUrlOnOrigin(
+      `https://user:pass@${new URL(admin).host}/login`,
+      admin,
+      '/login'
+    ),
+    false
+  );
+  assert.equal(
+    envModule.isExactHttpsUrlOnOrigin(`http://${new URL(admin).host}/login`, admin),
+    false
+  );
+  assert.equal(
+    envModule.isExactHttpsMediaAssetUrl(`${landing}/media/gallery-photo/id`, landing),
+    true
+  );
+  assert.equal(
+    envModule.isExactHttpsMediaAssetUrl(`${landing}/media/gallery-photo/id?width=1600`, landing),
+    true
+  );
+  assert.equal(envModule.isExactHttpsMediaAssetUrl(`${landing}/api/v1/gallery`, landing), false);
+  assert.equal(
+    envModule.isExactHttpsMediaAssetUrl(`${DEV_INVENTORY.origins.api}/media/x`, landing),
+    false
+  );
+  assert.equal(envModule.isExactHttpsMediaAssetUrl(`${landing}/media/x`, admin), false);
+  assert.equal(
+    envModule.isExactHttpsMediaAssetUrl(
+      `https://user:pass@${new URL(landing).host}/media/x`,
+      landing
+    ),
+    false
+  );
+
+  const source = readFileSync(join(ROOT, 'e2e/smoke/production.spec.ts'), 'utf8');
+  const signInStart = source.indexOf("test('a smoke-staff sign-in");
+  assert.notEqual(signInStart, -1, 'sign-in smoke test must exist');
+  const signInBlock = source.slice(signInStart);
+  const gotoIndex = signInBlock.indexOf('await page.goto');
+  const emailFillIndex = signInBlock.indexOf('#login-email');
+  assert.equal(gotoIndex !== -1 && emailFillIndex !== -1 && gotoIndex < emailFillIndex, true);
+  const betweenGotoAndCredentials = signInBlock.slice(gotoIndex, emailFillIndex);
+  assert.match(
+    betweenGotoAndCredentials,
+    /isExactHttpsUrlOnOrigin\(\s*page\.url\(\),\s*config\.adminUrl,\s*'\/login'\s*\)/,
+    'the Admin origin and login path must be verified before credentials are entered'
+  );
+  assert.match(
+    signInBlock,
+    /isExactHttpsUrlOnOrigin\(\s*response\.url\(\),\s*config\.adminUrl,\s*'\/api\/auth\/sign-in\/email'\s*\)/,
+    'sign-in response predicate must pin the exact Admin origin and path'
+  );
+  assert.match(signInBlock, /response\.request\(\)\.method\(\)\s*===\s*'POST'/);
+
+  const assetStart = source.indexOf("test('a media asset loads");
+  assert.notEqual(assetStart, -1, 'media asset smoke test must exist');
+  const assetEnd = source.indexOf("test('the booking route", assetStart);
+  const assetBlock = source.slice(assetStart, assetEnd === -1 ? undefined : assetEnd);
+  const assetValidationIndex = assetBlock.indexOf('isExactHttpsMediaAssetUrl');
+  const assetRequestIndex = assetBlock.indexOf('requestWithAccess(request, config, assetUrl)');
+  assert.equal(
+    assetValidationIndex !== -1 &&
+      assetRequestIndex !== -1 &&
+      assetValidationIndex < assetRequestIndex,
+    true,
+    'the live gallery asset URL must be validated before requesting or attaching credentials'
+  );
+  assert.match(assetBlock, /isExactHttpsMediaAssetUrl\(\s*assetUrl,\s*config\.landingUrl\s*\)/);
+});
+
+test('protected e2e diagnostics are status-only, page content is removed and visual evidence is explicitly gated', async () => {
+  const envModule = await import('../../e2e/smoke/env.ts');
+  assert.equal(
+    typeof envModule.isVisualEvidenceOptInEnabled,
+    'function',
+    'visual evidence opt-in gate must be exported'
+  );
+  assert.equal(envModule.isVisualEvidenceOptInEnabled({}), false);
+  assert.equal(envModule.isVisualEvidenceOptInEnabled({ E2E_VISUAL_EVIDENCE: '0' }), false);
+  assert.equal(envModule.isVisualEvidenceOptInEnabled({ E2E_VISUAL_EVIDENCE: 'true' }), false);
+  assert.equal(envModule.isVisualEvidenceOptInEnabled({ E2E_VISUAL_EVIDENCE: '1 ' }), false);
+  assert.equal(envModule.isVisualEvidenceOptInEnabled({ E2E_VISUAL_EVIDENCE: '1' }), true);
+
+  const visualSource = readFileSync(join(ROOT, 'e2e/visual/redesign.spec.ts'), 'utf8');
+  assert.equal(
+    /bodyHead|body-head|bodyText|innerText|document\.title|cf1102/i.test(visualSource),
+    false,
+    'visual diagnostics must not include page-content or title dumps'
+  );
+  assert.equal(
+    /decode gate: \$\{img\.currentSrc\}/.test(visualSource),
+    false,
+    'visual decode diagnostics must not echo media URLs'
+  );
+  assert.match(
+    visualSource,
+    /isVisualEvidenceOptInEnabled\(\)/,
+    'visual evidence must require explicit opt-in'
+  );
+  const readIndex = visualSource.indexOf('readSmokeConfig()');
+  const skipIndex = visualSource.indexOf('test.skip(');
+  assert.equal(
+    readIndex !== -1 && skipIndex !== -1 && readIndex < skipIndex,
+    true,
+    'inventory/target config must be validated before any visual skip gate'
+  );
+
+  const productionSource = readFileSync(join(ROOT, 'e2e/smoke/production.spec.ts'), 'utf8');
+  const privateSource = readFileSync(join(ROOT, 'e2e/smoke/private-environments.spec.ts'), 'utf8');
+  assert.equal(
+    /toHaveScreenshot|screenshot\(/.test(productionSource + privateSource),
+    false,
+    'ordinary protected smoke must not capture screenshot evidence'
+  );
+  const privateDescribeStart = privateSource.indexOf(
+    "test.describe('private environment proof (opt-in)'"
+  );
+  assert.notEqual(privateDescribeStart, -1, 'private scenario describe block must exist');
+  const privateDescribeBlock = privateSource.slice(privateDescribeStart);
+  const privateReadIndex = privateDescribeBlock.indexOf('readSmokeConfig()');
+  const privateSkipIndex = privateDescribeBlock.indexOf('test.skip(');
+  assert.equal(
+    privateReadIndex !== -1 && privateSkipIndex !== -1 && privateReadIndex < privateSkipIndex,
+    true,
+    'private inventory/target config must be validated before the opt-in skip gate'
+  );
+
+  const reporterSource = readFileSync(join(ROOT, 'e2e/smoke/status-reporter.ts'), 'utf8');
+  assert.equal(
+    /console\.|process\.stdout|process\.stderr/.test(reporterSource),
+    false,
+    'status reporter must not emit raw diagnostics'
+  );
+  const configSource = readFileSync(join(ROOT, 'playwright.config.ts'), 'utf8');
+  assert.equal(
+    /\['list'\]|"list"|'list'/.test(configSource),
+    false,
+    'raw list reporter must not be configured for protected runs'
+  );
 });
 
 test('smoke status reporter keeps only sanitized pass/fail statuses', async () => {
@@ -2402,15 +3268,16 @@ function canonicalStagingProtection() {
   };
 }
 
-test('ci.yml and v1-staging.yml expression contexts are valid and v1-staging provides the CI database prerequisite', () => {
-  for (const name of ['ci.yml', 'v1-staging.yml']) {
+test('ci.yml, v1-staging.yml and e2e.yml expression contexts are valid and v1-staging provides the CI database prerequisite', () => {
+  for (const name of ['ci.yml', 'v1-staging.yml', 'e2e.yml']) {
     const { doc } = readWorkflow(name);
     const expressions = [];
     workflowExpressions(doc, [], expressions);
     assert.equal(expressions.length > 0, true, `${name} has expressions`);
     for (const { path, expression } of expressions) {
       const allowed = allowedContextsForWorkflowPath(path);
-      for (const match of expression.matchAll(
+      const withoutStringLiterals = expression.replace(/'[^']*'/g, "''").replace(/"[^"]*"/g, '""');
+      for (const match of withoutStringLiterals.matchAll(
         /(?<![A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_-]*)\s*\./g
       )) {
         assert.equal(

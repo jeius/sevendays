@@ -5,8 +5,11 @@ name: E2E (Playwright)
 # main-only by classification (scripts/seed-v1/paths.txt). Scheduled runs walk
 # commissioned Development only; manual dispatch chooses Development or V1
 # Staging. Each environment supplies its own explicit HTTPS targets, Access
-# service token and smoke staff credentials. Traces, screenshots, videos and
-# raw failure uploads are disabled; only a sanitized status report is kept.
+# service token and smoke staff credentials. Protected diagnostics are
+# status-only: no raw error/list reporter runs, traces/screenshots/videos and
+# raw failure uploads are disabled, and only the sanitized status report is
+# kept. Explicit visual evidence and private scenarios stay separate opt-in
+# invocations and are not enabled here.
 on:
   schedule:
     # Nightly 19:07 UTC = 03:07 Asia/Manila (odd minute: off GitHub's
@@ -81,9 +84,10 @@ jobs:
 
       # An unset or non-HTTPS E2E_* target fails here with the config's or
       # smoke env contract's curated message: the visible, named fix is the
-      # environment variable.
-      - name: Run the e2e suite
-        run: pnpm test:e2e
+      # environment variable. Ordinary protected smoke only: visual evidence
+      # and private scenarios require separate explicit opt-in invocations.
+      - name: Run the e2e smoke suite
+        run: pnpm test:e2e e2e/smoke/production.spec.ts
 
       - name: Upload sanitized smoke status report
         if: always()

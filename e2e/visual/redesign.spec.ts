@@ -1,7 +1,7 @@
 import { expect, type Page, test } from '@playwright/test';
 
 import { attachAccessServiceToken, fetchWithAccess } from '../smoke/access';
-import { readSmokeConfig, requiredEnvironment } from '../smoke/env';
+import { isVisualEvidenceOptInEnabled, readSmokeConfig } from '../smoke/env';
 
 // ADR-0022's flagship consumer (#225): the redesigned public surfaces
 // (the #223/#224 redesign), teaser edition, light + dark, 8 surfaces x
@@ -158,8 +158,8 @@ const MASK_SELECTORS: Record<Surface, readonly string[]> = {
 // (an about captured at 734px against its 2238px baseline, a not-found
 // at the bare 720px shell) sailed through to a capture. Each predicate
 // returns null when its surface's data is present or names the missing
-// seam when it is not; a missing seam fails loudly with the page-state
-// dump below, never a skip, never a retry (the beforeAll empty-catalog
+// seam when it is not; a missing seam fails loudly with the non-content
+// layout state below, never a skip, never a retry (the beforeAll empty-catalog
 // law's sibling: a data-less capture is a red run, and under
 // --update-snapshots a silently-written empty baseline is a false green
 // forever). The functions are deliberately self-contained: Playwright
@@ -237,13 +237,10 @@ const SENTINELS: Record<(typeof SURFACES)[number][0], (environment: string) => s
   },
 };
 
-// The sentinel failure message: the surface, the missing seam, and a
-// compact page-state dump, enough to identify the render path on the
-// next occurrence (the ruled empty-state copy vs the "Something went
-// wrong." error boundary vs a partial HTML stream vs the Cloudflare
-// throttle page, whose evidence-pinned body marker 'error code: 1102'
-// (#255's incident) gets its own attribution line so nightly logs name
-// platform throttling instead of masking it as a data race).
+// The sentinel failure message: only the surface, the missing seam and
+// non-content layout state (never page text, title, URLs or media paths),
+// enough to distinguish a shell-height render from a loaded page on the
+// next occurrence without putting protected page content in diagnostics.
 async function sentinelFailureMessage(
   name: string,
   missingSeam: string,
@@ -251,45 +248,40 @@ async function sentinelFailureMessage(
 ): Promise<string> {
   const state = await page.evaluate(() => {
     const images = Array.from(document.images);
-    const bodyText = document.body?.innerText ?? '';
     return {
-      title: document.title,
       readyState: document.readyState,
       scrollHeight: (document.scrollingElement ?? document.documentElement).scrollHeight,
       completeImages: images.filter((img) => img.complete && img.naturalWidth > 0).length,
       totalImages: images.length,
-      bodyHead: bodyText.replace(/\s+/g, ' ').trim().slice(0, 200),
-      cf1102: /error code: 1102/i.test(bodyText),
     };
   });
   return (
     `#259 data-present sentinel: ${name}: ${missingSeam}. ` +
-    `Page state: title=${JSON.stringify(state.title)} readyState=${state.readyState} ` +
+    `Page state: readyState=${state.readyState} ` +
     `scrollHeight=${state.scrollHeight}px ` +
-    `images=${state.completeImages}/${state.totalImages} complete ` +
-    `body-head=${JSON.stringify(state.bodyHead)}` +
-    (state.cf1102
-      ? ': Cloudflare Error 1102 marker present: worker resource-limit throttling, not a data race'
-      : '')
+    `images=${state.completeImages}/${state.totalImages} complete`
   );
 }
 
 test.describe('the redesigned landing, visual baselines', () => {
   let detailPath: string;
-  const visualEnvironment = requiredEnvironment();
-  test.skip(
-    visualEnvironment !== 'development',
-    'booking-specific visual baselines are Development-only until re-enabled for V1 Staging'
-  );
+  const visualConfig = readSmokeConfig();
+  const visualEnvironment = visualConfig.environment;
+  const skipReason =
+    visualEnvironment !== 'development'
+      ? 'booking-specific visual baselines are Development-only until re-enabled for V1 Staging'
+      : !isVisualEvidenceOptInEnabled()
+        ? 'visual evidence requires explicit E2E_VISUAL_EVIDENCE=1 opt-in; skipped is never a pass'
+        : null;
+  test.skip(skipReason !== null, skipReason ?? '');
 
   test.beforeEach(async ({ context }) => {
-    await attachAccessServiceToken(context, readSmokeConfig());
+    await attachAccessServiceToken(context, visualConfig);
   });
 
   test.beforeAll(async () => {
-    const config = readSmokeConfig();
-    const packagesUrl = `${config.apiUrl}/api/v1/service-packages`;
-    const response = await fetchWithAccess(packagesUrl, config);
+    const packagesUrl = `${visualConfig.apiUrl}/api/v1/service-packages`;
+    const response = await fetchWithAccess(packagesUrl, visualConfig);
     if (!response.ok) {
       throw new Error(
         `E2E_API_URL's /api/v1/service-packages answered ${response.status}: the detail surface derives its slug from the live packages payload`
@@ -344,7 +336,7 @@ test.describe('the redesigned landing, visual baselines', () => {
         // starts the loads BEFORE the page height is measured; a
         // genuinely broken image still fails the images gate below.
         await page.evaluate(() => {
-          document.querySelectorAll('img[loading="lazy"]').forEach((img) => {
+          document.querySelectorAll<HTMLImageElement>('img[loading="lazy"]').forEach((img) => {
             img.loading = 'eager';
           });
         });
@@ -363,10 +355,10 @@ test.describe('the redesigned landing, visual baselines', () => {
         // and the decode gate: the images gate passes vacuously when the
         // data never arrived (no images to wait for), so each surface
         // asserts its data-bearing DOM here and fails loudly with the
-        // page-state dump instead of capturing, before any measurement
-        // (the dump's scrollHeight then reads the standard-viewport
-        // height, which is exactly the Class B signature: a shell-height
-        // page where the baseline expects content height).
+        // non-content layout state instead of capturing, before any
+        // measurement (the state's scrollHeight then reads the
+        // standard-viewport height, which is exactly the Class B signature:
+        // a shell-height page where the baseline expects content height).
         const missingSeam = await page.evaluate(SENTINELS[name], visualEnvironment);
         if (missingSeam !== null) {
           throw new Error(await sentinelFailureMessage(name, missingSeam, page));
@@ -380,8 +372,8 @@ test.describe('the redesigned landing, visual baselines', () => {
         await page.evaluate(() =>
           Promise.all(
             Array.from(document.images, (img) =>
-              img.decode().catch((reason: unknown) => {
-                throw new Error(`#255 decode gate: ${img.currentSrc}: ${String(reason)}`);
+              img.decode().catch(() => {
+                throw new Error('#255 decode gate: an image failed to decode before capture.');
               })
             )
           )
