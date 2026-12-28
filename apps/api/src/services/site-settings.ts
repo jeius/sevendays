@@ -8,7 +8,7 @@ import { logMediaFailure } from '../observability/events.js';
 import type { RequestLogger } from '../observability/logger.js';
 import type { AdminCreateResult, AdminDetail, AdminWriteFailure } from './admin-shared.js';
 import { type AuditActor, writeAuditRow } from './audit.js';
-import { commitUpload, resolveMediaUrl } from './media.js';
+import { commitUpload, type MediaSurface, resolveMediaReference } from './media.js';
 
 // The site-settings seam (M7 #215, spec § Settings made real): the
 // SINGLETON precedent, one row ever, born-empty (no row until the first
@@ -17,14 +17,28 @@ import { commitUpload, resolveMediaUrl } from './media.js';
 // consumers (the chrome never renders broken). The raw logo key never
 // leaves: reads resolve logoImageUrl, saves ride the tri-state.
 
-type SettingsEnv = Pick<Env, 'MEDIA_BUCKET' | 'MEDIA_PUBLIC_BASE_URL'>;
+type SettingsEnv = Pick<
+  Env,
+  | 'MEDIA_BUCKET'
+  | 'MEDIA_PUBLIC_BASE_URL'
+  | 'ENVIRONMENT'
+  | 'MEDIA_SITE_ORIGIN'
+  | 'MEDIA_ADMIN_ORIGIN'
+>;
 
 /** The row → read resolution (the #214 toBranchRead precedent): strip the
  * row's id/timestamps + the raw key, resolve the logo URL. The read type
  * is exhaustive by construction, a missed field fails typecheck. */
-function toRead(row: typeof siteSettings.$inferSelect, env: SettingsEnv): SiteSettings {
+function toRead(
+  row: typeof siteSettings.$inferSelect,
+  env: SettingsEnv,
+  surface: MediaSurface
+): SiteSettings {
   const { id: _id, logoImageKey, updatedAt: _updatedAt, ...content } = row;
-  return { ...content, logoImageUrl: resolveMediaUrl(env, logoImageKey) };
+  return {
+    ...content,
+    logoImageUrl: resolveMediaReference(env, surface, { kind: 'site-logo' }, logoImageKey),
+  };
 }
 
 /**
@@ -33,9 +47,13 @@ function toRead(row: typeof siteSettings.$inferSelect, env: SettingsEnv): SiteSe
  * Defaults NEVER ride the read; resolution is the consumers' seam
  * (resolveSiteSettings in packages/types).
  */
-export async function getSiteSettings(db: Database, env: SettingsEnv): Promise<SiteSettings> {
+export async function getSiteSettings(
+  db: Database,
+  env: SettingsEnv,
+  surface: MediaSurface = 'site'
+): Promise<SiteSettings> {
   const [row] = await db.select().from(siteSettings).limit(1);
-  return row ? toRead(row, env) : EMPTY_SITE_SETTINGS;
+  return row ? toRead(row, env, surface) : EMPTY_SITE_SETTINGS;
 }
 
 // The logo commit (the resolveCover/resolveBranchCover controller
@@ -132,5 +150,5 @@ export async function saveSiteSettings(
   if (existing?.logoImageKey && storedLogo !== existing.logoImageKey) {
     await env.MEDIA_BUCKET.delete(existing.logoImageKey);
   }
-  return { ok: true, row: toRead(saved, env) };
+  return { ok: true, row: toRead(saved, env, 'admin') };
 }

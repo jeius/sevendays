@@ -8,6 +8,7 @@ import { appointments } from './appointments.js';
 import { branches } from './branches.js';
 import { gallery } from './gallery.js';
 import { homeReelRoutes } from './home-reel.js';
+import { mediaReadRoutes } from './media-read.js';
 import { servicePackages } from './service-packages.js';
 import { siteSettingsRoutes } from './site-settings.js';
 import { studioServices } from './studio-services.js';
@@ -41,5 +42,6 @@ export const v1 = new Hono<ApiEnv>()
   .route('/testimonials', testimonials)
   .route('/site-settings', siteSettingsRoutes)
   .route('/home-reel', homeReelRoutes)
+  .route('/media', mediaReadRoutes)
   .route('/testimonial-submissions', testimonialSubmissionsRoutes)
   .route('/admin', admin);

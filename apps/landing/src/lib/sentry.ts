@@ -13,7 +13,7 @@ export interface SentryFrontendInit {
   sendDefaultPii: false;
   sendClientReports: false;
   dataCollection: { userInfo: false; httpBodies: [] };
-  initialScope: { tags: { app: 'landing' } };
+  initialScope: { tags: { app: 'landing'; project?: string } };
 }
 
 const APP = 'landing' as const;
@@ -22,11 +22,15 @@ export function buildSentryOptions(input: {
   dsn: string | undefined;
   release: string | undefined;
   environment: string | undefined;
+  project?: string;
 }): SentryFrontendInit | null {
   if (!input.dsn) return null;
+  const project = input.project?.trim();
   return {
     dsn: input.dsn,
-    environment: input.environment ?? 'dev',
+    // #445: local errors use a distinct local environment; deployed private
+    // environments pass their own `development`/`v1-staging` value verbatim.
+    environment: input.environment?.trim() || 'local',
     // #208: an empty-string release is unset too, a CI var that renders
     // empty must not tag events with release: '' (the #184 ledger's edge).
     ...(input.release ? { release: input.release } : {}),
@@ -41,6 +45,8 @@ export function buildSentryOptions(input: {
     // errors-only posture.
     sendClientReports: false,
     dataCollection: { userInfo: false, httpBodies: [] },
-    initialScope: { tags: { app: APP } },
+    initialScope: {
+      tags: { app: APP, ...(project ? { project } : {}) },
+    },
   };
 }

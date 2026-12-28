@@ -1,10 +1,10 @@
 import type { Database } from '@sevendays/db';
 import { galleryPhotos } from '@sevendays/db';
-import type { MediaPurpose } from '@sevendays/types';
-import { MEDIA_UPLOAD_CAP_BYTES, mediaStagingKeySchema } from '@sevendays/types';
+import type { MediaPurpose, MediaRead } from '@sevendays/types';
+import { MEDIA_UPLOAD_CAP_BYTES, mediaReadUrl, mediaStagingKeySchema } from '@sevendays/types';
 import { AwsClient } from 'aws4fetch';
 import { eq } from 'drizzle-orm';
-import type { Env } from '../env.js';
+import { type Env, isPrivateTargetEnvironment } from '../env.js';
 
 // The media seam (M5 #136, ADR-0019): presign mints a short-lived, type-
 // enforced upload URL; commit is the trust-but-verify gate (binding HEAD →
@@ -15,6 +15,8 @@ import type { Env } from '../env.js';
 // (#138), never this service's.
 
 export const MEDIA_BUCKET_NAME = 'sevendays-media';
+export const MEDIA_READ_CACHE_CONTROL = 'private, no-store';
+export type MediaSurface = 'site' | 'admin';
 export const PRESIGN_EXPIRY_SECONDS = 900; // 15 min, one file PUT, minted per file on demand
 // #246: the single owner-ruled cap (10 MiB, 2026-11-13, was 50 MiB). The
 // constant lives in @sevendays/types so the admin courtesy pre-check reads
@@ -80,7 +82,13 @@ export type CommitUploadResult =
  * silently not exist (spiked 2026-09-26 against aws4fetch 1.0.20).
  */
 export async function presignUpload(
-  env: Pick<Env, 'R2_S3_ACCESS_KEY_ID' | 'R2_S3_SECRET_ACCESS_KEY' | 'CLOUDFLARE_ACCOUNT_ID'>,
+  env: Pick<
+    Env,
+    | 'R2_S3_ACCESS_KEY_ID'
+    | 'R2_S3_SECRET_ACCESS_KEY'
+    | 'CLOUDFLARE_ACCOUNT_ID'
+    | 'MEDIA_BUCKET_NAME'
+  >,
   input: { purpose: MediaPurpose; contentType: 'image/jpeg' | 'image/png' }
 ): Promise<{ key: string; uploadUrl: string }> {
   const accessKeyId = env.R2_S3_ACCESS_KEY_ID;
@@ -95,7 +103,8 @@ export async function presignUpload(
     service: 's3',
     region: 'auto', // required by the signer, ignored by R2
   });
-  const url = `https://${env.CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com/${MEDIA_BUCKET_NAME}/${key}?X-Amz-Expires=${PRESIGN_EXPIRY_SECONDS}`;
+  const bucketName = env.MEDIA_BUCKET_NAME ?? MEDIA_BUCKET_NAME;
+  const url = `https://${env.CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com/${bucketName}/${key}?X-Amz-Expires=${PRESIGN_EXPIRY_SECONDS}`;
   const signed = await client.sign(
     new Request(url, { method: 'PUT', headers: { 'content-type': input.contentType } }),
     { aws: { signQuery: true, allHeaders: true } }
@@ -358,4 +367,37 @@ export function resolveMediaUrl(
   key: string | null
 ): string | null {
   return key ? `${env.MEDIA_PUBLIC_BASE_URL}/${key}` : null;
+}
+
+export interface MediaUrlEnv {
+  ENVIRONMENT?: string;
+  MEDIA_SITE_ORIGIN?: string;
+  MEDIA_ADMIN_ORIGIN?: string;
+  MEDIA_PUBLIC_BASE_URL?: string;
+}
+
+/**
+ * #445: serialize a media URL for the consuming route surface. Private
+ * targets emit an absolute same-origin /media selector at the configured
+ * frontend origin (site vs admin, never inferred from request headers);
+ * legacy/local keeps the existing public base URL join. Null keys stay null.
+ */
+export function resolveMediaReference(
+  env: MediaUrlEnv,
+  surface: MediaSurface,
+  selector: MediaRead,
+  legacyKey: string | null
+): string | null {
+  if (legacyKey === null) return null;
+  if (isPrivateTargetEnvironment(env.ENVIRONMENT)) {
+    const origin = surface === 'site' ? env.MEDIA_SITE_ORIGIN : env.MEDIA_ADMIN_ORIGIN;
+    if (!origin) {
+      throw new Error(`media ${surface} origin is not configured for ${env.ENVIRONMENT}`);
+    }
+    return mediaReadUrl(origin, selector);
+  }
+  if (!env.MEDIA_PUBLIC_BASE_URL) {
+    throw new Error('MEDIA_PUBLIC_BASE_URL is not configured for legacy media reads');
+  }
+  return `${env.MEDIA_PUBLIC_BASE_URL}/${legacyKey}`;
 }

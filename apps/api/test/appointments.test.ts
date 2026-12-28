@@ -14,7 +14,7 @@ import { createAppointment } from '../src/services/appointments.js';
 import { EMAIL_FROM, ResendRejectionError } from '../src/services/confirmation-email.js';
 import { signUpSession } from './helpers/auth.js';
 import { createTestDb } from './helpers/db.js';
-import { testEnv } from './helpers/env.js';
+import { mailOffTestEnv, testEnv } from './helpers/env.js';
 import type { FixtureIds } from './helpers/fixtures.js';
 import { loadFixtures } from './helpers/fixtures.js';
 import { truncateAll } from './helpers/truncate.js';
@@ -28,13 +28,17 @@ let ids: FixtureIds;
 // (payload + idempotency key) and the waitUntil mechanics over real
 // Postgres; the builder's copy rules are the pure unit suite's job
 // (src/services/confirmation-email.test.ts).
-const { sendMock } = vi.hoisted(() => ({ sendMock: vi.fn() }));
+const { sendMock, resendCtorMock } = vi.hoisted(() => ({
+  sendMock: vi.fn(),
+  resendCtorMock: vi.fn(),
+}));
 vi.mock('resend', () => ({
   // `new Resend(...)` at the call site, vitest 4 rejects `new` on a vi.fn
   // whose implementation is an arrow; the named `function` impl returning
   // the mock instance is the constructor-shaped equivalent. (Named, so the
   // style fixer doesn't rewrite it back to an arrow.)
   Resend: vi.fn(function Resend() {
+    resendCtorMock();
     return { emails: { send: sendMock } };
   }),
 }));
@@ -73,6 +77,7 @@ beforeEach(async () => {
   await truncateAll(db);
   ids = await loadFixtures(db);
   sendMock.mockReset();
+  resendCtorMock.mockReset();
   sendMock.mockResolvedValue({ data: { id: 'email-id' }, error: null });
 });
 
@@ -913,6 +918,37 @@ describe('POST /api/v1/appointments, confirmation email (ticket 09)', () => {
         expect(allowed.has(key)).toBe(true);
       }
     }
+  });
+});
+
+describe('mail-off private Development target (#445 Task 2)', () => {
+  it('catalog reads stay 200 with mail off and no provider credentials', async () => {
+    const res = await app.request('/api/v1/service-packages', undefined, mailOffTestEnv(url));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as unknown[];
+    expect(Array.isArray(body)).toBe(true);
+  });
+
+  it('a valid booking is 201 with unchanged customerEmail and zero provider calls or background work', async () => {
+    const ctx = fakeExecCtx();
+    const body = payload({ customerEmail: 'anon-booking@example.com' });
+    const res = await app.request(
+      '/api/v1/appointments',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json' },
+      },
+      mailOffTestEnv(url),
+      ctx
+    );
+    expect(res.status).toBe(201);
+    const created = (await res.json()) as { customerEmail: string; id: string };
+    expect(created.customerEmail).toBe('anon-booking@example.com');
+    expect(created.id).toBeTruthy();
+    expect(ctx.promises).toHaveLength(0);
+    expect(sendMock).not.toHaveBeenCalled();
+    expect(resendCtorMock).not.toHaveBeenCalled();
   });
 });
 

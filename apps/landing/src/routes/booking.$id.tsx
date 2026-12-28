@@ -3,7 +3,7 @@ import { createFileRoute } from '@tanstack/react-router';
 import { ConfirmationCard, ConfirmationFrame } from '../components/booking/confirmation-card';
 import { PendingRegion, Placeholder } from '../components/skeletons';
 import { toNotFoundError } from '../lib/api-404';
-import { branchNameFor, offeringNameFor } from '../lib/booking-read';
+import { branchNameFor, getBookingMailDisabled, offeringNameFor } from '../lib/booking-read';
 import {
   appointmentQueries,
   branchQueries,
@@ -17,18 +17,16 @@ export const Route = createFileRoute('/booking/$id')({
     // joins. Only the appointment's 404 maps to not-found, the catalog
     // reads are lists with no 404 path, so their failures pass through to
     // the error boundary untouched.
-    const catalogPromise = Promise.all([
+    const [record, mailDisabled] = await Promise.all([
+      queryClient.ensureQueryData(appointmentQueries.byId(params.id)).catch((err) => {
+        throw toNotFoundError(err);
+      }),
+      getBookingMailDisabled(),
       queryClient.ensureQueryData(branchQueries.all()),
       queryClient.ensureQueryData(servicePackageQueries.all()),
       queryClient.ensureQueryData(studioServiceQueries.all()),
     ]);
-    try {
-      const record = await queryClient.ensureQueryData(appointmentQueries.byId(params.id));
-      await catalogPromise;
-      return record;
-    } catch (err) {
-      throw toNotFoundError(err);
-    }
+    return { record, mailDisabled };
   },
   component: BookingConfirmation,
   pendingComponent: BookingDetailsPending,
@@ -63,7 +61,7 @@ function BookingDetailsPending(): React.JSX.Element {
 }
 
 function BookingConfirmation() {
-  const record = Route.useLoaderData();
+  const { record, mailDisabled } = Route.useLoaderData();
   const { data: branches } = useSuspenseQuery(branchQueries.all());
   const { data: packages } = useSuspenseQuery(servicePackageQueries.all());
   const { data: services } = useSuspenseQuery(studioServiceQueries.all());
@@ -72,6 +70,7 @@ function BookingConfirmation() {
     <BookingDetailsFrame>
       <ConfirmationCard
         record={record}
+        mailDisabled={mailDisabled}
         branchName={branchNameFor(record, branches)}
         offeringName={offeringNameFor(record, { packages, services })}
       />

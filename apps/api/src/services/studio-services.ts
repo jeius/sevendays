@@ -9,9 +9,12 @@ import type { StudioServiceWithBranches } from '@sevendays/types';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import type { Env } from '../env.js';
 import { groupChildren } from './group-children.js';
-import { resolveMediaUrl } from './media.js';
+import { type MediaSurface, resolveMediaReference } from './media.js';
 
-type MediaEnv = Pick<Env, 'MEDIA_PUBLIC_BASE_URL'>;
+type MediaEnv = Pick<
+  Env,
+  'MEDIA_PUBLIC_BASE_URL' | 'ENVIRONMENT' | 'MEDIA_SITE_ORIGIN' | 'MEDIA_ADMIN_ORIGIN'
+>;
 
 /**
  * Active Studio Services with the branches each is bookable at and the
@@ -26,7 +29,8 @@ type MediaEnv = Pick<Env, 'MEDIA_PUBLIC_BASE_URL'>;
  */
 export async function listActiveStudioServicesWithBranches(
   db: Database,
-  env: MediaEnv
+  env: MediaEnv,
+  surface: MediaSurface = 'site'
 ): Promise<StudioServiceWithBranches[]> {
   const serviceRows = await db
     .select()
@@ -79,7 +83,12 @@ export async function listActiveStudioServicesWithBranches(
     const { coverImageKey, ...rest } = s;
     return {
       ...rest,
-      coverImageUrl: resolveMediaUrl(env, coverImageKey),
+      coverImageUrl: resolveMediaReference(
+        env,
+        surface,
+        { kind: 'service-cover', id: s.id },
+        coverImageKey
+      ),
       bookableBranchIds: branchesByService(s.id).map((l) => l.branchId),
       applicableAddonServiceIds: addonsByService(s.id).map((l) => l.addonServiceId),
     };

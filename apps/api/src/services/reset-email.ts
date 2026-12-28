@@ -13,7 +13,7 @@
 import type { ResetEmailSendInput } from '@sevendays/types';
 import type { Context } from 'hono';
 import { Resend } from 'resend';
-import { parseEnv } from '../env.js';
+import { isMailDisabledFlag, parseEnv } from '../env.js';
 import { captureError } from '../observability/capture.js';
 import { logEmail } from '../observability/events.js';
 import type { RootEnv } from '../observability/logger.js';
@@ -80,7 +80,9 @@ export async function sendResetEmail(
   input: ResetEmailSendInput
 ): Promise<Response> {
   const env = parseEnv(c.env);
-  if (!env.INTERNAL_SEND_TOKEN) {
+  // #445: mail-off private targets refuse the internal send (503, no provider
+  // construction) even if a token is present or omitted.
+  if (isMailDisabledFlag(env.APP_MAIL_ENABLED) || !env.INTERNAL_SEND_TOKEN) {
     return serviceUnavailable(c, 'Reset emails are not configured.');
   }
   const token = c.req.header('x-internal-token');
@@ -94,6 +96,9 @@ export async function sendResetEmail(
     name: input.name,
     from: env.RESET_EMAIL_FROM ?? EMAIL_FROM,
   });
+  if (!env.RESEND_API_KEY) {
+    return serviceUnavailable(c, 'Reset emails are not configured.');
+  }
   const result = await new Resend(env.RESEND_API_KEY).emails.send(email);
   if (result.error) {
     const rejection = new ResendRejectionError(result.error.name);

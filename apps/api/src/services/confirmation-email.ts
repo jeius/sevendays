@@ -9,7 +9,7 @@ import { branches, type Database, servicePackages, studioServices } from '@seven
 import type { AppointmentWithAddons } from '@sevendays/types';
 import { eq } from 'drizzle-orm';
 import { Resend } from 'resend';
-import type { Env } from '../env.js';
+import { type Env, isMailDisabledFlag } from '../env.js';
 import { captureError } from '../observability/capture.js';
 import { logEmail } from '../observability/events.js';
 import type { RequestLogger } from '../observability/logger.js';
@@ -143,6 +143,10 @@ export function scheduleConfirmationEmail(
   record: AppointmentWithAddons,
   log: RequestLogger
 ): void {
+  // #445: mail-off private targets gate BEFORE scheduling any background work
+  // (zero provider construction, zero waitUntil). Legacy deployments keep
+  // their existing schedule path.
+  if (isMailDisabledFlag(env.APP_MAIL_ENABLED)) return;
   executionCtx.waitUntil(
     sendConfirmationEmail(env, db, record, log).catch((error: unknown) => {
       // Email failure = booking stands; the failed event carries a
@@ -204,6 +208,7 @@ export async function sendConfirmationEmail(
   record: AppointmentWithAddons,
   log: RequestLogger
 ): Promise<void> {
+  if (isMailDisabledFlag(env.APP_MAIL_ENABLED)) return;
   const [branch] = await db
     .select({ name: branches.name, phone: branches.phone })
     .from(branches)
@@ -211,6 +216,9 @@ export async function sendConfirmationEmail(
     .limit(1);
   if (!branch) throw new Error(`confirmation email: branch ${record.branchId} not found`);
 
+  if (!env.LANDING_ORIGIN) {
+    throw new Error('LANDING_ORIGIN is not set: the API cannot send confirmation emails.');
+  }
   const email = buildConfirmationEmail({
     appointmentId: record.id,
     customerName: record.customerName,
@@ -227,6 +235,9 @@ export async function sendConfirmationEmail(
 
   logEmail(log, { phase: 'attempt', appointmentId: record.id });
 
+  if (!env.RESEND_API_KEY) {
+    throw new Error('RESEND_API_KEY is not set: the API cannot send confirmation emails.');
+  }
   const result = await new Resend(env.RESEND_API_KEY).emails.send(email, {
     idempotencyKey: `booking-confirm/${record.id}`,
   });

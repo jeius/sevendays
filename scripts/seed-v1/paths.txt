@@ -32,6 +32,13 @@ graphify-out
 e2e
 playwright.config.ts
 .github/workflows/e2e.yml
+# #445 non-production release, operator and migration tooling (main-only):
+.github/workflows/v1-staging.yml
+docs/adr/0033-non-production-environments.md
+docs/non-production-runbook.md
+apps/api/scripts/non-production-media.mjs
+packages/db/scripts/non-production-transfer.mjs
+packages/db/src/non-production-transfer.ts
 # Docs scrubbed to the client-safe set (spec § The v1 Absence Boundary):
 docs/plan.md
 docs/progress.md

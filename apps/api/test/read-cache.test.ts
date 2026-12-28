@@ -1,4 +1,4 @@
-import { galleryPhotos } from '@sevendays/db';
+import { galleryPhotos, servicePackages as servicePackagesTable } from '@sevendays/db';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import app from '../src/index.js';
@@ -17,7 +17,7 @@ import {
 } from '../src/services/read-cache.js';
 import { signUpSession } from './helpers/auth.js';
 import { createTestDb } from './helpers/db.js';
-import { testEnv } from './helpers/env.js';
+import { DEV_SITE_ORIGIN, mailOffTestEnv, testEnv } from './helpers/env.js';
 import { loadFixtures, loadGalleryFixtures } from './helpers/fixtures.js';
 import { truncateAll } from './helpers/truncate.js';
 
@@ -509,5 +509,101 @@ describe('the home-reel public read cache (#380)', () => {
       ).status
     ).toBe(400);
     expect(store.keys()).toEqual(['/api/v1/home-reel']);
+  });
+});
+
+describe('shared-account per-environment cache isolation (#445 Task 2)', () => {
+  const stagingEnv = () => ({
+    ...mailOffTestEnv(url),
+    ENVIRONMENT: 'v1-staging',
+    MEDIA_BUCKET_NAME: 'sevendays-v1-staging-media',
+    MEDIA_SITE_ORIGIN: 'https://sevendays-v1-staging-landing.sevendays-nonprod.workers.dev',
+    MEDIA_ADMIN_ORIGIN: 'https://sevendays-v1-staging-admin.sevendays-nonprod.workers.dev',
+  });
+  const developmentEnv = () => mailOffTestEnv(url);
+  const detailPath = '/api/v1/service-packages/combined-package';
+  const scoped = (environment: string, path: string) => `/${environment}${path}`;
+
+  it('keeps the same catalog path isolated across environments in Development-then-Staging order', async () => {
+    await loadFixtures(db);
+    store.evict(...store.keys());
+    setReadCacheStore(store);
+
+    const first = await app.request(detailPath, undefined, developmentEnv());
+    expect(first.status).toBe(200);
+    const devBody = (await first.json()) as { coverImageUrl: string | null };
+    expect(devBody.coverImageUrl).toBeNull();
+    expect(store.keys()).toEqual([scoped('development', detailPath)]);
+
+    const second = await app.request(detailPath, undefined, stagingEnv());
+    expect(second.status).toBe(200);
+    expect(store.keys().sort()).toEqual(
+      [scoped('development', detailPath), scoped('v1-staging', detailPath)].sort()
+    );
+  });
+
+  it('keeps the same catalog path isolated across environments in Staging-then-Development order with distinct covers', async () => {
+    const fixtures = await loadFixtures(db);
+    await db
+      .update(servicePackagesTable)
+      .set({ coverImageKey: 'covers/shared-cache-cover.jpg' })
+      .where(eq(servicePackagesTable.id, fixtures.packageCombined));
+    store.evict(...store.keys());
+    setReadCacheStore(store);
+
+    const staging = await app.request(detailPath, undefined, stagingEnv());
+    expect(staging.status).toBe(200);
+    const stagingBody = (await staging.json()) as { coverImageUrl: string | null };
+    expect(stagingBody.coverImageUrl).toBe(
+      'https://sevendays-v1-staging-landing.sevendays-nonprod.workers.dev/media/package-cover/' +
+        fixtures.packageCombined
+    );
+    const development = await app.request(detailPath, undefined, developmentEnv());
+    expect(development.status).toBe(200);
+    const developmentBody = (await development.json()) as { coverImageUrl: string | null };
+    expect(developmentBody.coverImageUrl).toBe(
+      `${DEV_SITE_ORIGIN}/media/package-cover/${fixtures.packageCombined}`
+    );
+    expect(store.keys().sort()).toEqual(
+      [scoped('development', detailPath), scoped('v1-staging', detailPath)].sort()
+    );
+  });
+
+  it('a committed admin mutation invalidates only its own environment cache', async () => {
+    const fixtures = await loadFixtures(db);
+    store.evict(...store.keys());
+    setReadCacheStore(store);
+    expect((await app.request('/api/v1/branches', undefined, developmentEnv())).status).toBe(200);
+    expect((await app.request('/api/v1/branches', undefined, stagingEnv())).status).toBe(200);
+    expect(store.keys().sort()).toEqual(
+      [scoped('development', '/api/v1/branches'), scoped('v1-staging', '/api/v1/branches')].sort()
+    );
+
+    const { token } = await signUpSession(url, 'evict-shared-env@test.local');
+    const branch = (await (
+      await app.request(
+        `/api/v1/admin/branches/${fixtures.branchA}`,
+        { headers: bearer(token) },
+        developmentEnv()
+      )
+    ).json()) as { address: string; phone: string; acceptsWalkIns: boolean; isActive: boolean };
+    const put = await app.request(
+      `/api/v1/admin/branches/${fixtures.branchA}`,
+      {
+        method: 'PUT',
+        headers: { ...bearer(token), 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Renamed For One Env',
+          address: branch.address,
+          phone: branch.phone,
+          acceptsWalkIns: branch.acceptsWalkIns,
+          isActive: branch.isActive,
+        }),
+      },
+      developmentEnv()
+    );
+    expect(put.status).toBe(200);
+    // Only Development's scoped key was evicted; Staging keeps its own entry.
+    expect(store.keys()).toEqual([scoped('v1-staging', '/api/v1/branches')]);
   });
 });

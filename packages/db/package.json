@@ -25,6 +25,10 @@
     "./v1-db-media-source": {
       "types": "./dist/v1-db-media-source.d.ts",
       "default": "./dist/v1-db-media-source.js"
+    },
+    "./non-production-transfer": {
+      "types": "./dist/non-production-transfer.d.ts",
+      "default": "./dist/non-production-transfer.js"
     }
   },
   "scripts": {

@@ -1,9 +1,11 @@
 name: CI
 
-# CI is the first of ADR-0015's two locks: it runs on main and on the v1
-# branch (the v1 triggers are dormant until the seed creates the branch, and
-# the typed cascade then fails any incomplete booking cut). The second lock
-# the branch-keyed continuous deploy, lives in the deploy jobs below.
+# CI checks run on main and on the v1 branch (ADR-0015's first lock; the v1
+# triggers are dormant until the seed creates the branch). Pushes to v1 are
+# checks only: the old automatic Production deploy jobs were removed under
+# the #445 local exception. After commissioning, a checked, current main push
+# may deploy only to the private Development GitHub environment; the
+# activation switch stays closed until Task 4 records commissioning.
 on:
   push:
     branches: [main, v1]
@@ -69,46 +71,37 @@ jobs:
       - name: Build all apps and packages
         run: pnpm build
 
-  # ADR-0015's second lock: the branch-keyed continuous deploy. Each leg is
-  # gated on the same push's check job (needs:), fires only on its branch's
-  # push, and draws its secrets from its own GitHub environment, the teaser
-  # (main, the owner's booking-bearing deployment) and v1 (the private
-  # booking-free deploy, dormant until the seed lands). The legs never share
-  # a Worker target, a token, or a DATABASE_URL: the --name flags pin the six
-  # targets and the environment scopes do the isolation. When M6 provisions
-  # the dedicated accounts, the v1 leg rotates by swapping the v1
-  # environment's secret values (token + DATABASE_URL + API_URL var), no
-  # workflow edit.
-  deploy-teaser:
-    name: Deploy teaser (main)
+  # The build and deploy-development jobs are a main-only workflow slice.
+  # Splitting this commit to v1 content-drops both jobs so the v1 artifact
+  # keeps the check job only and never embeds a main-only tooling dependency.
+  # Unprivileged Development build. It runs before any deployment credentials
+  # exist and never receives secrets; it renders target-specific Wrangler
+  # inputs in isolation, builds with explicit build-time values, prebundles
+  # and seals the complete upload set, then rehearses with Wrangler dry-runs.
+  # Gated by DEVELOPMENT_COMMISSIONED so pre-commissioning main pushes remain
+  # checks-only (Ruling F12).
+  build:
+    name: Build and seal Development release
     needs: check
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEVELOPMENT_COMMISSIONED == 'true' && github.run_attempt == 1 }}
     runs-on: ubuntu-latest
-    environment: teaser
+    outputs:
+      artifact-digest: ${{ steps.seal.outputs.digest }}
     concurrency:
-      group: deploy-teaser
+      group: build-development
       cancel-in-progress: false
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
-      API_URL: ${{ vars.API_URL }}
-      BETTER_AUTH_URL: ${{ vars.BETTER_AUTH_URL }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      MEDIA_PUBLIC_BASE_URL: ${{ vars.MEDIA_PUBLIC_BASE_URL }}
-      R2_S3_ACCESS_KEY_ID: ${{ secrets.R2_S3_ACCESS_KEY_ID }}
-      R2_S3_SECRET_ACCESS_KEY: ${{ secrets.R2_S3_SECRET_ACCESS_KEY }}
-      SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
-      SENTRY_RELEASE: ${{ github.sha }}
-      VITE_SENTRY_DSN: ${{ vars.VITE_SENTRY_DSN }}
-      VITE_SENTRY_RELEASE: ${{ github.sha }}
-      VITE_SENTRY_ENVIRONMENT: teaser
-      VITE_POSTHOG_KEY: ${{ vars.VITE_POSTHOG_KEY }}
-      VITE_POSTHOG_HOST: ${{ vars.VITE_POSTHOG_HOST }}
-      CF_ANALYTICS_READ_TOKEN: ${{ secrets.CF_ANALYTICS_READ_TOKEN }}
-      POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}
-      POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
+      DEVELOPMENT_INVENTORY_JSON: ${{ vars.DEVELOPMENT_INVENTORY_JSON }}
+      SOURCE_SHA: ${{ github.sha }}
+      WORKFLOW_SHA: ${{ github.sha }}
+      RUN_ID: ${{ github.run_id }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
+      WORKFLOW_REF: ${{ github.ref }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - uses: pnpm/action-setup@v4
 
@@ -117,197 +110,288 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build shared config package
-        run: pnpm build:packages
-
-      # Same proven prefix as the check job (see its in-file comment).
-      - name: Build apps/api
-        run: pnpm --filter @sevendays/api build
-
-      - name: Build landing and admin
+      - name: Verify checked current main push
         run: |
-          pnpm --filter @sevendays/landing run build
-          pnpm --filter @sevendays/admin run build
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/main
+          test "$RUN_ATTEMPT" = 1
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
 
-      - name: Deploy api (sevendays-api)
-        working-directory: apps/api
-        run: pnpm exec wrangler deploy --name sevendays-api --var "CLOUDFLARE_ACCOUNT_ID:$CLOUDFLARE_ACCOUNT_ID" --var "MEDIA_PUBLIC_BASE_URL:$MEDIA_PUBLIC_BASE_URL" --var "SENTRY_RELEASE:$SENTRY_RELEASE" --var "ENVIRONMENT:teaser"
-
-      - name: Sync api DATABASE_URL from the environment secret
-        working-directory: apps/api
+      - name: Install and build shared packages and API
         run: |
-          if [ -z "$DATABASE_URL" ]; then
-            echo '::error::DATABASE_URL secret missing from the teaser GitHub environment'
+          pnpm install --frozen-lockfile
+          pnpm build:packages
+          pnpm --filter @sevendays/api build
+
+      - name: Write pinned Development inventory without printing it
+        run: |
+          set -euo pipefail
+          test -n "$DEVELOPMENT_INVENTORY_JSON"
+          printf '%s' "$DEVELOPMENT_INVENTORY_JSON" > "$RUNNER_TEMP/inventory.json"
+          chmod 600 "$RUNNER_TEMP/inventory.json"
+
+      - name: Render target-specific Wrangler inputs in isolation
+        run: |
+          set -euo pipefail
+          node scripts/non-production/release.mjs render \
+            --environment development \
+            --inventory "$RUNNER_TEMP/inventory.json" \
+            --source-sha "$SOURCE_SHA" \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --out-dir "$RUNNER_TEMP/target"
+
+      - name: Build frontends with target VITE values and no PostHog
+        run: |
+          set -euo pipefail
+          TARGET_DIR="$RUNNER_TEMP/target"
+          (
+            set -a
+            . "$TARGET_DIR/landing.env"
+            set +a
+            env -u VITE_POSTHOG_KEY -u VITE_POSTHOG_HOST -u POSTHOG_API_KEY \
+              -u POSTHOG_PERSONAL_API_KEY -u POSTHOG_PROJECT_ID \
+              -u POSTHOG_LANDING_HOSTS -u POSTHOG_API_HOST \
+              CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH="$TARGET_DIR/landing/wrangler.json" \
+              pnpm --filter @sevendays/landing build
+          )
+          (
+            set -a
+            . "$TARGET_DIR/admin.env"
+            set +a
+            env -u VITE_POSTHOG_KEY -u VITE_POSTHOG_HOST -u POSTHOG_API_KEY \
+              -u POSTHOG_PERSONAL_API_KEY -u POSTHOG_PROJECT_ID \
+              -u POSTHOG_LANDING_HOSTS -u POSTHOG_API_HOST \
+              CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH="$TARGET_DIR/admin/wrangler.json" \
+              pnpm --filter @sevendays/admin build
+          )
+
+      - name: Prebundle API Worker and assemble sealed artifact tree
+        run: |
+          set -euo pipefail
+          ARTIFACT="$RUNNER_TEMP/release/artifact"
+          mkdir -p "$ARTIFACT/api" "$ARTIFACT/landing" "$ARTIFACT/admin"
+          pnpm --filter @sevendays/api exec wrangler deploy --dry-run \
+            --no-x-provision \
+            --outdir "$ARTIFACT/api" \
+            --config "$RUNNER_TEMP/target/api/wrangler.json"
+          rm -f "$ARTIFACT/api/README.md" "$ARTIFACT/api/worker.js.map"
+          cp "$RUNNER_TEMP/target/api/wrangler.json" "$ARTIFACT/api/wrangler.json"
+          cp -R apps/landing/dist/server "$ARTIFACT/landing/server"
+          cp -R apps/landing/dist/client "$ARTIFACT/landing/client"
+          cp -R apps/admin/dist/server "$ARTIFACT/admin/server"
+          cp -R apps/admin/dist/client "$ARTIFACT/admin/client"
+          if find "$ARTIFACT" -type f \( -name '.dev.vars' -o -name '.env' -o -name '.env.*' \) | grep -q .; then
+            echo '::error::artifact unexpectedly contains local env files'
             exit 1
           fi
-          printf '%s' "$DATABASE_URL" | pnpm exec wrangler secret put DATABASE_URL --name sevendays-api
 
-      - name: Sync api R2 S3-token secrets (skip until the owner mints them)
-        working-directory: apps/api
+      - name: Seal release artifact and record non-secret manifest
+        id: seal
         run: |
-          if [ -z "$R2_S3_ACCESS_KEY_ID" ] || [ -z "$R2_S3_SECRET_ACCESS_KEY" ]; then
-            echo '::notice::R2 S3-token secrets missing from the teaser GitHub environment, presign stays loudly unavailable (docs/media-bucket-runbook.md § Owner handoff)'
-            exit 0
-          fi
-          printf '%s' "$R2_S3_ACCESS_KEY_ID" | pnpm exec wrangler secret put R2_S3_ACCESS_KEY_ID --name sevendays-api
-          printf '%s' "$R2_S3_SECRET_ACCESS_KEY" | pnpm exec wrangler secret put R2_S3_SECRET_ACCESS_KEY --name sevendays-api
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/seal-meta.json" <<EOF
+          {
+            "environment": "development",
+            "sourceSha": "$SOURCE_SHA",
+            "workflowSha": "$WORKFLOW_SHA",
+            "workflowRef": "$WORKFLOW_REF",
+            "runId": "$RUN_ID",
+            "runAttempt": $RUN_ATTEMPT,
+            "event": "$GITHUB_EVENT_NAME",
+            "evidence": {
+              "checks": {
+                "status": "success",
+                "sha": "$SOURCE_SHA",
+                "runId": "$RUN_ID",
+                "runAttempt": $RUN_ATTEMPT
+              }
+            }
+          }
+          EOF
+          node scripts/non-production/release.mjs seal \
+            --meta "$RUNNER_TEMP/seal-meta.json" \
+            --inventory "$RUNNER_TEMP/inventory.json" \
+            --artifact "$RUNNER_TEMP/release/artifact" \
+            --manifest-out "$RUNNER_TEMP/release/manifest.json" \
+            --api-main worker.js
+          digest="$(node scripts/non-production/release.mjs digest --artifact "$RUNNER_TEMP/release/artifact")"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
-      - name: Sync api SENTRY_DSN secret (skip until the owner creates the Sentry project)
-        working-directory: apps/api
+      - name: Rehearse sealed uploads with Wrangler dry-run without rebundling
         run: |
-          if [ -z "$SENTRY_DSN" ]; then
-            echo '::notice::SENTRY_DSN secret missing from the teaser GitHub environment, Sentry stays no-op on the api (one project "sevendays", M6 #184)'
-            exit 0
-          fi
-          printf '%s' "$SENTRY_DSN" | pnpm exec wrangler secret put SENTRY_DSN --name sevendays-api
+          set -euo pipefail
+          for config in \
+            "$RUNNER_TEMP/release/artifact/api/wrangler.json" \
+            "$RUNNER_TEMP/release/artifact/landing/server/wrangler.json" \
+            "$RUNNER_TEMP/release/artifact/admin/server/wrangler.json"; do
+            pnpm --filter @sevendays/api exec wrangler deploy --dry-run --no-bundle --no-x-provision --config "$config"
+          done
 
-      - name: Deploy landing (sevendays-landing)
-        working-directory: apps/landing
-        run: pnpm exec wrangler deploy --name sevendays-landing --var "API_URL:$API_URL"
-
-      - name: Deploy admin (sevendays-admin)
-        working-directory: apps/admin
-        run: pnpm exec wrangler deploy --name sevendays-admin --var "API_URL:$API_URL" --var "BETTER_AUTH_URL:$BETTER_AUTH_URL" --var "CLOUDFLARE_ACCOUNT_ID:$CLOUDFLARE_ACCOUNT_ID" --var "CF_ANALYTICS_SCRIPT_API:sevendays-api" --var "CF_ANALYTICS_SCRIPT_LANDING:sevendays-landing" --var "CF_ANALYTICS_SCRIPT_ADMIN:sevendays-admin" --var "CF_ANALYTICS_BUCKET:sevendays-media" --var "POSTHOG_LANDING_HOSTS:sevendays-landing.pahamajulius.workers.dev"
-
-      - name: Sync admin DATABASE_URL from the environment secret
-        working-directory: apps/admin
+      - name: Show candidate SHA, digest, destinations and checks
         run: |
-          if [ -z "$DATABASE_URL" ]; then
-            echo '::error::DATABASE_URL secret missing from the teaser GitHub environment'
-            exit 1
-          fi
-          printf '%s' "$DATABASE_URL" | pnpm exec wrangler secret put DATABASE_URL --name sevendays-admin
+          set -euo pipefail
+          digest="$(node scripts/non-production/release.mjs digest --artifact "$RUNNER_TEMP/release/artifact")"
+          {
+            echo "### Development release candidate"
+            echo "- source SHA: \`$SOURCE_SHA\`"
+            echo "- workflow SHA: \`$WORKFLOW_SHA\`"
+            echo "- run: $RUN_ID/$RUN_ATTEMPT"
+            echo "- artifact digest: \`$digest\`"
+            echo "- checks: success"
+            echo "- destinations: sealed manifest (workers, bindings, origins)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          node - "$RUNNER_TEMP/release/manifest.json" <<'NODE'
+          const fs = require('node:fs');
+          const manifest = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          const lines = [
+            `- workers: landing=${manifest.workers.landing}, admin=${manifest.workers.admin}, api=${manifest.workers.api}`,
+            `- origins: landing=${manifest.origins.landing}, admin=${manifest.origins.admin}, api=${manifest.origins.api}`,
+            `- bucket: ${manifest.bucket}`,
+            `- sentry: org=${manifest.sentry.org}, project=${manifest.sentry.project}, projectId=${manifest.sentry.projectId}`,
+            '',
+          ];
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n'));
+          NODE
 
-      - name: Sync admin analytics secrets (skip until the owner mints them)
-        working-directory: apps/admin
-        run: |
-          if [ -z "$CF_ANALYTICS_READ_TOKEN" ]; then
-            echo '::notice::CF_ANALYTICS_READ_TOKEN missing from the teaser GitHub environment, the CF-sourced widgets (System Health, Storage & Media) render their curated not-configured state (M6 #186/#187)'
-            exit 0
-          fi
-          printf '%s' "$CF_ANALYTICS_READ_TOKEN" | pnpm exec wrangler secret put CF_ANALYTICS_READ_TOKEN --name sevendays-admin
-          if [ -n "$POSTHOG_PERSONAL_API_KEY" ] && [ -n "$POSTHOG_PROJECT_ID" ]; then
-            printf '%s' "$POSTHOG_PERSONAL_API_KEY" | pnpm exec wrangler secret put POSTHOG_PERSONAL_API_KEY --name sevendays-admin
-            printf '%s' "$POSTHOG_PROJECT_ID" | pnpm exec wrangler secret put POSTHOG_PROJECT_ID --name sevendays-admin
-          else
-            echo '::notice::PostHog pair missing from the teaser GitHub environment, Traffic renders its curated not-configured state (M6 #187; POSTHOG_LANDING_HOSTS is already a deploy var)'
-          fi
+      - name: Upload sealed Development release
+        uses: actions/upload-artifact@v4
+        with:
+          name: development-release
+          path: ${{ runner.temp }}/release
+          include-hidden-files: true
+          retention-days: 1
 
-  deploy-v1:
-    name: Deploy v1 (private)
-    needs: check
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/v1' }}
+  # Privileged deployment runs only after the Development environment gate and
+  # only on fresh main pushes. It uses trusted main tooling, never checks out
+  # the candidate or runs package scripts, verifies the sealed digest and
+  # targets again, then uploads bytes with no rebundling and no automatic
+  # resource creation. Only deploy steps receive the scoped token.
+  deploy-development:
+    name: Deploy Development (main)
+    needs: [check, build]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEVELOPMENT_COMMISSIONED == 'true' && github.run_attempt == 1 }}
     runs-on: ubuntu-latest
-    environment: v1
+    environment: development
     concurrency:
-      group: deploy-v1
+      group: deploy-development
       cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
-      API_URL: ${{ vars.API_URL }}
-      BETTER_AUTH_URL: ${{ vars.BETTER_AUTH_URL }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      MEDIA_PUBLIC_BASE_URL: ${{ vars.MEDIA_PUBLIC_BASE_URL }}
-      R2_S3_ACCESS_KEY_ID: ${{ secrets.R2_S3_ACCESS_KEY_ID }}
-      R2_S3_SECRET_ACCESS_KEY: ${{ secrets.R2_S3_SECRET_ACCESS_KEY }}
-      SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
-      SENTRY_RELEASE: ${{ github.sha }}
-      VITE_SENTRY_DSN: ${{ vars.VITE_SENTRY_DSN }}
-      VITE_SENTRY_RELEASE: ${{ github.sha }}
-      VITE_SENTRY_ENVIRONMENT: v1
-      VITE_POSTHOG_KEY: ${{ vars.VITE_POSTHOG_KEY }}
-      VITE_POSTHOG_HOST: ${{ vars.VITE_POSTHOG_HOST }}
-      CF_ANALYTICS_READ_TOKEN: ${{ secrets.CF_ANALYTICS_READ_TOKEN }}
-      POSTHOG_PERSONAL_API_KEY: ${{ secrets.POSTHOG_PERSONAL_API_KEY }}
-      POSTHOG_PROJECT_ID: ${{ secrets.POSTHOG_PROJECT_ID }}
+      DEVELOPMENT_INVENTORY_JSON: ${{ vars.DEVELOPMENT_INVENTORY_JSON }}
+      BUILD_ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact-digest }}
+      SOURCE_SHA: ${{ github.sha }}
+      WORKFLOW_SHA: ${{ github.sha }}
+      WORKFLOW_REF: ${{ github.ref }}
+      RUN_ID: ${{ github.run_id }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Download sealed Development release
+        uses: actions/download-artifact@v4
+        with:
+          name: development-release
+          path: ${{ runner.temp }}/release
 
-      - uses: pnpm/action-setup@v4
+      - name: Checkout trusted main release tooling only
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/non-production
 
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: pnpm
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build shared config package
-        run: pnpm build:packages
-
-      - name: Build apps/api
-        run: pnpm --filter @sevendays/api build
-
-      - name: Build landing and admin
+      - name: Write pinned Development inventory without printing it
         run: |
-          pnpm --filter @sevendays/landing run build
-          pnpm --filter @sevendays/admin run build
+          set -euo pipefail
+          test -n "$DEVELOPMENT_INVENTORY_JSON"
+          printf '%s' "$DEVELOPMENT_INVENTORY_JSON" > "$RUNNER_TEMP/inventory.json"
+          chmod 600 "$RUNNER_TEMP/inventory.json"
 
-      - name: Deploy api (sevendays-v1-api)
-        working-directory: apps/api
-        run: pnpm exec wrangler deploy --name sevendays-v1-api --var "CLOUDFLARE_ACCOUNT_ID:$CLOUDFLARE_ACCOUNT_ID" --var "MEDIA_PUBLIC_BASE_URL:$MEDIA_PUBLIC_BASE_URL" --var "SENTRY_RELEASE:$SENTRY_RELEASE" --var "ENVIRONMENT:v1"
-
-      - name: Sync api DATABASE_URL from the environment secret
-        working-directory: apps/api
+      - name: Assemble trusted Development run context
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -z "$DATABASE_URL" ]; then
-            echo '::error::DATABASE_URL secret missing from the v1 GitHub environment'
-            exit 1
-          fi
-          printf '%s' "$DATABASE_URL" | pnpm exec wrangler secret put DATABASE_URL --name sevendays-v1-api
+          set -euo pipefail
+          artifact="$RUNNER_TEMP/release/artifact"
+          digest="$(node scripts/non-production/release.mjs digest --artifact "$artifact")"
+          test -n "$BUILD_ARTIFACT_DIGEST"
+          test "$digest" = "$BUILD_ARTIFACT_DIGEST"
+          gh api "repos/$GITHUB_REPOSITORY/environments/development" > "$RUNNER_TEMP/environment.json"
+          DIGEST="$BUILD_ARTIFACT_DIGEST" node --input-type=module <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const env = process.env;
+          const protection = JSON.parse(readFileSync(`${env.RUNNER_TEMP}/environment.json`, 'utf8'));
+          const rules = Array.isArray(protection.protection_rules) ? protection.protection_rules : [];
+          const trusted = {
+            environment: 'development',
+            now: new Date().toISOString(),
+            run: {
+              repository: env.GITHUB_REPOSITORY,
+              id: env.RUN_ID,
+              attempt: Number(env.RUN_ATTEMPT),
+              event: env.GITHUB_EVENT_NAME,
+              ref: env.WORKFLOW_REF,
+              workflowSha: env.WORKFLOW_SHA,
+            },
+            source: {
+              sha: env.SOURCE_SHA,
+              checkoutHead: env.SOURCE_SHA,
+              ancestorOfV1: false,
+            },
+            checks: {
+              status: 'success',
+              sha: env.SOURCE_SHA,
+              runId: env.RUN_ID,
+              runAttempt: 1,
+              artifactDigest: env.DIGEST,
+            },
+            approval: null,
+            environmentProtection: {
+              name: protection.name ?? 'development',
+              protected: rules.length > 0 || Boolean(protection.deployment_branch_policy),
+            },
+          };
+          writeFileSync(`${env.RUNNER_TEMP}/trusted.json`, JSON.stringify(trusted, null, 2));
+          NODE
 
-      - name: Sync api R2 S3-token secrets (skip until the owner mints them)
-        working-directory: apps/api
+      - name: Verify sealed digest and targets before credentials
         run: |
-          if [ -z "$R2_S3_ACCESS_KEY_ID" ] || [ -z "$R2_S3_SECRET_ACCESS_KEY" ]; then
-            echo '::notice::R2 S3-token secrets missing from the v1 GitHub environment, presign stays loudly unavailable (docs/media-bucket-runbook.md § Owner handoff)'
-            exit 0
-          fi
-          printf '%s' "$R2_S3_ACCESS_KEY_ID" | pnpm exec wrangler secret put R2_S3_ACCESS_KEY_ID --name sevendays-v1-api
-          printf '%s' "$R2_S3_SECRET_ACCESS_KEY" | pnpm exec wrangler secret put R2_S3_SECRET_ACCESS_KEY --name sevendays-v1-api
+          set -euo pipefail
+          node scripts/non-production/release.mjs --verify \
+            --manifest "$RUNNER_TEMP/release/manifest.json" \
+            --inventory "$RUNNER_TEMP/inventory.json" \
+            --trusted "$RUNNER_TEMP/trusted.json" \
+            --artifact "$RUNNER_TEMP/release/artifact"
 
-      - name: Sync api SENTRY_DSN secret (skip until the owner creates the Sentry project)
-        working-directory: apps/api
+      - name: Recheck current main before Development mutation
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -z "$SENTRY_DSN" ]; then
-            echo '::notice::SENTRY_DSN secret missing from the v1 GitHub environment, Sentry stays no-op on the api (one project "sevendays", M6 #184)'
-            exit 0
-          fi
-          printf '%s' "$SENTRY_DSN" | pnpm exec wrangler secret put SENTRY_DSN --name sevendays-v1-api
+          set -euo pipefail
+          current_main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          test -n "$current_main"
+          test "$current_main" = "$SOURCE_SHA"
 
-      - name: Deploy landing (sevendays-v1-landing)
-        working-directory: apps/landing
-        run: pnpm exec wrangler deploy --name sevendays-v1-landing --var "API_URL:$API_URL"
-
-      - name: Deploy admin (sevendays-v1-admin)
-        working-directory: apps/admin
-        run: pnpm exec wrangler deploy --name sevendays-v1-admin --var "API_URL:$API_URL" --var "BETTER_AUTH_URL:$BETTER_AUTH_URL" --var "CLOUDFLARE_ACCOUNT_ID:$CLOUDFLARE_ACCOUNT_ID" --var "CF_ANALYTICS_SCRIPT_API:sevendays-v1-api" --var "CF_ANALYTICS_SCRIPT_LANDING:sevendays-v1-landing" --var "CF_ANALYTICS_SCRIPT_ADMIN:sevendays-v1-admin" --var "CF_ANALYTICS_BUCKET:sevendays-v1-media" --var "POSTHOG_LANDING_HOSTS:sevendays-v1-landing.pahamajulius.workers.dev"
-
-      - name: Sync admin DATABASE_URL from the environment secret
-        working-directory: apps/admin
+      - name: Deploy API Worker from sealed bytes
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          if [ -z "$DATABASE_URL" ]; then
-            echo '::error::DATABASE_URL secret missing from the v1 GitHub environment'
-            exit 1
-          fi
-          printf '%s' "$DATABASE_URL" | pnpm exec wrangler secret put DATABASE_URL --name sevendays-v1-admin
+          npx --yes --package wrangler@4.127.1 wrangler deploy --no-bundle --no-x-provision --config "$RUNNER_TEMP/release/artifact/api/wrangler.json"
 
-      - name: Sync admin analytics secrets (skip until the owner mints them)
-        working-directory: apps/admin
+      - name: Deploy Landing Worker from sealed bytes
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          if [ -z "$CF_ANALYTICS_READ_TOKEN" ]; then
-            echo '::notice::CF_ANALYTICS_READ_TOKEN missing from the v1 GitHub environment, the CF-sourced widgets (System Health, Storage & Media) render their curated not-configured state (M6 #186/#187)'
-            exit 0
-          fi
-          printf '%s' "$CF_ANALYTICS_READ_TOKEN" | pnpm exec wrangler secret put CF_ANALYTICS_READ_TOKEN --name sevendays-v1-admin
-          if [ -n "$POSTHOG_PERSONAL_API_KEY" ] && [ -n "$POSTHOG_PROJECT_ID" ]; then
-            printf '%s' "$POSTHOG_PERSONAL_API_KEY" | pnpm exec wrangler secret put POSTHOG_PERSONAL_API_KEY --name sevendays-v1-admin
-            printf '%s' "$POSTHOG_PROJECT_ID" | pnpm exec wrangler secret put POSTHOG_PROJECT_ID --name sevendays-v1-admin
-          else
-            echo '::notice::PostHog pair missing from the v1 GitHub environment, Traffic renders its curated not-configured state (M6 #187; POSTHOG_LANDING_HOSTS is already a deploy var)'
-          fi
+          npx --yes --package wrangler@4.127.1 wrangler deploy --no-bundle --no-x-provision --config "$RUNNER_TEMP/release/artifact/landing/server/wrangler.json"
+
+      - name: Deploy Admin Worker from sealed bytes
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          npx --yes --package wrangler@4.127.1 wrangler deploy --no-bundle --no-x-provision --config "$RUNNER_TEMP/release/artifact/admin/server/wrangler.json"

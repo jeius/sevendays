@@ -212,3 +212,136 @@ describe('parseEnv, media keys (M5 #136)', () => {
     ).toThrow(/R2_S3_SECRET_ACCESS_KEY/);
   });
 });
+
+describe('parseEnv, private non-production targets (#445 Task 2)', () => {
+  const basePrivate = (overrides: Record<string, unknown> = {}) => ({
+    DATABASE_URL: 'postgres://u:p@host:5432/db',
+    BETTER_AUTH_SECRET: 'test-secret-0123456789-0123456789',
+    MEDIA_BUCKET: {},
+    IMAGES: {},
+    RATE_LIMITER: {},
+    CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
+    ENVIRONMENT: 'development',
+    APP_MAIL_ENABLED: 'false',
+    MEDIA_BUCKET_NAME: 'sevendays-dev-media',
+    MEDIA_SITE_ORIGIN: 'https://sevendays-dev-landing.sevendays-nonprod.workers.dev',
+    MEDIA_ADMIN_ORIGIN: 'https://sevendays-dev-admin.sevendays-nonprod.workers.dev',
+    ...overrides,
+  });
+
+  it('parses Development and V1 Staging with mail off and no provider or public-booking vars', () => {
+    const dev = parseEnv(basePrivate());
+    expect(dev.ENVIRONMENT).toBe('development');
+    expect(dev.APP_MAIL_ENABLED).toBe('false');
+    expect(dev.MEDIA_BUCKET_NAME).toBe('sevendays-dev-media');
+    expect(dev.MEDIA_SITE_ORIGIN).toBe(
+      'https://sevendays-dev-landing.sevendays-nonprod.workers.dev'
+    );
+    expect(dev.MEDIA_ADMIN_ORIGIN).toBe(
+      'https://sevendays-dev-admin.sevendays-nonprod.workers.dev'
+    );
+    expect(dev.RESEND_API_KEY).toBeUndefined();
+    expect(dev.LANDING_ORIGIN).toBeUndefined();
+    expect(dev.MEDIA_PUBLIC_BASE_URL).toBeUndefined();
+
+    const staging = parseEnv(
+      basePrivate({
+        ENVIRONMENT: 'v1-staging',
+        MEDIA_BUCKET_NAME: 'sevendays-v1-staging-media',
+        MEDIA_SITE_ORIGIN: 'https://sevendays-v1-staging-landing.sevendays-nonprod.workers.dev',
+        MEDIA_ADMIN_ORIGIN: 'https://sevendays-v1-staging-admin.sevendays-nonprod.workers.dev',
+      })
+    );
+    expect(staging.ENVIRONMENT).toBe('v1-staging');
+  });
+
+  it('rejects missing or non-false APP_MAIL_ENABLED for a private target', () => {
+    const { APP_MAIL_ENABLED: _omit, ...missing } = basePrivate();
+    expect(() => parseEnv(missing)).toThrow(/APP_MAIL_ENABLED/);
+    expect(() => parseEnv(basePrivate({ APP_MAIL_ENABLED: 'true' }))).toThrow(/APP_MAIL_ENABLED/);
+    expect(() => parseEnv(basePrivate({ APP_MAIL_ENABLED: '' }))).toThrow(/APP_MAIL_ENABLED/);
+  });
+
+  it('rejects missing or cross-environment MEDIA_BUCKET_NAME', () => {
+    const { MEDIA_BUCKET_NAME: _omit, ...missing } = basePrivate();
+    expect(() => parseEnv(missing)).toThrow(/MEDIA_BUCKET_NAME/);
+    expect(() => parseEnv(basePrivate({ MEDIA_BUCKET_NAME: 'sevendays-media' }))).toThrow(
+      /MEDIA_BUCKET_NAME/
+    );
+    expect(() =>
+      parseEnv(basePrivate({ MEDIA_BUCKET_NAME: 'sevendays-v1-staging-media' }))
+    ).toThrow(/MEDIA_BUCKET_NAME/);
+  });
+
+  it('rejects missing, non-HTTPS, malformed and foreign media origins', () => {
+    const { MEDIA_SITE_ORIGIN: _omitSite, ...missingSite } = basePrivate();
+    expect(() => parseEnv(missingSite)).toThrow(/MEDIA_SITE_ORIGIN/);
+    const { MEDIA_ADMIN_ORIGIN: _omitAdmin, ...missingAdmin } = basePrivate();
+    expect(() => parseEnv(missingAdmin)).toThrow(/MEDIA_ADMIN_ORIGIN/);
+    for (const origin of [
+      'http://sevendays-dev-landing.sevendays-nonprod.workers.dev',
+      'https://sevendays-dev-landing.sevendays-nonprod.workers.dev/',
+      'https://sevendays-dev-landing.sevendays-nonprod.workers.dev/media',
+      'https://sevendays-v1-staging-landing.sevendays-nonprod.workers.dev',
+      'https://sevendays-dev-admin.sevendays-nonprod.workers.dev',
+      'https://evil.example',
+    ]) {
+      expect(() => parseEnv(basePrivate({ MEDIA_SITE_ORIGIN: origin }))).toThrow(
+        /MEDIA_SITE_ORIGIN/
+      );
+    }
+    expect(() =>
+      parseEnv(
+        basePrivate({
+          MEDIA_ADMIN_ORIGIN: 'https://sevendays-dev-admin.other-sub.workers.dev',
+        })
+      )
+    ).toThrow(/MEDIA_ADMIN_ORIGIN|subdomain/i);
+  });
+
+  it('rejects public media base, enabled cover renditions and nonempty PostHog configuration', () => {
+    expect(() =>
+      parseEnv(basePrivate({ MEDIA_PUBLIC_BASE_URL: 'https://pub-test.r2.dev' }))
+    ).toThrow(/MEDIA_PUBLIC_BASE_URL/);
+    expect(() => parseEnv(basePrivate({ COVER_RENDITIONS_ENABLED: 'on' }))).toThrow(
+      /COVER_RENDITIONS_ENABLED/
+    );
+    expect(
+      parseEnv(basePrivate({ COVER_RENDITIONS_ENABLED: 'off' })).COVER_RENDITIONS_ENABLED
+    ).toBe('off');
+    for (const key of [
+      'POSTHOG_API_KEY',
+      'POSTHOG_PERSONAL_API_KEY',
+      'POSTHOG_PROJECT_ID',
+      'POSTHOG_LANDING_HOSTS',
+      'POSTHOG_API_HOST',
+    ]) {
+      expect(() => parseEnv(basePrivate({ [key]: 'nonempty-probe' }))).toThrow(/POSTHOG|PostHog/);
+    }
+  });
+
+  it('preserves strict legacy mail validation when no private target is declared', () => {
+    expect(() =>
+      parseEnv({
+        DATABASE_URL: 'postgres://u:p@host:5432/db',
+        LANDING_ORIGIN: 'http://localhost:3000',
+        CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
+        MEDIA_PUBLIC_BASE_URL: 'https://pub-test.r2.dev',
+        MEDIA_BUCKET: {},
+        IMAGES: {},
+        RATE_LIMITER: {},
+      })
+    ).toThrow(/RESEND_API_KEY/);
+    expect(() =>
+      parseEnv({
+        DATABASE_URL: 'postgres://u:p@host:5432/db',
+        RESEND_API_KEY: 're_test_placeholder',
+        LANDING_ORIGIN: 'http://localhost:3000',
+        CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
+        MEDIA_BUCKET: {},
+        IMAGES: {},
+        RATE_LIMITER: {},
+      })
+    ).toThrow(/MEDIA_PUBLIC_BASE_URL/);
+  });
+});

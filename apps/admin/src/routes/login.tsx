@@ -23,8 +23,13 @@ import { useState } from 'react';
 import { z } from 'zod';
 import { PendingSpinner } from '#/components/cms/shared';
 import { authClient } from '#/lib/auth-client';
-import { brandLockup, LOCKUP_MONOGRAM, LOGO_IMG_CLASSES } from '#/lib/brand-lockup';
-import { siteSettingsQuery } from '#/lib/cms-queries';
+import {
+  type BrandLockup,
+  brandLockup,
+  LOCKUP_MONOGRAM,
+  LOGO_IMG_CLASSES,
+} from '#/lib/brand-lockup';
+import { loadLoginPage, siteSettingsQuery } from '#/lib/cms-queries';
 import { SENDING_LABEL, SIGNING_IN_LABEL } from '#/lib/save-contract';
 
 const loginSearchSchema = z.object({
@@ -39,14 +44,7 @@ const loginSearchSchema = z.object({
 export const Route = createFileRoute('/login')({
   validateSearch: loginSearchSchema,
   head: () => ({ meta: [{ title: 'Sign in | Sevendays Admin' }] }),
-  // #322: prime the settings read so the lockup's brand renders server-side
-  // (the shell loader's own guarded pattern, _shell.tsx): a failed read
-  // renders the SD monogram fallback and never blocks the form.
-  loader: async ({ context: { queryClient } }) => {
-    await queryClient
-      .query({ ...siteSettingsQuery.all(), staleTime: 'static' })
-      .catch(() => undefined);
-  },
+  loader: ({ context: { queryClient } }) => loadLoginPage(queryClient),
   component: LoginPage,
 });
 
@@ -59,13 +57,14 @@ function safeRedirect(target: string | undefined): string {
   return '/';
 }
 
-// #322: the lockup reads site settings, the same seam the sidebar's brand
-// block rides (the logo when set, the SD monogram fallback when not, the
-// resolved brand name). Built in M4 pre-CMS, it stayed hardcoded when the
-// M7 redesign wired the rest of the chrome.
-function AdminLockup() {
+// Never mount the query on private login, even if the browser still has
+// staff settings in memory. A disabled query could still expose cached data.
+function PublicAdminLockup() {
   const { data: rawSettings } = useQuery(siteSettingsQuery.all());
-  const lockup = brandLockup(rawSettings);
+  return <AdminLockup lockup={brandLockup(rawSettings)} />;
+}
+
+function AdminLockup({ lockup }: { lockup: BrandLockup }) {
   return (
     <div className='flex items-center gap-3'>
       {lockup.logoImageUrl ? (
@@ -92,12 +91,15 @@ function AdminLockup() {
 function LoginPage() {
   const navigate = useNavigate();
   const { redirect: redirectTo, reset } = Route.useSearch();
+  const { readBranding, passwordReset } = Route.useLoaderData();
+  const lockup = readBranding ? <PublicAdminLockup /> : <AdminLockup lockup={brandLockup(null)} />;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [failure, setFailure] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [mode, setMode] = useState<'signin' | 'forgot'>('signin');
   const [sent, setSent] = useState(false);
+  const showForgot = passwordReset.available && mode === 'forgot';
 
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -125,7 +127,7 @@ function LoginPage() {
       />
       {/* The band, variant B's left column, lg+ only */}
       <section className='relative hidden w-full flex-col justify-between gap-16 p-14 lg:flex'>
-        <AdminLockup />
+        {lockup}
         <div className='max-w-md space-y-4 pb-8'>
           <p className='font-mono text-[0.65rem] tracking-[0.18em] text-brand-200 uppercase'>
             Internal tool
@@ -138,10 +140,8 @@ function LoginPage() {
       </section>
       {/* The form column, centered on ink (C) / on wash (B) */}
       <section className='relative flex w-full flex-col items-center justify-center gap-8 p-6 lg:min-h-svh lg:bg-background'>
-        <div className='lg:hidden'>
-          <AdminLockup />
-        </div>
-        {reset === '1' && (
+        <div className='lg:hidden'>{lockup}</div>
+        {passwordReset.available && reset === '1' && (
           <p role='status' className='text-muted-foreground max-w-sm text-center text-sm'>
             {/* Owner-ratified verbatim, 2026-10-19 (#221 round). */}
             Password updated. Sign in with your new password.
@@ -149,7 +149,7 @@ function LoginPage() {
         )}
         <Card className='w-full max-w-sm'>
           <CardHeader>
-            {mode === 'forgot' ? (
+            {showForgot ? (
               <>
                 {/* Owner-ratified verbatim, 2026-10-19 (#221 round). */}
                 <h1 className='text-lg font-semibold'>Reset your password</h1>
@@ -170,7 +170,7 @@ function LoginPage() {
                 anti-enumeration law is ONE generic line for every outcome (unknown
                 email, limiter 429, send failure, BetterAuth already answers 200
                 identically for the miss; the UI matches). */}
-            {mode === 'forgot' ? (
+            {showForgot ? (
               <form
                 className='space-y-4'
                 onSubmit={async (event) => {
@@ -264,17 +264,23 @@ function LoginPage() {
                 <p className='text-center text-xs text-muted-foreground'>
                   Accounts are provisioned by the studio owner.
                 </p>
-                <button
-                  type='button'
-                  className='text-muted-foreground w-full text-center text-xs underline-offset-4 hover:underline'
-                  onClick={() => {
-                    setMode('forgot');
-                    setFailure(false);
-                  }}
-                >
-                  {/* Owner-ratified verbatim, 2026-10-19 (#221 round). */}
-                  Forgot password?
-                </button>
+                {passwordReset.available ? (
+                  <button
+                    type='button'
+                    className='text-muted-foreground w-full text-center text-xs underline-offset-4 hover:underline'
+                    onClick={() => {
+                      setMode('forgot');
+                      setFailure(false);
+                    }}
+                  >
+                    {/* Owner-ratified verbatim, 2026-10-19 (#221 round). */}
+                    Forgot password?
+                  </button>
+                ) : (
+                  <p className='text-center text-muted-foreground text-sm'>
+                    {passwordReset.message}
+                  </p>
+                )}
               </form>
             )}
           </CardContent>

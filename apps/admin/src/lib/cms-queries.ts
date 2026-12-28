@@ -16,7 +16,7 @@ import {
   fetchAdminTestimonials,
   fetchEligibleGalleryPhotos,
 } from './admin.functions';
-import { getSiteSettings } from './api.functions';
+import { getLoginUi, getSiteSettings } from './api.functions';
 
 // Query key factories for the admin CMS (M5 #139), the branchQueries
 // precedent, one factory per resource the ticket 05 screens consume.
@@ -175,7 +175,7 @@ export const adminHomeReelQuery = {
     }),
 };
 
-// M7 #215: the singleton's one query, the public read the Site tab loads.
+// M7 #215: the singleton's one query, shared by the shell and Site tab.
 export const siteSettingsQuery = {
   all: () =>
     queryOptions({
@@ -185,6 +185,18 @@ export const siteSettingsQuery = {
       refetchOnWindowFocus: true,
     }),
 };
+
+export async function loadLoginPage(queryClient: QueryClient) {
+  const ui = await getLoginUi();
+  // The shell reuses this cache after sign-in. Never prime it with the
+  // private pre-login fallback or read a previous session's settings.
+  if (ui.readBranding) {
+    await queryClient
+      .query({ ...siteSettingsQuery.all(), staleTime: 'static' })
+      .catch(() => undefined);
+  }
+  return ui;
+}
 
 // The loader-time priming seam (M8 #288): CMS route loaders hand these
 // thunks to primeCmsQueries so a hover-intent navigation, the router's

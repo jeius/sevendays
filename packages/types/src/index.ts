@@ -11,6 +11,7 @@ export * from './home-reel.js';
 export * from './home-reel-framing.js';
 export * from './inclusion.js';
 export * from './media.js';
+export * from './media-read.js';
 export * from './package.js';
 export * from './print-size.js';
 export * from './reset-email.js';

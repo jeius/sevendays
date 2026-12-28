@@ -14,6 +14,12 @@ import { type ZodSchema, z } from 'zod';
 // enforces RFC 4122 version/variant bits, so all-ones constants fail parse).
 const NOW = new Date('2026-09-04T00:00:00.000Z');
 
+export const mockMediaPublicBytes = new Uint8Array([9, 8, 7, 6]);
+export const mockMediaCapture: { lastMethod: string | null; lastPath: string | null } = {
+  lastMethod: null,
+  lastPath: null,
+};
+
 const BRANCHES = [
   {
     id: '11111111-1111-4111-8111-111111111111',
@@ -677,10 +683,56 @@ const makeApi = ({
     });
   });
 
+  const mediaRoutes = new Hono<MockEnv>()
+    .get('/site-logo', (c) => {
+      const url = new URL(c.req.url);
+      mockMediaCapture.lastMethod = c.req.method;
+      mockMediaCapture.lastPath = url.pathname;
+      return new Response(mockMediaPublicBytes, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, no-store' },
+      });
+    })
+    .get('/:kind/:id', (c) => {
+      const url = new URL(c.req.url);
+      mockMediaCapture.lastMethod = c.req.method;
+      mockMediaCapture.lastPath = `${url.pathname}${url.search}`;
+      if (c.req.param('id') === 'f0000000-0000-4000-8000-000000000000') {
+        return c.json({ error: 'Media not found.' }, 404);
+      }
+      return new Response(mockMediaPublicBytes, {
+        status: 200,
+        headers: { 'content-type': 'image/webp', 'cache-control': 'private, no-store' },
+      });
+    });
+  const adminMediaRoutes = new Hono<MockEnv>()
+    .get('/site-logo', (c) => {
+      const url = new URL(c.req.url);
+      mockMediaCapture.lastMethod = c.req.method;
+      mockMediaCapture.lastPath = url.pathname;
+      return new Response(mockMediaPublicBytes, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, no-store' },
+      });
+    })
+    .get('/:kind/:id', (c) => {
+      const url = new URL(c.req.url);
+      mockMediaCapture.lastMethod = c.req.method;
+      mockMediaCapture.lastPath = `${url.pathname}${url.search}`;
+      if (c.req.param('id') === 'f0000000-0000-4000-8000-000000000000') {
+        return c.json({ error: 'Media not found.' }, 404);
+      }
+      return new Response(mockMediaPublicBytes, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, no-store' },
+      });
+    });
+
   // M7 #213: a minimal admin subtree, the delete wrappers' loopback leg.
   // The mock mirrors the real DELETE envelopes: 204 with no body on success,
   // the blocked 400 with details, the per-entity 404, and the uuid-param 400.
   const admin = new Hono<MockEnv>()
+    .route('/media', adminMediaRoutes)
     .route('/gallery-photos', adminGalleryPhotos)
     .route('/service-packages', adminServicePackages)
     .delete('/branches/:id', (c) => {
@@ -712,6 +764,9 @@ const makeApi = ({
       }
       return c.body(null, 204);
     })
+    .get('/site-settings', (c) =>
+      c.json(MOCK_SITE_SETTINGS_SAVED ? SITE_SETTINGS_SAVED : SITE_SETTINGS_EMPTY)
+    )
     .put('/site-settings', validatedJson(saveSiteSettingsSchema), (c) => {
       const input = c.req.valid('json');
       MOCK_SITE_SETTINGS_SAVED = true;
@@ -865,6 +920,7 @@ const makeApi = ({
     .route('/testimonial-submissions', testimonialSubmissions)
     .route('/site-settings', siteSettingsRoutes)
     .route('/home-reel', homeReelRoutes)
+    .route('/media', mediaRoutes)
     .route('/appointments', appointments)
     .route('/admin', admin);
 

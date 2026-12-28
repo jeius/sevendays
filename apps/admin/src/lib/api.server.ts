@@ -1,4 +1,6 @@
 import { type ApiClient, createApiClient } from '@sevendays/api-client';
+import { isMailDisabledFlag } from './reset-email';
+import { usesAdminServiceBinding } from './runtime-mode';
 
 // Server-only (ADR-0006): the API base URL and the client embedding it must
 // never reach a client bundle. The server functions in api.functions.ts are
@@ -25,7 +27,7 @@ export function getApiUrl(): string {
 // statically, and the binding's fetch rides the client's custom-fetch seam
 // (CreateApiClientOptions.fetch, the toLoopbackFetch precedent).
 let serviceBindingFetch: typeof fetch | undefined;
-if (!import.meta.env?.DEV) {
+if (usesAdminServiceBinding(import.meta.env?.DEV)) {
   try {
     const cf = (await import(/* @vite-ignore */ 'cloudflare' + ':workers')) as {
       env: Record<string, unknown>;
@@ -97,10 +99,12 @@ export function getInternalFetchDeps(): {
   fetch: typeof fetch;
   baseUrl: string;
   token: string | undefined;
+  mailEnabled: boolean;
 } {
   return {
     fetch: serviceBindingFetch ?? fetch,
     baseUrl: getApiUrl(),
     token: process.env.INTERNAL_SEND_TOKEN,
+    mailEnabled: !isMailDisabledFlag(process.env.APP_MAIL_ENABLED),
   };
 }

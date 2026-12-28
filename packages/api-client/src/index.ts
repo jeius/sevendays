@@ -6,6 +6,7 @@ import { appointmentsRoutes } from './routes/appointments.js';
 import { branchesRoutes } from './routes/branches.js';
 import { galleryRoutes } from './routes/gallery.js';
 import { homeReelRoutes } from './routes/home-reel.js';
+import { mediaRoutes } from './routes/media-read.js';
 import { servicePackagesRoutes } from './routes/service-packages.js';
 import { siteSettingsRoutes } from './routes/site-settings.js';
 import { studioServicesRoutes } from './routes/studio-services.js';
@@ -21,6 +22,7 @@ export interface ApiClient {
   testimonialSubmissions: ReturnType<typeof testimonialSubmissionsRoutes>;
   siteSettings: ReturnType<typeof siteSettingsRoutes>;
   homeReel: ReturnType<typeof homeReelRoutes>;
+  media: ReturnType<typeof mediaRoutes>;
   servicePackages: ReturnType<typeof servicePackagesRoutes>;
   addonServices: ReturnType<typeof addonServicesRoutes>;
   appointments: ReturnType<typeof appointmentsRoutes>;
@@ -57,6 +59,7 @@ export function createApiClient(options: CreateApiClientOptions): ApiClient {
     testimonialSubmissions: testimonialSubmissionsRoutes(raw),
     siteSettings: siteSettingsRoutes(raw),
     homeReel: homeReelRoutes(raw),
+    media: mediaRoutes(raw),
     servicePackages: servicePackagesRoutes(raw),
     addonServices: addonServicesRoutes(raw),
     appointments: appointmentsRoutes(raw),
@@ -93,4 +96,9 @@ export type {
   UpdateTestimonialArgs,
 } from './routes/admin.js';
 export type { CreateAppointmentArgs } from './routes/appointments.js';
+export {
+  mediaProxyClientErrorResponse,
+  mediaProxyErrorResponse,
+  mediaProxyStreamResponse,
+} from './routes/media-read.js';
 export type { CreateTestimonialSubmissionArgs } from './routes/testimonial-submissions.js';

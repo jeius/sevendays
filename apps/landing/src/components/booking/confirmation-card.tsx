@@ -1,4 +1,5 @@
 import type { AppointmentWithAddons } from '@sevendays/types';
+import { confirmationEmailNotice } from '../../lib/booking';
 import { confirmationTotalCents } from '../../lib/booking-read';
 import { labeledPrice, peso, phDateTime } from '../../lib/format';
 
@@ -17,10 +18,12 @@ export function ConfirmationFrame({ children }: { children: React.ReactNode }): 
 // signatures, prices never come from the catalog).
 export function ConfirmationCard({
   record,
+  mailDisabled,
   branchName,
   offeringName,
 }: {
   record: AppointmentWithAddons;
+  mailDisabled: boolean;
   branchName: string;
   offeringName: string;
 }) {
@@ -58,7 +61,9 @@ export function ConfirmationCard({
           </div>
         )}
       </dl>
-      <p className='mt-4 text-sm'>A confirmation email was sent to {record.customerEmail}.</p>
+      <p className='wrap-anywhere mt-4 text-sm'>
+        {confirmationEmailNotice(record.customerEmail, mailDisabled)}
+      </p>
       <p className='text-muted-foreground mt-1 text-sm'>
         Need to change something? Call the branch.
       </p>

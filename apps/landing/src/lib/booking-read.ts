@@ -6,12 +6,23 @@
 // catalog price as input, the snapshot rule is enforced by the signatures,
 // not by discipline.
 
+import { startSpan } from '@sentry/tanstackstart-react';
 import type {
   AppointmentWithAddons,
   BranchRead,
   ServicePackageRead,
   StudioServiceWithBranches,
 } from '@sevendays/types';
+import { createServerFn } from '@tanstack/react-start';
+import { isMailDisabledFlag } from './booking';
+
+// Read on confirmation, not just on submit: direct visits need the same
+// notice. Keep this server function inside the booking-only edition paths.
+export const getBookingMailDisabled = createServerFn({ method: 'GET' }).handler(async () => {
+  return startSpan({ name: 'booking mail availability' }, () =>
+    isMailDisabledFlag(process.env.APP_MAIL_ENABLED)
+  );
+});
 
 /**
  * Total due, from the record only: offering snapshot + add-on entry

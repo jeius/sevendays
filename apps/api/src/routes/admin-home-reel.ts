@@ -37,7 +37,7 @@ export const adminHomeReel = new Hono<ApiEnv>()
     // Important 4). The eviction middleware re-requests the same eviction
     // after this 200 lands; eviction is idempotent.
     logAdminMutation(c, { entity: 'home-reel', entityId: null });
-    await evictCachedReads(c.get('db'), ['home-reel']);
+    await evictCachedReads(c.get('db'), ['home-reel'], c.env.ENVIRONMENT);
     const photoCleanup = await result.cleanup;
     return c.json({ ...result.row, photoCleanup });
   });

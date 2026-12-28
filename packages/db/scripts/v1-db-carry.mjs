@@ -77,9 +77,9 @@ const ENV = {
   gateBFile: 'V1_DB_GATE_B_RECORD_FILE',
 };
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '0:0:0:0:0:0:0:1']);
+export const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '0:0:0:0:0:0:0:1']);
 
-class SafeError extends Error {
+export class SafeError extends Error {
   constructor(code, detail) {
     super(detail ?? code);
     this.safeCode = code;
@@ -114,7 +114,7 @@ function decodePart(value) {
   }
 }
 
-function parseExplicitConnection(connectionString, ca, label) {
+export function parseExplicitConnection(connectionString, ca, label) {
   if (typeof connectionString !== 'string' || connectionString.trim().length === 0) {
     throw new SafeError('configuration_error', `${label} database URL is not set`);
   }
@@ -180,7 +180,7 @@ function loadDatabaseConnection(urlEnv, caEnv, label) {
   return parseExplicitConnection(connectionString, ca, label);
 }
 
-function isLoopbackHost(host) {
+export function isLoopbackHost(host) {
   return LOOPBACK_HOSTS.has(String(host).toLowerCase());
 }
 
@@ -285,7 +285,7 @@ function gateBindingBlockers(record, expectedSectionName, observed) {
   return blockers;
 }
 
-function sslOptionsFor(connection) {
+export function sslOptionsFor(connection) {
   return {
     ca: connection.ca,
     rejectUnauthorized: true,
@@ -293,7 +293,7 @@ function sslOptionsFor(connection) {
   };
 }
 
-function clientOptionsFor(connection, { readOnly, applicationName }) {
+export function clientOptionsFor(connection, { readOnly, applicationName }) {
   const connectionParams = {
     application_name: applicationName,
     TimeZone: 'UTC',
@@ -376,21 +376,21 @@ async function openTargetWriteClient(connection) {
   });
 }
 
-function quoteIdent(name) {
+export function quoteIdent(name) {
   if (typeof name !== 'string' || !/^[a-z_][a-z0-9_]*$/.test(name)) {
     throw new SafeError('unsafe_identifier_refused');
   }
   return `"${name}"`;
 }
 
-async function tableExists(client, table) {
+export async function tableExists(client, table) {
   const rows = await client.unsafe('select to_regclass($1) is not null as present', [
     `public.${quoteIdent(table)}`,
   ]);
   return rows[0]?.present === true;
 }
 
-async function readJournal(client) {
+export async function readJournal(client) {
   const present = await client.unsafe(
     "select to_regclass('drizzle.__drizzle_migrations') is not null as present"
   );
@@ -557,7 +557,7 @@ async function readStaffSelection(client, selector) {
   return { matchedUsers, credentialsByUserId };
 }
 
-async function tableColumnDefs(client, table) {
+export async function tableColumnDefs(client, table) {
   const rows = await client.unsafe(
     `select a.attname as column_name, format_type(a.atttypid, a.atttypmod) as type_sql
        from pg_attribute a
@@ -583,7 +583,7 @@ async function tableColumnDefs(client, table) {
     );
 }
 
-async function readTableRowsText(client, table) {
+export async function readTableRowsText(client, table) {
   if (!(await tableExists(client, table))) return null;
   const columns = await tableColumnDefs(client, table);
   if (columns.length === 0) return [];
@@ -634,7 +634,7 @@ async function readRowsByTextWhere(client, table, column, value) {
   });
 }
 
-async function insertTableRows(tx, table, rows) {
+export async function insertTableRows(tx, table, rows) {
   if (!Array.isArray(rows) || rows.length === 0) return 0;
   const columnDefs = await tableColumnDefs(tx, table);
   const typeByColumn = new Map(columnDefs.map((column) => [column.name, column.typeSql]));

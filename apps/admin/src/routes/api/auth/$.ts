@@ -11,7 +11,15 @@ import { createFileRoute } from '@tanstack/react-router';
 
 import { getInternalFetchDeps } from '#/lib/api.server';
 import { createAuth } from '#/lib/auth';
-import { makeSendResetPassword } from '#/lib/reset-email';
+import { guardPasswordResetRequest, makeSendResetPassword } from '#/lib/reset-email';
+
+function handleAuthRequest(request: Request): Response | Promise<Response> {
+  // #445: mail-off targets refuse direct reset request/reset-link requests
+  // before BetterAuth runs (the form is disabled separately); sign-in stays.
+  const blocked = guardPasswordResetRequest(request);
+  if (blocked) return blocked;
+  return createAuth(undefined, makeSendResetPassword(getInternalFetchDeps())).handler(request);
+}
 
 export const Route = createFileRoute('/api/auth/$')({
   server: {
@@ -20,10 +28,8 @@ export const Route = createFileRoute('/api/auth/$')({
       // (ADR-0021, the admin Worker stays Resend-free; the send crosses
       // the API service binding). The CLI shape (auth.config.ts) stays
       // unwired by design.
-      GET: ({ request }) =>
-        createAuth(undefined, makeSendResetPassword(getInternalFetchDeps())).handler(request),
-      POST: ({ request }) =>
-        createAuth(undefined, makeSendResetPassword(getInternalFetchDeps())).handler(request),
+      GET: ({ request }) => handleAuthRequest(request),
+      POST: ({ request }) => handleAuthRequest(request),
     },
   },
 });

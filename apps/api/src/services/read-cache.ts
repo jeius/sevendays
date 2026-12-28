@@ -24,8 +24,15 @@ export const PUBLIC_READ_TTL_SECONDS = 60;
 
 export const READ_CACHE_KEY_ORIGIN = 'https://read-cache.sevendays.internal';
 
-export function readCacheKey(path: string): string {
-  return `${READ_CACHE_KEY_ORIGIN}${path}`;
+/** #445: namespace every lookup/write/eviction by the trusted environment
+ * (never the request Host), keeping legacy/local tests on their raw path. */
+export function scopedReadCachePath(path: string, environment: string | undefined): string {
+  const scope = environment?.trim();
+  return scope ? `/${encodeURIComponent(scope)}${path}` : path;
+}
+
+export function readCacheKey(path: string, environment?: string): string {
+  return `${READ_CACHE_KEY_ORIGIN}${scopedReadCachePath(path, environment)}`;
 }
 
 function requestFor(path: string): Request {
@@ -119,7 +126,8 @@ export const publicReadCache: MiddlewareHandler<ApiEnv> = async (c, next) => {
   }
   const store = getReadCacheStore();
   if (!store) return next();
-  const hit = await store.match(c.req.path);
+  const cachePath = scopedReadCachePath(c.req.path, c.env.ENVIRONMENT);
+  const hit = await store.match(cachePath);
   if (hit) {
     // A stored body replays the populating request's x-request-id; re-stamp
     // with THIS request's id (requestLogging minted it at the root, before
@@ -132,7 +140,7 @@ export const publicReadCache: MiddlewareHandler<ApiEnv> = async (c, next) => {
   }
   await next();
   if (c.res.status === 200) {
-    await store.put(c.req.path, c.res);
+    await store.put(cachePath, c.res);
   }
 };
 
@@ -169,7 +177,11 @@ const ADMIN_MUTATION_READS: Record<string, CachedPublicRead[]> = {
   // addon-services + studio-services (no cached read embeds them): absent.
 };
 
-export async function evictCachedReads(db: Database, reads: CachedPublicRead[]): Promise<void> {
+export async function evictCachedReads(
+  db: Database,
+  reads: CachedPublicRead[],
+  environment?: string
+): Promise<void> {
   try {
     const store = getReadCacheStore();
     if (!store) return;
@@ -183,7 +195,7 @@ export async function evictCachedReads(db: Database, reads: CachedPublicRead[]):
         paths.push(`/api/v1/${read}`);
       }
     }
-    await store.evict(...paths);
+    await store.evict(...paths.map((path) => scopedReadCachePath(path, environment)));
   } catch {
     // Best-effort (ADR-0025): the TTL backstop covers what this misses.
   }
@@ -199,5 +211,5 @@ export const adminEvictPublicReads: MiddlewareHandler<ApiEnv> = async (c, next) 
   // segment is never a map key, guarded indexing (TS2538 without it).
   const reads = segment ? ADMIN_MUTATION_READS[segment] : undefined;
   if (!reads) return;
-  await evictCachedReads(c.get('db'), reads);
+  await evictCachedReads(c.get('db'), reads, c.env.ENVIRONMENT);
 };

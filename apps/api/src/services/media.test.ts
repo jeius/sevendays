@@ -7,6 +7,7 @@ import {
   MissingR2CredentialsError,
   presignUpload,
   putFinalObject,
+  resolveMediaReference,
   resolveMediaUrl,
 } from './media.js';
 
@@ -94,6 +95,16 @@ describe('presignUpload', () => {
     expect(url.host).toBe(`${CREDS.CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com`);
     expect(url.pathname.startsWith(`/${MEDIA_BUCKET_NAME}/tmp/`)).toBe(true);
     expect(url.searchParams.get('X-Amz-Expires')).toBe('900');
+  });
+
+  it('presigns only the env-assigned bucket when MEDIA_BUCKET_NAME is provided', async () => {
+    const { uploadUrl } = await presignUpload(
+      { ...CREDS, MEDIA_BUCKET_NAME: 'sevendays-dev-media' },
+      { purpose: 'gallery-photo', contentType: 'image/jpeg' }
+    );
+    const url = new URL(uploadUrl);
+    expect(url.pathname.startsWith('/sevendays-dev-media/tmp/')).toBe(true);
+    expect(url.pathname.startsWith(`/${MEDIA_BUCKET_NAME}/`)).toBe(false);
   });
 
   it('mints a fresh key per call (never hoard, never collide)', async () => {
@@ -520,5 +531,57 @@ describe('resolveMediaUrl', () => {
     expect(
       resolveMediaUrl({ MEDIA_PUBLIC_BASE_URL: 'https://pub-test.r2.dev/' }, 'gallery/a.jpg')
     ).toBe('https://pub-test.r2.dev//gallery/a.jpg');
+  });
+});
+
+describe('resolveMediaReference private selectors (#445 Task 2)', () => {
+  const SITE = 'https://sevendays-dev-landing.sevendays-nonprod.workers.dev';
+  const ADMIN = 'https://sevendays-dev-admin.sevendays-nonprod.workers.dev';
+  const privateEnv = {
+    ENVIRONMENT: 'development',
+    MEDIA_SITE_ORIGIN: SITE,
+    MEDIA_ADMIN_ORIGIN: ADMIN,
+  };
+  const ID = '00000000-0000-4000-8000-000000000000';
+
+  it('serializes absolute URLs at the route surface origin, never the object key', () => {
+    expect(
+      resolveMediaReference(
+        privateEnv,
+        'site',
+        { kind: 'site-logo' },
+        'brand/00000000-0000-4000-8000-000000000001.jpg'
+      )
+    ).toBe(`${SITE}/media/site-logo`);
+    expect(
+      resolveMediaReference(
+        privateEnv,
+        'admin',
+        { kind: 'site-logo' },
+        'brand/00000000-0000-4000-8000-000000000001.jpg'
+      )
+    ).toBe(`${ADMIN}/media/site-logo`);
+    expect(
+      resolveMediaReference(
+        privateEnv,
+        'site',
+        { kind: 'package-cover', id: ID, width: 1600 },
+        'renditions/package-cover/abc.webp'
+      )
+    ).toBe(`${SITE}/media/package-cover/${ID}?width=1600`);
+    expect(
+      resolveMediaReference(privateEnv, 'site', { kind: 'gallery-photo', id: ID }, null)
+    ).toBeNull();
+  });
+
+  it('keeps the legacy public base URL outside the private targets', () => {
+    expect(
+      resolveMediaReference(
+        { MEDIA_PUBLIC_BASE_URL: 'https://pub-test.r2.dev' },
+        'site',
+        { kind: 'gallery-photo', id: ID },
+        'gallery/a.jpg'
+      )
+    ).toBe('https://pub-test.r2.dev/gallery/a.jpg');
   });
 });

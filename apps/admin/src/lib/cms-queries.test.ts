@@ -4,14 +4,13 @@
 // own-mutation invalidation keys off these factories, and
 // invalidateQueries overrides staleness), the out-of-scope tuned values
 // (dashboard/audit) pinned untouched, and the loader-priming seam
-// (fire-and-forget thunks through queryClient.query). Asserts OPTIONS
-// objects and thunk calls only, the server fns are never invoked from a
-// plain-node test (the RPC wrapper needs request context; module import
-// is safe, spike-proven at metrics-queries.test.ts).
+// (fire-and-forget thunks through queryClient.query). The Gallery and login
+// cases run real server handlers with the Start transport and API stubbed.
 import { ApiClientError } from '@sevendays/api-client';
-import type { GalleryPhoto, GalleryPhotoPage } from '@sevendays/types';
-import type { QueryClient } from '@tanstack/react-query';
-import { describe, expect, it, vi } from 'vitest';
+import { EMPTY_SITE_SETTINGS, type GalleryPhoto, type GalleryPhotoPage } from '@sevendays/types';
+import { QueryClient } from '@tanstack/react-query';
+import { getRequestHeaders } from '@tanstack/react-start/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fetchAdminGalleryPhoto } from './admin.functions';
 import { auditQueries } from './audit/queries';
 import {
@@ -26,6 +25,7 @@ import {
   adminTestimonialSubmissionQueries,
   CMS_STALENESS_MS,
   cmsRoutePriming,
+  loadLoginPage,
   primeCmsQueries,
   siteSettingsQuery,
 } from './cms-queries';
@@ -56,14 +56,15 @@ vi.mock('@tanstack/react-start', () => ({
 }));
 
 vi.mock('@tanstack/react-start/server', () => ({
-  getRequestHeaders: () =>
-    new Headers({ cookie: 'better-auth.session_token=test-token.signature' }),
+  getRequestHeaders: vi.fn(
+    () => new Headers({ cookie: 'better-auth.session_token=test-token.signature' })
+  ),
 }));
 
 vi.mock('./api.server', () => ({
-  getApiClient: () => {
-    throw new Error('getApiClient is not used in cms-queries.test');
-  },
+  getApiClient: () => ({
+    siteSettings: { get: async () => ({ ...EMPTY_SITE_SETTINGS, brandName: 'Public studio' }) },
+  }),
   getSessionScopedApiClient: () => ({
     admin: { galleryPhotos: { byId: galleryPhotoByIdMock } },
   }),
@@ -208,6 +209,52 @@ describe('selected Gallery photo read (#394)', () => {
       status: 404,
       message: 'Photo not found.',
     });
+  });
+});
+
+describe('login loader (#445)', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.mocked(getRequestHeaders).mockReset();
+  });
+
+  it.each(['development', 'v1-staging'])(
+    'leaves staff settings untouched and disables recovery on %s',
+    async (environment) => {
+      vi.stubEnv('ENVIRONMENT', environment);
+      vi.stubEnv('APP_MAIL_ENABLED', 'false');
+      vi.mocked(getRequestHeaders).mockReturnValue(new Headers());
+      const client = new QueryClient();
+      const ui = await loadLoginPage(client);
+      expect(ui).toEqual({
+        readBranding: false,
+        passwordReset: {
+          available: false,
+          message: 'Password reset is unavailable here. Contact the owner for help.',
+        },
+      });
+      const { queryKey } = siteSettingsQuery.all();
+      expect(client.getQueryState(queryKey)).toBeUndefined();
+
+      // A signed-out browser may still have a previous staff member's logo.
+      const saved = { ...EMPTY_SITE_SETTINGS, logoImageUrl: 'https://admin.test/media/site-logo' };
+      client.setQueryData(queryKey, saved);
+      expect((await loadLoginPage(client)).readBranding).toBe(false);
+      expect(client.getQueryData(queryKey)).toEqual(saved);
+    }
+  );
+
+  it('keeps legacy branding and derives recovery independently from the Worker mail flag', async () => {
+    vi.stubEnv('ENVIRONMENT', undefined);
+    vi.stubEnv('APP_MAIL_ENABLED', undefined);
+    const client = new QueryClient();
+    expect(await loadLoginPage(client)).toEqual({
+      readBranding: true,
+      passwordReset: { available: true },
+    });
+    expect(client.getQueryData(siteSettingsQuery.all().queryKey)?.brandName).toBe('Public studio');
+    vi.stubEnv('APP_MAIL_ENABLED', 'false');
+    expect((await loadLoginPage(client)).passwordReset.available).toBe(false);
   });
 });
 

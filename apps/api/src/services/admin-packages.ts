@@ -61,10 +61,19 @@ type PackageTxOutcome =
   | { ok: true; retiredKeys: string[]; pruneOriginalKey: string | null }
   | { ok: false; reason: 'not_found' };
 
-type MediaReadEnv = Pick<Env, 'MEDIA_PUBLIC_BASE_URL'>;
+type MediaReadEnv = Pick<
+  Env,
+  'MEDIA_PUBLIC_BASE_URL' | 'ENVIRONMENT' | 'MEDIA_SITE_ORIGIN' | 'MEDIA_ADMIN_ORIGIN'
+>;
 export type SaveEnv = Pick<
   Env,
-  'MEDIA_BUCKET' | 'MEDIA_PUBLIC_BASE_URL' | 'IMAGES' | 'COVER_RENDITIONS_ENABLED'
+  | 'MEDIA_BUCKET'
+  | 'MEDIA_PUBLIC_BASE_URL'
+  | 'ENVIRONMENT'
+  | 'MEDIA_SITE_ORIGIN'
+  | 'MEDIA_ADMIN_ORIGIN'
+  | 'IMAGES'
+  | 'COVER_RENDITIONS_ENABLED'
 >;
 
 const PACKAGE_UNIQUE: Record<string, string> = {
@@ -86,7 +95,10 @@ function toRead(
   // The wire rename (ADR-0019): strip the raw key, project both cover
   // generations (#411).
   const { coverImageKey, ...rest } = row;
-  return { ...rest, ...packageCoverRead(env, coverImageKey, image) };
+  return {
+    ...rest,
+    ...packageCoverRead(env, coverImageKey, image, { id: row.id, surface: 'admin' }),
+  };
 }
 
 /**

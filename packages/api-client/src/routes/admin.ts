@@ -15,6 +15,7 @@ import type {
   GalleryPhoto,
   GalleryPhotoPage,
   MediaPresignResponse,
+  MediaRead,
   PrintSize,
   SaveHomeReelInput,
   SaveSiteSettingsInput,
@@ -44,6 +45,7 @@ import {
 import type { InferRequestType } from 'hono/client';
 import type { RpcClient } from '../client.js';
 import { unwrap, unwrapError } from '../unwrap.js';
+import { mediaResponse } from './media-read.js';
 
 // Type-flow law (pinned): every path rides the admin subtree of the built
 // AppType, a route rename in the API breaks THIS file's compile (the
@@ -601,12 +603,21 @@ export function adminMedia(raw: RpcClient) {
       const res = await raw.api.v1.admin.media.presign.$post({ json });
       return unwrap(res, mediaPresignResponseSchema);
     },
+    /** GET /api/v1/admin/media/{site-logo|<kind>/<id>[?width=N]}, the staff-session binary read (#445). */
+    async mediaResponse(input: MediaRead): Promise<Response> {
+      return mediaResponse(raw.api.v1.admin.media, input);
+    },
   };
 }
 
 /** Site-settings wrappers over /api/v1/admin/site-settings (the singleton full-object PUT, M7 #215). */
 export function adminSiteSettings(raw: RpcClient) {
   return {
+    /** GET /api/v1/admin/site-settings, the staff-session read serialized at the admin surface (#445). */
+    async get(): Promise<SiteSettings> {
+      const res = await raw.api.v1.admin['site-settings'].$get();
+      return unwrap(res, siteSettingsSchema);
+    },
     /** PUT /api/v1/admin/site-settings, the one full-object save (no per-field patching); the refreshed read. */
     async update(json: SaveSiteSettingsInput): Promise<SiteSettings> {
       const res = await raw.api.v1.admin['site-settings'].$put({ json });

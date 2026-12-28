@@ -15,6 +15,7 @@ const options = buildSentryOptions({
   dsn: import.meta.env.VITE_SENTRY_DSN,
   release: import.meta.env.VITE_SENTRY_RELEASE,
   environment: import.meta.env.VITE_SENTRY_ENVIRONMENT,
+  project: import.meta.env.VITE_SENTRY_PROJECT,
 });
 
 if (!options) {

@@ -1,12 +1,15 @@
 name: E2E (Playwright)
 
-# The E2E workflow (M6 #189's foundation + #190's production smoke; ADR-0022):
-# against a deployed environment, NEVER PR-gating (the PR gate stays exactly
-# pnpm check + pnpm build; ci.yml is untouched by this file). Scheduled
-# workflows fire from the default branch only, and this whole file is
-# main-only by classification (scripts/seed-v1/paths.txt, .github/workflows/
-# is not seeded out), so v1 never sees it. #190's seven production assertions
-# run through this same workflow against the chosen environment's E2E_BASE_URL.
+# The E2E workflow (M6 #189/#190; ADR-0022) walks deployed private
+# environments only, never PR-gating, with no deployment capability. It is
+# main-only by classification (scripts/seed-v1/paths.txt). Scheduled runs walk
+# commissioned Development only; manual dispatch chooses Development or V1
+# Staging. Each environment supplies its own explicit HTTPS targets, Access
+# service token and smoke staff credentials. Protected diagnostics are
+# status-only: no raw error/list reporter runs, traces/screenshots/videos and
+# raw failure uploads are disabled, and only the sanitized status report is
+# kept. Explicit visual evidence and private scenarios stay separate opt-in
+# invocations and are not enabled here.
 on:
   schedule:
     # Nightly 19:07 UTC = 03:07 Asia/Manila (odd minute: off GitHub's
@@ -15,10 +18,10 @@ on:
   workflow_dispatch:
     inputs:
       environment:
-        description: 'Deployment to walk (teaser now; v1 at ship per the runbook)'
+        description: 'Private environment to walk'
         type: choice
-        options: [teaser, v1]
-        default: teaser
+        options: [development, v1-staging]
+        default: development
 
 permissions:
   contents: read
@@ -27,18 +30,17 @@ jobs:
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: ${{ inputs.environment || 'teaser' }}
+    if: ${{ github.event_name != 'schedule' || vars.DEVELOPMENT_COMMISSIONED == 'true' }}
+    environment: ${{ inputs.environment || 'development' }}
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/playwright-browsers
+      E2E_ENVIRONMENT: ${{ inputs.environment || 'development' }}
       E2E_BASE_URL: ${{ vars.E2E_BASE_URL }}
-      # The smoke's other two targets + the sign-in credentials (#190),
-      # sourced from the SAME GitHub environment the job declared: the
-      # api/admin URLs derive from the deployment's own vars (one source
-      # of truth, the v1 environment carries its own values, and the
-      # ship runbook owns setting them at cutover), and the smoke-staff
-      # credentials are environment secrets, never repo content.
-      E2E_API_URL: ${{ vars.API_URL }}
-      E2E_ADMIN_URL: ${{ vars.BETTER_AUTH_URL }}
+      E2E_API_URL: ${{ vars.E2E_API_URL }}
+      E2E_ADMIN_URL: ${{ vars.E2E_ADMIN_URL }}
+      E2E_INVENTORY_JSON: ${{ vars.E2E_INVENTORY_JSON }}
+      E2E_ACCESS_CLIENT_ID: ${{ secrets.E2E_ACCESS_CLIENT_ID }}
+      E2E_ACCESS_CLIENT_SECRET: ${{ secrets.E2E_ACCESS_CLIENT_SECRET }}
       E2E_SMOKE_STAFF_EMAIL: ${{ secrets.E2E_SMOKE_STAFF_EMAIL }}
       E2E_SMOKE_STAFF_PASSWORD: ${{ secrets.E2E_SMOKE_STAFF_PASSWORD }}
     steps:
@@ -67,17 +69,30 @@ jobs:
       - name: Install chromium (+ OS deps)
         run: pnpm exec playwright install --with-deps chromium
 
-      # An unset E2E_BASE_URL fails here with the config's curated message:
-      # the visible, named fix is the environment variable.
-      - name: Run the e2e suite
-        run: pnpm test:e2e
+      - name: Validate smoke targets against pinned inventory
+        run: |
+          set -euo pipefail
+          test -n "$E2E_INVENTORY_JSON"
+          printf '%s' "$E2E_INVENTORY_JSON" > "$RUNNER_TEMP/inventory.json"
+          chmod 600 "$RUNNER_TEMP/inventory.json"
+          node scripts/non-production/release.mjs verify-e2e \
+            --environment "$E2E_ENVIRONMENT" \
+            --inventory "$RUNNER_TEMP/inventory.json" \
+            --base-url "$E2E_BASE_URL" \
+            --api-url "$E2E_API_URL" \
+            --admin-url "$E2E_ADMIN_URL"
 
-      - name: Upload Playwright report (failure only)
-        if: failure()
+      # An unset or non-HTTPS E2E_* target fails here with the config's or
+      # smoke env contract's curated message: the visible, named fix is the
+      # environment variable. Ordinary protected smoke only: visual evidence
+      # and private scenarios require separate explicit opt-in invocations.
+      - name: Run the e2e smoke suite
+        run: pnpm test:e2e e2e/smoke/production.spec.ts
+
+      - name: Upload sanitized smoke status report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report
-          path: |
-            playwright-report/
-            test-results/
+          name: smoke-status
+          path: playwright-report/status.json
           retention-days: 7

@@ -32,3 +32,23 @@ export function testEnv(databaseUrl: string) {
     MEDIA_PUBLIC_BASE_URL: 'https://pub-test.r2.dev',
   };
 }
+
+export const DEV_SITE_ORIGIN = 'https://sevendays-dev-landing.sevendays-nonprod.workers.dev';
+export const DEV_ADMIN_ORIGIN = 'https://sevendays-dev-admin.sevendays-nonprod.workers.dev';
+
+/** The #445 private Development target binding with mail off and no provider credentials. */
+export function mailOffTestEnv(databaseUrl: string) {
+  return {
+    DATABASE_URL: databaseUrl,
+    BETTER_AUTH_SECRET: TEST_AUTH_SECRET,
+    MEDIA_BUCKET: {},
+    IMAGES: {},
+    RATE_LIMITER: { limit: async () => ({ success: true }) },
+    CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
+    ENVIRONMENT: 'development',
+    APP_MAIL_ENABLED: 'false',
+    MEDIA_BUCKET_NAME: 'sevendays-dev-media',
+    MEDIA_SITE_ORIGIN: DEV_SITE_ORIGIN,
+    MEDIA_ADMIN_ORIGIN: DEV_ADMIN_ORIGIN,
+  };
+}

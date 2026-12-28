@@ -129,15 +129,20 @@ export function SystemHealth({ window }: { window: MetricsWindow }) {
                 {formatCount(workers.data.data.api.totals.errors)}
               </p>
               <p className='text-muted-foreground text-xs'>
-                errors captured, all apps ·{' '}
-                <a
-                  href={SENTRY_CONSOLE_URL}
-                  target='_blank'
-                  rel='noreferrer noopener'
-                  className='text-primary underline-offset-4 hover:underline'
-                >
-                  Open Sentry console
-                </a>
+                errors captured, all apps
+                {SENTRY_CONSOLE_URL && (
+                  <>
+                    {' · '}
+                    <a
+                      href={SENTRY_CONSOLE_URL}
+                      target='_blank'
+                      rel='noreferrer noopener'
+                      className='text-primary underline-offset-4 hover:underline'
+                    >
+                      Open Sentry console
+                    </a>
+                  </>
+                )}
               </p>
             </>
           ) : null}
