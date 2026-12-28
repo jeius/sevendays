@@ -3313,6 +3313,348 @@ test('protected e2e diagnostics are status-only, page content is removed and vis
   );
 });
 
+function inspectErrorDetails(error) {
+  const seen = new Set();
+  const parts = [];
+  const visit = (value, depth) => {
+    if (value === null || value === undefined || depth > 5) return;
+    if (typeof value === 'string') {
+      parts.push(value);
+      return;
+    }
+    if (typeof value !== 'object') return;
+    if (seen.has(value)) return;
+    seen.add(value);
+    if (value instanceof Error) {
+      parts.push(String(value.name), String(value.message), String(value.stack ?? ''));
+      for (const key of Object.getOwnPropertyNames(value)) {
+        if (key === 'name' || key === 'message' || key === 'stack') continue;
+        visit(value[key], depth + 1);
+      }
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth + 1);
+      return;
+    }
+    for (const child of Object.values(value)) visit(child, depth + 1);
+  };
+  visit(error, 0);
+  return parts.join('\n');
+}
+
+test('protected locator assertions reject missing heading status-only before cleanup with no matcher snapshot', async () => {
+  const assertions = await import('../../e2e/smoke/assertions.ts');
+  assert.equal(typeof assertions.expectLocatorVisible, 'function');
+  assert.equal(typeof assertions.expectLocatorCount, 'function');
+  assert.equal(typeof assertions.expectLocatorDisabled, 'function');
+  const { expect: playwrightExpect } = await import('@playwright/test');
+  const localRequire = createRequire(import.meta.url);
+  const playwrightTestDir = dirname(localRequire.resolve('@playwright/test/package.json'));
+  const playwrightDir = join(playwrightTestDir, '..', '..', 'playwright');
+  const { serializeError } = localRequire(join(playwrightDir, 'lib/util.js'));
+  const { buildErrorContext } = localRequire(join(playwrightDir, 'lib/errorContext.js'));
+
+  const PAGE_SENTINEL = 'SYNTHETIC_PROTECTED_PAGE_BODY_SENTINEL_445';
+  const SELECTOR_SENTINEL = 'synthetic-selector-sentinel-445';
+  const URL_SENTINEL = 'https://synthetic-secret.invalid/protected?token=445';
+  const COOKIE_SENTINEL = 'synthetic-cookie-sentinel-445';
+  const UNSAFE_LABEL = `unsafe label ${URL_SENTINEL} ${SELECTOR_SENTINEL}`;
+  const snapshot = `- heading "Protected dashboard"\n  - text: ${PAGE_SENTINEL}`;
+  let expectCalls = 0;
+
+  function fakeLocator({ count = 1, visible = false, disabled = false } = {}) {
+    return {
+      _apiName: 'Locator',
+      _selector: `internal:role=heading[name="${SELECTOR_SENTINEL}"]`,
+      toString() {
+        return `getByRole('heading', { name: '${SELECTOR_SENTINEL}' })`;
+      },
+      async count() {
+        return count;
+      },
+      async isVisible() {
+        return visible;
+      },
+      async isDisabled() {
+        return disabled;
+      },
+      async _expect() {
+        expectCalls += 1;
+        return {
+          matches: false,
+          received: { value: 'hidden', ariaSnapshot: snapshot },
+          log: [`waiting at ${URL_SENTINEL} cookie=${COOKIE_SENTINEL}`],
+        };
+      },
+    };
+  }
+
+  function serializeLikeWorker(error) {
+    const result = serializeError(error);
+    const matcherResult = error instanceof Error ? error.matcherResult : undefined;
+    if (matcherResult?.ariaSnapshot !== undefined) {
+      result.errorContext = matcherResult.ariaSnapshot;
+    }
+    return result;
+  }
+
+  function errorContextFor(error) {
+    return buildErrorContext({
+      titlePath: [
+        'chromium',
+        'production smoke',
+        'a smoke-staff sign-in reaches the authenticated surface',
+      ],
+      location: { file: join(ROOT, 'e2e/smoke/production.spec.ts'), line: 137, column: 3 },
+      errors: [serializeLikeWorker(error)],
+    });
+  }
+
+  function assertNoSensitiveDetails(error) {
+    assert.equal(error instanceof Error, true);
+    assert.equal('matcherResult' in error, false);
+    assert.equal(Object.hasOwn(error, 'ariaSnapshot'), false);
+    assert.equal(error.cause, undefined);
+    const surfaces = [
+      inspectErrorDetails(error),
+      JSON.stringify(error),
+      JSON.stringify(serializeLikeWorker(error)),
+      errorContextFor(error),
+    ];
+    for (const sentinel of [PAGE_SENTINEL, SELECTOR_SENTINEL, URL_SENTINEL, COOKIE_SENTINEL]) {
+      for (const surface of surfaces) {
+        assert.equal(
+          surface.includes(sentinel),
+          false,
+          `status-only rejection leaked synthetic detail ${sentinel}`
+        );
+      }
+    }
+  }
+
+  const missingHeading = fakeLocator({ count: 0, visible: false });
+  // Reproduce the installed Playwright locator matcher path: the raw failure
+  // carries received.ariaSnapshot, which the worker turns into errorContext
+  // and error-context.md before cleanup.
+  let rawMatcherError;
+  try {
+    await playwrightExpect(missingHeading).toBeVisible({ timeout: 20 });
+    assert.fail('the synthetic risky locator matcher must fail');
+  } catch (error) {
+    rawMatcherError = error;
+  }
+  assert.equal(rawMatcherError.matcherResult?.ariaSnapshot?.includes(PAGE_SENTINEL), true);
+  assert.equal(errorContextFor(rawMatcherError).includes(PAGE_SENTINEL), true);
+  assert.equal(errorContextFor(rawMatcherError).includes(SELECTOR_SENTINEL), true);
+  assert.equal(expectCalls, 1, 'the synthetic risky matcher must have invoked _expect once');
+
+  // The real protected heading assertion boundary rejects status-only before
+  // any cleanup: no matcher snapshot/selector/URL/cookie/page body attached.
+  let rejection;
+  try {
+    await assertions.expectLocatorVisible(missingHeading, 'authenticated Admin heading', {
+      timeout: 60,
+    });
+    assert.fail('a missing protected heading must fail closed');
+  } catch (error) {
+    rejection = error;
+  }
+  assertNoSensitiveDetails(rejection);
+  assert.match(rejection.message, /authenticated Admin heading/);
+  assert.equal(expectCalls, 1, 'status-only polling must not invoke the locator matcher path');
+
+  // Dynamic labels cannot smuggle selectors, URLs or page content into
+  // diagnostics either.
+  let labelRejection;
+  try {
+    await assertions.expectLocatorVisible(missingHeading, UNSAFE_LABEL, { timeout: 20 });
+    assert.fail('unsafe assertion labels must be rejected');
+  } catch (error) {
+    labelRejection = error;
+  }
+  assert.equal(labelRejection instanceof Error, true);
+  assert.equal(inspectErrorDetails(labelRejection).includes(URL_SENTINEL), false);
+  assert.equal(inspectErrorDetails(labelRejection).includes(SELECTOR_SENTINEL), false);
+});
+
+test('protected status-only assertions retry to success and fail closed with sanitized nested errors', async () => {
+  const assertions = await import('../../e2e/smoke/assertions.ts');
+  const localRequire = createRequire(import.meta.url);
+  const playwrightTestDir = dirname(localRequire.resolve('@playwright/test/package.json'));
+  const playwrightDir = join(playwrightTestDir, '..', '..', 'playwright');
+  const { serializeError } = localRequire(join(playwrightDir, 'lib/util.js'));
+
+  const PAGE_SENTINEL = 'SYNTHETIC_NESTED_PAGE_SENTINEL_445';
+  const URL_SENTINEL = 'https://synthetic-nested.invalid/url?token=445';
+  const COOKIE_SENTINEL = 'synthetic-nested-cookie-sentinel-445';
+  let expectCalls = 0;
+  let visibleCalls = 0;
+  const retryVisibleLocator = {
+    _apiName: 'Locator',
+    _selector: 'internal:role=heading[name="Analytics"]',
+    toString() {
+      return "getByRole('heading', { name: 'Analytics' })";
+    },
+    async count() {
+      return 1;
+    },
+    async isVisible() {
+      visibleCalls += 1;
+      return visibleCalls >= 2;
+    },
+    async _expect() {
+      expectCalls += 1;
+      throw new Error(PAGE_SENTINEL);
+    },
+  };
+  await assertions.expectLocatorVisible(retryVisibleLocator, 'authenticated Admin heading', {
+    timeout: 2_000,
+  });
+  assert.equal(visibleCalls >= 2, true);
+  assert.equal(expectCalls, 0);
+
+  let countValue = 1;
+  const retryCountLocator = {
+    async count() {
+      countValue -= 1;
+      return Math.max(countValue, 0);
+    },
+  };
+  await assertions.expectLocatorCount(retryCountLocator, 0, 'booking links absent', {
+    timeout: 2_000,
+  });
+  let countFailure;
+  try {
+    await assertions.expectLocatorCount(
+      {
+        async count() {
+          return 3;
+        },
+      },
+      0,
+      'booking links absent',
+      {
+        timeout: 60,
+      }
+    );
+    assert.fail('a non-matching count must fail closed');
+  } catch (error) {
+    countFailure = error;
+  }
+  assert.equal(countFailure instanceof Error, true);
+  assert.equal(countFailure.message.includes('3'), false);
+  assert.equal(countFailure.message, 'booking links absent: required status was not observed.');
+
+  let disabledCalls = 0;
+  const retryDisabledLocator = {
+    async count() {
+      return 1;
+    },
+    async isDisabled() {
+      disabledCalls += 1;
+      return disabledCalls >= 2;
+    },
+  };
+  await assertions.expectLocatorDisabled(retryDisabledLocator, 'save changes disabled', {
+    timeout: 2_000,
+  });
+  assert.equal(disabledCalls >= 2, true);
+  let disabledFailure;
+  try {
+    await assertions.expectLocatorDisabled(
+      {
+        async count() {
+          return 1;
+        },
+        async isDisabled() {
+          return false;
+        },
+      },
+      'save changes disabled',
+      { timeout: 60 }
+    );
+    assert.fail('an enabled button must fail the disabled assertion');
+  } catch (error) {
+    disabledFailure = error;
+  }
+  assert.equal(disabledFailure instanceof Error, true);
+  assert.equal(disabledFailure.message, 'save changes disabled: required status was not observed.');
+
+  let throwingCalls = 0;
+  const nestedCause = new Error(
+    `cause ${PAGE_SENTINEL} at ${URL_SENTINEL} cookie=${COOKIE_SENTINEL}`
+  );
+  const nestedError = new Error(`selector ${URL_SENTINEL}`);
+  nestedError.cause = nestedCause;
+  nestedError.errors = [new Error(`nested ${PAGE_SENTINEL}`)];
+  nestedError.matcherResult = { ariaSnapshot: `- text: ${PAGE_SENTINEL}` };
+  const throwingLocator = {
+    async count() {
+      throwingCalls += 1;
+      throw nestedError;
+    },
+  };
+  let nestedRejection;
+  try {
+    await assertions.expectLocatorVisible(throwingLocator, 'authenticated Admin heading', {
+      timeout: 60,
+    });
+    assert.fail('locator errors must not be swallowed as a pass');
+  } catch (error) {
+    nestedRejection = error;
+  }
+  assert.equal(throwingCalls >= 1, true);
+  assert.equal(nestedRejection instanceof Error, true);
+  assert.equal(nestedRejection.cause, undefined);
+  assert.equal('matcherResult' in nestedRejection, false);
+  const nestedSurfaces = [
+    inspectErrorDetails(nestedRejection),
+    JSON.stringify(nestedRejection),
+    JSON.stringify(serializeError(nestedRejection)),
+    String(serializeError(nestedRejection).message),
+    String(serializeError(nestedRejection).cause ?? ''),
+  ];
+  for (const needle of [
+    PAGE_SENTINEL,
+    URL_SENTINEL,
+    COOKIE_SENTINEL,
+    'ariaSnapshot',
+    'matcherResult',
+  ]) {
+    for (const surface of nestedSurfaces) {
+      assert.equal(surface.includes(needle), false, `nested rejection leaked ${needle}`);
+    }
+  }
+});
+
+test('protected specs do not reintroduce snapshot-capable locator matchers', () => {
+  const snapshotCapableMatchers =
+    /\.(?:not\.)?(?:toBeAttached|toBeChecked|toBeDisabled|toBeEditable|toBeEmpty|toBeEnabled|toBeFocused|toBeHidden|toBeInViewport|toBeVisible|toContainText|toContainClass|toHaveAccessibleDescription|toHaveAccessibleErrorMessage|toHaveAccessibleName|toHaveAttribute|toHaveClass|toHaveCount|toHaveCSS|toHaveId|toHaveJSProperty|toHaveRole|toHaveText|toHaveTitle|toHaveURL|toHaveValue|toHaveValues|toMatchAriaSnapshot)\s*\(/;
+  const protectedSpecs = [
+    'e2e/smoke/production.spec.ts',
+    'e2e/smoke/private-environments.spec.ts',
+    'e2e/visual/redesign.spec.ts',
+  ];
+  for (const relativePath of protectedSpecs) {
+    const source = readFileSync(join(ROOT, relativePath), 'utf8');
+    const match = source.match(snapshotCapableMatchers);
+    assert.equal(
+      match,
+      null,
+      `${relativePath} must use status-only polling assertions instead of ${match?.[0] ?? 'locator matchers'}`
+    );
+  }
+  const productionSource = readFileSync(join(ROOT, 'e2e/smoke/production.spec.ts'), 'utf8');
+  const privateSource = readFileSync(join(ROOT, 'e2e/smoke/private-environments.spec.ts'), 'utf8');
+  const visualSource = readFileSync(join(ROOT, 'e2e/visual/redesign.spec.ts'), 'utf8');
+  assert.match(productionSource, /from '\.\/assertions'/);
+  assert.match(privateSource, /from '\.\/assertions'/);
+  assert.match(visualSource, /from '\.\.\/smoke\/assertions'/);
+  assert.equal(/toHaveScreenshot/.test(productionSource + privateSource), false);
+  assert.equal(visualSource.includes('toHaveScreenshot'), true);
+});
+
 test('smoke status reporter keeps only sanitized pass/fail statuses', async () => {
   const reporterModule = await import('../../e2e/smoke/status-reporter.ts');
   const dir = mkdtempSync(join(tmpdir(), '445-status-reporter-'));

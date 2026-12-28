@@ -58,6 +58,7 @@ import {
   guardApprovedNavigation,
   requestWithAccess,
 } from './access';
+import { expectLocatorCount, expectLocatorDisabled, expectLocatorVisible } from './assertions';
 import { bookingExpectation } from './edition';
 import { readSmokeConfig, type SmokeConfig } from './env';
 
@@ -1705,9 +1706,16 @@ test.describe('private environment proof (opt-in)', () => {
       );
       expect(response.status(), 'admin shell must render its login redirect.').toBe(200);
       await expectNoAccessChallenge(page, 'admin login after Access');
-      await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeVisible();
+      await expectLocatorVisible(
+        page.getByRole('heading', { name: 'Welcome back', exact: true }),
+        'admin sign-in heading'
+      );
       expectPagePath(page, '/login', 'admin shell without staff session');
-      await expect(page.getByRole('heading', { name: 'Analytics', exact: true })).toHaveCount(0);
+      await expectLocatorCount(
+        page.getByRole('heading', { name: 'Analytics', exact: true }),
+        0,
+        'admin dashboard heading absent'
+      );
       expect(
         observed.protectedRequests === 0,
         'Admin login after Access, before staff authentication, must not request protected media or admin APIs.'
@@ -1774,9 +1782,16 @@ test.describe('private environment proof (opt-in)', () => {
       );
       expect(response.status(), 'forge session shell must land on the login page.').toBe(200);
       await expectNoAccessChallenge(page, 'admin login with forged session');
-      await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeVisible();
+      await expectLocatorVisible(
+        page.getByRole('heading', { name: 'Welcome back', exact: true }),
+        'admin sign-in heading'
+      );
       expectPagePath(page, '/login', 'admin shell with forged session');
-      await expect(page.getByRole('heading', { name: 'Analytics', exact: true })).toHaveCount(0);
+      await expectLocatorCount(
+        page.getByRole('heading', { name: 'Analytics', exact: true }),
+        0,
+        'admin dashboard heading absent'
+      );
 
       const mediaFetch = await page.evaluate(async () => {
         const response = await fetch('/media/site-logo', { credentials: 'same-origin' });
@@ -1832,10 +1847,17 @@ test.describe('private environment proof (opt-in)', () => {
       ).toBe(200);
       expectPagePath(page, '/about', 'reviewer landing first visit');
       await expectNoAccessChallenge(page, 'reviewer landing first visit');
-      await expect(page.getByRole('heading', { name: 'Portfolio', exact: true })).toBeVisible();
-      await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toHaveCount(0);
+      await expectLocatorVisible(
+        page.getByRole('heading', { name: 'Portfolio', exact: true }),
+        'landing about heading'
+      );
+      await expectLocatorCount(
+        page.getByRole('heading', { name: 'Welcome back', exact: true }),
+        0,
+        'admin sign-in heading absent'
+      );
       const portfolioImage = page.locator('[data-portfolio-grid] img').first();
-      await expect(portfolioImage).toHaveCount(1);
+      await expectLocatorCount(portfolioImage, 1, 'landing portfolio image');
       await portfolioImage.scrollIntoViewIfNeeded();
       await expect
         .poll(
@@ -2137,8 +2159,14 @@ test.describe('private environment proof (opt-in)', () => {
         ).toBe(expectation.expectedStatus);
         expectPagePath(page, '/book', 'development booking route');
         await expectNoAccessChallenge(page, 'development booking route');
-        await expect(page.locator("section[data-step='1']")).toBeVisible();
-        await expect(page.locator("a[href^='/book']").first()).toBeVisible();
+        await expectLocatorVisible(
+          page.locator("section[data-step='1']"),
+          'development booking step section'
+        );
+        await expectLocatorVisible(
+          page.locator("a[href^='/book']").first(),
+          'development booking link'
+        );
       });
       const bookingApi = await fetchApproved(
         request,
@@ -2172,11 +2200,16 @@ test.describe('private environment proof (opt-in)', () => {
         'V1 Staging /book must be an application HTML response, not an auth proxy.'
       ).toBe(true);
       await expectNoAccessChallenge(page, 'staging booking route');
-      await expect(
-        page.getByRole('heading', { name: 'This page never developed.', exact: true })
-      ).toBeVisible();
-      await expect(page.locator("section[data-step='1']")).toHaveCount(0);
-      await expect(page.locator("a[href^='/book']")).toHaveCount(0);
+      await expectLocatorVisible(
+        page.getByRole('heading', { name: 'This page never developed.', exact: true }),
+        'staging not-found heading'
+      );
+      await expectLocatorCount(
+        page.locator("section[data-step='1']"),
+        0,
+        'staging booking step section absent'
+      );
+      await expectLocatorCount(page.locator("a[href^='/book']"), 0, 'staging booking links absent');
 
       const homeResponse = await gotoApproved(
         page,
@@ -2187,8 +2220,16 @@ test.describe('private environment proof (opt-in)', () => {
       );
       expect(homeResponse.status(), 'V1 Staging landing home must answer 200.').toBe(200);
       await expectNoAccessChallenge(page, 'staging landing home');
-      await expect(page.locator("a[href^='/book']")).toHaveCount(0);
-      await expect(page.locator("section[data-step='1']")).toHaveCount(0);
+      await expectLocatorCount(
+        page.locator("a[href^='/book']"),
+        0,
+        'staging landing booking links absent'
+      );
+      await expectLocatorCount(
+        page.locator("section[data-step='1']"),
+        0,
+        'staging landing booking step section absent'
+      );
 
       const packagesResponse = await gotoApproved(
         page,
@@ -2199,7 +2240,11 @@ test.describe('private environment proof (opt-in)', () => {
       );
       expect(packagesResponse.status(), 'V1 Staging packages index must answer 200.').toBe(200);
       await expectNoAccessChallenge(page, 'staging packages index');
-      await expect(page.locator("a[href^='/book']")).toHaveCount(0);
+      await expectLocatorCount(
+        page.locator("a[href^='/book']"),
+        0,
+        'staging packages booking links absent'
+      );
     });
 
     const bookingList = await fetchApproved(request, access, `${smoke.apiUrl}/api/v1/appointments`);
@@ -2243,13 +2288,21 @@ test.describe('private environment proof (opt-in)', () => {
       expect(loginResponse.status(), 'admin login must answer 200.').toBe(200);
       expectPagePath(page, '/login', 'admin login');
       await expectNoAccessChallenge(page, 'admin login');
-      await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeVisible();
-      await expect(page.locator('#login-email')).toBeVisible();
-      await expect(page.locator('#login-password')).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Forgot password?', exact: true })).toHaveCount(
-        0
+      await expectLocatorVisible(
+        page.getByRole('heading', { name: 'Welcome back', exact: true }),
+        'admin sign-in heading'
       );
-      await expect(page.getByText(UNAVAILABLE_RECOVERY_COPY, { exact: true })).toBeVisible();
+      await expectLocatorVisible(page.locator('#login-email'), 'admin login email field');
+      await expectLocatorVisible(page.locator('#login-password'), 'admin login password field');
+      await expectLocatorCount(
+        page.getByRole('button', { name: 'Forgot password?', exact: true }),
+        0,
+        'admin recovery button absent'
+      );
+      await expectLocatorVisible(
+        page.getByText(UNAVAILABLE_RECOVERY_COPY, { exact: true }),
+        'admin unavailable recovery notice'
+      );
 
       const resetResponse = await gotoApproved(
         page,
@@ -2261,12 +2314,24 @@ test.describe('private environment proof (opt-in)', () => {
       expect(resetResponse.status(), 'admin reset landing must answer 200.').toBe(200);
       expectPagePath(page, '/login/reset', 'admin reset landing');
       await expectNoAccessChallenge(page, 'admin reset landing');
-      await expect(
-        page.getByRole('heading', { name: 'Password reset', exact: true })
-      ).toBeVisible();
-      await expect(page.getByText(UNAVAILABLE_RECOVERY_COPY, { exact: true })).toBeVisible();
-      await expect(page.locator('#reset-password')).toHaveCount(0);
-      await expect(page.locator('#reset-confirm')).toHaveCount(0);
+      await expectLocatorVisible(
+        page.getByRole('heading', { name: 'Password reset', exact: true }),
+        'admin password reset heading'
+      );
+      await expectLocatorVisible(
+        page.getByText(UNAVAILABLE_RECOVERY_COPY, { exact: true }),
+        'admin unavailable recovery notice'
+      );
+      await expectLocatorCount(
+        page.locator('#reset-password'),
+        0,
+        'admin reset password field absent'
+      );
+      await expectLocatorCount(
+        page.locator('#reset-confirm'),
+        0,
+        'admin reset confirmation field absent'
+      );
       expect(
         cacheTracker.sharedViolations() === 0,
         'Admin SSR auth pages must not carry shared-cache directives; missing Cache-Control requires operator deployed cache proof.'
@@ -2294,8 +2359,15 @@ test.describe('private environment proof (opt-in)', () => {
         'staff dashboard'
       );
       expect(dashboardResponse.status(), 'staff dashboard must answer 200.').toBe(200);
-      await expect(page.getByRole('heading', { name: 'Analytics', exact: true })).toBeVisible();
-      await expect(page.getByRole('link', { name: 'Audit Log', exact: true })).toHaveCount(0);
+      await expectLocatorVisible(
+        page.getByRole('heading', { name: 'Analytics', exact: true }),
+        'admin dashboard heading'
+      );
+      await expectLocatorCount(
+        page.getByRole('link', { name: 'Audit Log', exact: true }),
+        0,
+        'staff audit link absent'
+      );
       const auditResponse = await gotoApproved(
         page,
         request,
@@ -2307,9 +2379,16 @@ test.describe('private environment proof (opt-in)', () => {
         200
       );
       await expectNoAccessChallenge(page, 'staff audit-log visit');
-      await expect(page.getByRole('heading', { name: 'Analytics', exact: true })).toBeVisible();
+      await expectLocatorVisible(
+        page.getByRole('heading', { name: 'Analytics', exact: true }),
+        'admin dashboard heading'
+      );
       expectPagePath(page, '/', 'staff audit-log visit');
-      await expect(page.getByRole('heading', { name: 'Audit Log', exact: true })).toHaveCount(0);
+      await expectLocatorCount(
+        page.getByRole('heading', { name: 'Audit Log', exact: true }),
+        0,
+        'staff audit heading absent'
+      );
       expect(
         cacheTracker.sharedViolations() === 0,
         'Admin SSR/server-fn responses must not carry shared-cache directives; missing Cache-Control requires operator proof.'
@@ -2328,8 +2407,14 @@ test.describe('private environment proof (opt-in)', () => {
         'owner dashboard'
       );
       expect(dashboardResponse.status(), 'owner dashboard must answer 200.').toBe(200);
-      await expect(page.getByRole('heading', { name: 'Analytics', exact: true })).toBeVisible();
-      await expect(page.getByRole('link', { name: 'Audit Log', exact: true })).toBeVisible();
+      await expectLocatorVisible(
+        page.getByRole('heading', { name: 'Analytics', exact: true }),
+        'admin dashboard heading'
+      );
+      await expectLocatorVisible(
+        page.getByRole('link', { name: 'Audit Log', exact: true }),
+        'owner audit link'
+      );
       const auditResponse = await gotoApproved(
         page,
         request,
@@ -2339,7 +2424,10 @@ test.describe('private environment proof (opt-in)', () => {
       );
       expect(auditResponse.status(), 'owner audit-log must answer 200.').toBe(200);
       await expectNoAccessChallenge(page, 'owner audit-log visit');
-      await expect(page.getByRole('heading', { name: 'Audit Log', exact: true })).toBeVisible();
+      await expectLocatorVisible(
+        page.getByRole('heading', { name: 'Audit Log', exact: true }),
+        'owner audit heading'
+      );
       expectPagePath(page, '/audit-log', 'owner audit-log visit');
       expect(
         cacheTracker.sharedViolations() === 0,
@@ -2488,11 +2576,18 @@ test.describe('private environment proof (opt-in)', () => {
       expect(packagesResponse.status(), 'admin packages index must answer 200.').toBe(200);
       expectPagePath(page, '/packages', 'admin packages index');
       await expectNoAccessChallenge(page, 'admin packages index');
-      await expect(page.getByRole('heading', { name: 'Packages', exact: true })).toBeVisible();
+      await expectLocatorVisible(
+        page.getByRole('heading', { name: 'Packages', exact: true }),
+        'admin packages heading'
+      );
       const tableRows = page.locator('tbody tr[data-row-id]');
-      await expect(tableRows.first()).toBeVisible({ timeout: 30_000 });
+      await expectLocatorVisible(tableRows.first(), 'admin packages table row', {
+        timeout: 30_000,
+      });
       const editLinks = tableRows.locator("a[aria-label='Edit']");
-      await expect(editLinks.first()).toBeVisible({ timeout: 30_000 });
+      await expectLocatorVisible(editLinks.first(), 'admin package edit link', {
+        timeout: 30_000,
+      });
       expect(
         (await editLinks.count()) > 0,
         'the Admin packages table must render at least one real package row.'
@@ -2502,7 +2597,7 @@ test.describe('private environment proof (opt-in)', () => {
       const chosenEditLink = hasCoveredRow
         ? coveredRow.locator("a[aria-label='Edit']").first()
         : editLinks.first();
-      await expect(chosenEditLink).toBeVisible();
+      await expectLocatorVisible(chosenEditLink, 'chosen package edit link');
       const editHref = await chosenEditLink.getAttribute('href');
       expect(
         typeof editHref === 'string' && /^\/packages\/[0-9a-f-]+\/edit$/.test(editHref),
@@ -2531,28 +2626,35 @@ test.describe('private environment proof (opt-in)', () => {
       const coreCard = page
         .locator('[data-slot="card"]')
         .filter({ has: page.locator('[data-slot="card-title"]', { hasText: 'Core' }) });
-      await expect(coreCard).toHaveCount(1);
+      await expectLocatorCount(coreCard, 1, 'package core card');
       const nameField = coreCard.getByLabel('Name', { exact: true });
       const descriptionField = coreCard.getByLabel('Description', { exact: true });
-      await expect(nameField).toHaveCount(1);
-      await expect(nameField).toBeVisible();
-      await expect(descriptionField).toHaveCount(1);
-      await expect(descriptionField).toBeVisible();
+      await expectLocatorCount(nameField, 1, 'package name field');
+      await expectLocatorVisible(nameField, 'package name field');
+      await expectLocatorCount(descriptionField, 1, 'package description field');
+      await expectLocatorVisible(descriptionField, 'package description field');
       expect(
         await descriptionField.evaluate((field) => field.tagName),
         'the Core package description field must be the single package textarea, not an inclusion-row input.'
       ).toBe('TEXTAREA');
       const saveButton = page.getByRole('button', { name: 'Save changes', exact: true });
-      await expect(saveButton).toBeVisible();
-      await expect(saveButton).toBeDisabled();
-      await expect(page.getByRole('button', { name: 'Upload cover', exact: true })).toBeVisible();
-      await expect(page.getByText('Cover ready: save to bind it.', { exact: true })).toHaveCount(0);
+      await expectLocatorVisible(saveButton, 'save changes button');
+      await expectLocatorDisabled(saveButton, 'save changes button disabled');
+      await expectLocatorVisible(
+        page.getByRole('button', { name: 'Upload cover', exact: true }),
+        'upload cover button'
+      );
+      await expectLocatorCount(
+        page.getByText('Cover ready: save to bind it.', { exact: true }),
+        0,
+        'cover ready status absent'
+      );
       const coverCard = page
         .locator('[data-slot="card"]')
         .filter({ has: page.locator('[data-slot="card-title"]', { hasText: 'Cover' }) });
       const coverImage = coverCard.locator('img[alt$=" cover"]');
       if (hasCoveredRow) {
-        await expect(coverImage).toHaveCount(1);
+        await expectLocatorCount(coverImage, 1, 'package cover preview');
         const coverSrc = await coverImage.first().getAttribute('src');
         expect(
           typeof coverSrc === 'string' &&
@@ -2592,9 +2694,14 @@ test.describe('private environment proof (opt-in)', () => {
       );
       expect(galleryResponse.status(), 'admin gallery must answer 200.').toBe(200);
       await expectNoAccessChallenge(page, 'admin gallery');
-      await expect(page.getByRole('heading', { name: 'Gallery', exact: true })).toBeVisible();
+      await expectLocatorVisible(
+        page.getByRole('heading', { name: 'Gallery', exact: true }),
+        'admin gallery heading'
+      );
       const galleryCards = page.locator('[data-row-id]');
-      await expect(galleryCards.first()).toBeVisible({ timeout: 30_000 });
+      await expectLocatorVisible(galleryCards.first(), 'admin gallery card', {
+        timeout: 30_000,
+      });
       const adminPhotoId = await galleryCards.first().getAttribute('data-row-id');
       expect(
         typeof adminPhotoId === 'string' && /^[0-9a-f-]{36}$/.test(adminPhotoId),
@@ -2604,7 +2711,7 @@ test.describe('private environment proof (opt-in)', () => {
       const thumbImage = page
         .locator(`img[src*="/api/admin/gallery-photos/${galleryPhotoId}/thumb"]`)
         .first();
-      await expect(thumbImage).toHaveCount(1);
+      await expectLocatorCount(thumbImage, 1, 'admin gallery thumbnail');
       const thumbSrc = await thumbImage.getAttribute('src');
       expect(
         typeof thumbSrc === 'string' &&
@@ -2649,12 +2756,15 @@ test.describe('private environment proof (opt-in)', () => {
         );
         expect(branchesResponse.status(), 'admin branches must answer 200.').toBe(200);
         await expectNoAccessChallenge(page, 'admin branches');
-        await expect(page.getByRole('heading', { name: 'Branches', exact: true })).toBeVisible();
+        await expectLocatorVisible(
+          page.getByRole('heading', { name: 'Branches', exact: true }),
+          'admin branches heading'
+        );
         const branchRow = page.locator(`tr[data-row-id="${publicBranchId}"]`);
-        await expect(branchRow).toHaveCount(1);
+        await expectLocatorCount(branchRow, 1, 'selected branch row');
         await branchRow.locator("button[aria-label='Edit']").first().click();
         const branchCover = page.locator('img[alt$=" cover"]').first();
-        await expect(branchCover).toBeVisible({ timeout: 30_000 });
+        await expectLocatorVisible(branchCover, 'branch cover preview', { timeout: 30_000 });
         const branchSrc = await branchCover.getAttribute('src');
         expect(
           typeof branchSrc === 'string' &&
@@ -2692,12 +2802,13 @@ test.describe('private environment proof (opt-in)', () => {
         );
         expect(servicesResponse.status(), 'admin studio services must answer 200.').toBe(200);
         await expectNoAccessChallenge(page, 'admin studio services');
-        await expect(
-          page.getByRole('heading', { name: 'Studio services', exact: true })
-        ).toBeVisible();
+        await expectLocatorVisible(
+          page.getByRole('heading', { name: 'Studio services', exact: true }),
+          'admin studio services heading'
+        );
         await openExactStudioServiceEditor(page, publicServiceName);
         const serviceNameInput = page.getByLabel('Name', { exact: true });
-        await expect(serviceNameInput).toBeVisible();
+        await expectLocatorVisible(serviceNameInput, 'studio service name field');
         expect(
           await serviceNameInput.evaluate(
             (input, expected) => input instanceof HTMLInputElement && input.value === expected,
@@ -2706,7 +2817,9 @@ test.describe('private environment proof (opt-in)', () => {
           'the opened studio-service editor must match the exact public service row.'
         ).toBe(true);
         const serviceCover = page.locator('img[alt$=" cover"]').first();
-        await expect(serviceCover).toBeVisible({ timeout: 30_000 });
+        await expectLocatorVisible(serviceCover, 'studio service cover preview', {
+          timeout: 30_000,
+        });
         const serviceSrc = await serviceCover.getAttribute('src');
         expect(
           typeof serviceSrc === 'string' &&
@@ -2739,13 +2852,21 @@ test.describe('private environment proof (opt-in)', () => {
       );
       expect(settingsResponse.status(), 'admin settings must answer 200.').toBe(200);
       await expectNoAccessChallenge(page, 'admin settings');
-      await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+      await expectLocatorVisible(
+        page.getByRole('heading', { name: 'Settings', exact: true }),
+        'admin settings heading'
+      );
       await page.getByRole('button', { name: 'Site', exact: true }).click();
-      await expect(page.getByRole('heading', { name: 'Brand', exact: true })).toBeVisible();
+      await expectLocatorVisible(
+        page.getByRole('heading', { name: 'Brand', exact: true }),
+        'admin brand section heading'
+      );
       const reelSection = page.locator('[data-settings-section="homepage-reel"]');
-      await expect(
-        reelSection.getByRole('heading', { name: 'Homepage Reel', exact: true })
-      ).toBeVisible({ timeout: 30_000 });
+      await expectLocatorVisible(
+        reelSection.getByRole('heading', { name: 'Homepage Reel', exact: true }),
+        'homepage reel heading',
+        { timeout: 30_000 }
+      );
       await reelSection.scrollIntoViewIfNeeded();
       await expect
         .poll(
@@ -2783,7 +2904,7 @@ test.describe('private environment proof (opt-in)', () => {
       expectAdminMediaSummary(logoSummary, 'Admin site-logo media', publicLogoUrl === '');
       if (publicLogoUrl !== '') {
         const logoImage = page.locator('img[alt$=" logo"]').first();
-        await expect(logoImage).toBeVisible();
+        await expectLocatorVisible(logoImage, 'admin site logo preview');
         const logoSrc = await logoImage.getAttribute('src');
         expect(
           typeof logoSrc === 'string' &&
@@ -2869,7 +2990,7 @@ test.describe('private environment proof (opt-in)', () => {
       );
       expect(home.status(), 'Landing home must answer 200 for the analytics check.').toBe(200);
       await expectNoAccessChallenge(page, 'landing analytics check');
-      await expect(page.locator('h1').first()).toBeVisible();
+      await expectLocatorVisible(page.locator('h1').first(), 'landing home primary heading');
 
       const login = await gotoApproved(
         page,
@@ -2879,7 +3000,10 @@ test.describe('private environment proof (opt-in)', () => {
         'admin login analytics check'
       );
       expect(login.status(), 'Admin login must answer 200 for the analytics check.').toBe(200);
-      await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeVisible();
+      await expectLocatorVisible(
+        page.getByRole('heading', { name: 'Welcome back', exact: true }),
+        'admin sign-in heading'
+      );
       expectNoUnexpectedTraffic(observed, 'Landing home and Admin login');
     });
 
@@ -2899,8 +3023,14 @@ test.describe('private environment proof (opt-in)', () => {
         'staff dashboard analytics check'
       );
       expect(dashboard.status(), 'staff dashboard must answer 200.').toBe(200);
-      await expect(page.getByRole('heading', { name: 'Analytics', exact: true })).toBeVisible();
-      await expect(page.getByText('Analytics source not configured.').first()).toBeVisible();
+      await expectLocatorVisible(
+        page.getByRole('heading', { name: 'Analytics', exact: true }),
+        'admin dashboard heading'
+      );
+      await expectLocatorVisible(
+        page.getByText('Analytics source not configured.').first(),
+        'admin analytics source status'
+      );
       expectNoUnexpectedTraffic(observed, 'staff dashboard');
     });
   });

@@ -1,6 +1,7 @@
 import { expect, type Page, test } from '@playwright/test';
 
 import { attachAccessServiceToken, fetchWithAccess } from '../smoke/access';
+import { expectLocatorCount, expectLocatorVisible } from '../smoke/assertions';
 import { isVisualEvidenceOptInEnabled, readSmokeConfig } from '../smoke/env';
 
 // ADR-0022's flagship consumer (#225): the redesigned public surfaces
@@ -388,7 +389,7 @@ test.describe('the redesigned landing, visual baselines', () => {
         let homeHeroPinnedMinHeight: number | undefined;
         if (name === 'home') {
           const hero = page.locator(HERO_SECTION_SELECTOR);
-          await expect(hero).toHaveCount(1);
+          await expectLocatorCount(hero, 1, 'home hero section');
           // Home-only reel hold before capture: the reel auto-advances
           // every 5s and a segment selection alone never clears that
           // interval (`home-reel-playback.tsx`), so pause first and
@@ -404,9 +405,9 @@ test.describe('the redesigned landing, visual baselines', () => {
           expect(pauseCount).toBeLessThanOrEqual(1);
           if (pauseCount === 1) {
             await pauseControl.click();
-            await expect(resumeControl).toBeVisible();
+            await expectLocatorVisible(resumeControl, 'home reel resume control');
             await hero.getByLabel('Show studio frame 1', { exact: true }).click();
-            await expect(heroImage).toHaveCount(1);
+            await expectLocatorCount(heroImage, 1, 'home hero image');
             await expect
               .poll(
                 () =>
@@ -434,9 +435,9 @@ test.describe('the redesigned landing, visual baselines', () => {
             await page.mouse.move(0, 0);
             expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
           } else {
-            await expect(resumeControl).toHaveCount(0);
-            await expect(frameControls).toHaveCount(0);
-            await expect(heroImage).toHaveCount(1);
+            await expectLocatorCount(resumeControl, 0, 'home reel resume control absent');
+            await expectLocatorCount(frameControls, 0, 'home reel frame controls absent');
+            await expectLocatorCount(heroImage, 1, 'home hero image');
             expect(
               await heroImage.evaluate(
                 (img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0

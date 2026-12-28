@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { attachAccessServiceToken, requestWithAccess } from './access';
+import { expectLocatorCount, expectLocatorVisible } from './assertions';
 import { bookingExpectation } from './edition';
 import {
   isExactHttpsMediaAssetUrl,
@@ -40,7 +41,7 @@ test('api /health answers 200 with its fixed body', async ({ request }) => {
 test('the landing home renders', async ({ page }) => {
   const response = await page.goto('/');
   expect(response?.status()).toBe(200);
-  await expect(page.locator('h1').first()).toBeVisible();
+  await expectLocatorVisible(page.locator('h1').first(), 'landing home primary heading');
 });
 
 // (3) A CMS-fed landing surface renders, /about's loader awaits the
@@ -50,7 +51,10 @@ test('the landing home renders', async ({ page }) => {
 test('the CMS-fed /about surface renders', async ({ page }) => {
   const response = await page.goto('/about');
   expect(response?.status()).toBe(200);
-  await expect(page.getByRole('heading', { name: 'Portfolio', exact: true })).toBeVisible();
+  await expectLocatorVisible(
+    page.getByRole('heading', { name: 'Portfolio', exact: true }),
+    'landing about heading'
+  );
 });
 
 // (4) A media asset loads, its URL pulled from the LIVE gallery payload
@@ -85,10 +89,21 @@ test('the booking route matches the edition', async ({ page }) => {
   const response = await page.goto('/book');
   expect(response?.status()).toBe(expectation.expectedStatus);
   if (expectation.expectsBookingForm) {
-    await expect(page.locator("section[data-step='1']")).toBeVisible();
+    await expectLocatorVisible(
+      page.locator("section[data-step='1']"),
+      'development booking step section'
+    );
   } else {
-    await expect(page.locator("section[data-step='1']")).toHaveCount(0);
-    await expect(page.locator("a[href^='/book']")).toHaveCount(0);
+    await expectLocatorCount(
+      page.locator("section[data-step='1']"),
+      0,
+      'v1-staging booking step section absent'
+    );
+    await expectLocatorCount(
+      page.locator("a[href^='/book']"),
+      0,
+      'v1-staging booking links absent'
+    );
   }
 });
 
@@ -97,7 +112,7 @@ test('the admin sign-in page serves', async ({ page }) => {
   const config = readSmokeConfig();
   const response = await page.goto(`${config.adminUrl}/login`);
   expect(response?.status()).toBe(200);
-  await expect(page.locator('#login-email')).toBeVisible();
+  await expectLocatorVisible(page.locator('#login-email'), 'admin login email field');
 });
 
 // (7) A real smoke-staff sign-in works, the suite's ONE act. The
@@ -134,7 +149,10 @@ test('a smoke-staff sign-in reaches the authenticated surface', async ({ page, r
 
   expect((await signIn).status()).toBe(200);
   await page.waitForURL((url) => url.origin === config.adminUrl && url.pathname === '/');
-  await expect(page.getByRole('heading', { name: 'Analytics', exact: true })).toBeVisible();
+  await expectLocatorVisible(
+    page.getByRole('heading', { name: 'Analytics', exact: true }),
+    'authenticated admin heading'
+  );
 
   const sessionCookie = (await page.context().cookies()).find(
     (cookie) => cookie.name === '__Secure-better-auth.session_token'
