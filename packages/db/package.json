@@ -29,6 +29,10 @@
     "./non-production-transfer": {
       "types": "./dist/non-production-transfer.d.ts",
       "default": "./dist/non-production-transfer.js"
+    },
+    "./database-permission-check": {
+      "types": "./dist/database-permission-check.d.ts",
+      "default": "./dist/database-permission-check.js"
     }
   },
   "scripts": {
